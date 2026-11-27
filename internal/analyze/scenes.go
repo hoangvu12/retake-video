@@ -82,6 +82,38 @@ const (
 	blankDev  = 12.0
 	blankCut  = 2 * blankDev
 	blankHold = 0.5
+	// A dip (ours): the picture fades to a plain ground and a new picture
+	// comes out of it within dipSeconds of the ground starting. The ground
+	// is not a scene and going to it is not going blank: the dip is one
+	// transition, where the new picture settles (Timeless at 4.5 s, 12.6 s).
+	dipSeconds = 1.0
+
+	// Camera moves are not scene changes (ours). A burst or soft boundary is
+	// dropped when the picture after it is the picture before it, moved: the
+	// camera's global motion (a scale about the centre and a shift, found
+	// frame by frame and chained) explains every frame's change, leaving no
+	// step more than moveStep, and carries the before picture onto the after
+	// one so that, where they still overlap (at least moveOverlap of the
+	// frame), what is left of their difference is at most moveShare of it
+	// and at most moveDist. All on 32x18 frames softened by a [1 2 1] blur.
+	// Measured on Timeless, one drift over a wall of type specimens: its pans
+	// and push-ins leave steps of at most 2.6 and 0.08-0.2 of the change; the
+	// pan fixture's hard-edged cards steps of 4.6 and up to 0.38. Kept:
+	// Codex's pull-back whose phone screen swaps mid-move leaves a 6.2 step;
+	// its UI changes, scroll and Stampede's push-in onto a new picture leave
+	// 0.4 or more. A plain frame between them makes it a dip, never a move.
+	// A frame's step is searched within moveStepX x moveStepY px and
+	// moveStepScale of scale. The after picture is taken where the frame's
+	// change falls to burstFloor, at most moveFollow seconds past the
+	// candidate's own window.
+	moveFollow    = 1.0
+	moveStep      = 5.0
+	moveDist      = 15.0
+	moveShare     = 0.4
+	moveOverlap   = 0.3
+	moveStepX     = 6
+	moveStepY     = 4
+	moveStepScale = 0.08
 
 	// Merging and folding (ours, from the spec).
 	mergeSeconds = 0.75 // boundaries closer than this are one change
@@ -134,6 +166,7 @@ func (m *Measure) Scenes() []Scene {
 	bs = append(bs, bursts...)
 	bs = append(bs, m.blanks()...)
 	sort.SliceStable(bs, func(a, b int) bool { return bs[a].frame < bs[b].frame })
+	bs = m.dips(bs)
 
 	bs = merge(bs, int(math.Round(mergeSeconds*fps)))
 	// The picture before the (merged) change against the one after it. A
@@ -186,7 +219,7 @@ func (m *Measure) softBoundaries(hardFrames []int) []boundary {
 				near = true
 			}
 		}
-		if !near {
+		if !near && !m.moved(i-k, i+k) {
 			f := m.settle(i, int(settleSeconds*fps))
 			out = append(out, boundary{frame: f, first: i - k + 1, last: f})
 		}
@@ -240,6 +273,10 @@ func (m *Measure) bursts() []boundary {
 			for f < len(w) && f <= b+span && w[f] > calm {
 				f++
 			}
+			if m.moved(a-look, f+look) {
+				a = b
+				continue
+			}
 			// A burst that starts before the last one's picture has held
 			// foldSeconds continues it: one transition, landing here.
 			if k := len(out) - 1; k >= 0 && a+1-out[k].frame < chain {
@@ -270,12 +307,194 @@ func (m *Measure) blanks() []boundary {
 		for end < m.Frames && dev[end] <= blankDev {
 			end++
 		}
-		if end-f >= hold {
+		if end-f >= hold && !m.dip(f) {
 			out = append(out, boundary{frame: f, hard: dev[f-1] > blankCut, first: f, last: f, blank: true})
 		}
 		f = end
 	}
 	return out
+}
+
+// plain says whether frame i is one plain colour (see blankDev).
+func (m *Measure) plain(i int) bool { return m.spread(m.clamp(i)) <= blankDev }
+
+// dip says whether frame f lies on a plain ground that a new picture comes
+// out of within dipSeconds of the ground starting.
+func (m *Measure) dip(f int) bool {
+	if f <= 0 || f >= m.Frames || !m.plain(f) {
+		return false
+	}
+	s, e := f, f
+	for s > 0 && m.plain(s-1) {
+		s--
+	}
+	for e < m.Frames && m.plain(e) {
+		e++
+	}
+	return e < m.Frames && float64(e-s) <= dipSeconds*m.FPS
+}
+
+// dips drops transitions that land on a dip's ground: the transition out of
+// the ground follows, and takes their start as its own, so the dip is one
+// change from the picture before it to the one after.
+func (m *Measure) dips(bs []boundary) []boundary {
+	var out []boundary
+	carry := -1
+	for _, b := range bs {
+		if carry >= 0 {
+			b.first = min(b.first, carry)
+			carry = -1
+		}
+		if !b.hard && !b.blank && m.dip(b.frame) {
+			carry = b.first
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// xform maps a pixel of one frame (from the frame's centre, in 32x18 px) to
+// where it was in an earlier frame: p -> s*p + (dx, dy).
+type xform struct{ s, dx, dy float64 }
+
+// then is t followed by u: first map by u, then by t.
+func (t xform) then(u xform) xform {
+	return xform{t.s * u.s, t.s*u.dx + t.dx, t.s*u.dy + t.dy}
+}
+
+// moved says whether the picture at frame j is the picture at frame i
+// carried there by a camera move (see moveDist).
+func (m *Measure) moved(i, j int) bool {
+	i, j = m.clamp(i), m.clamp(j)
+	if j <= i {
+		return false
+	}
+	// Judge the move where it stops: a move that runs on may still turn
+	// into a new picture (a cube turning away from the shot it zoomed out of).
+	for limit := j + int(math.Round(moveFollow*m.FPS)); j < min(limit, m.Frames-1) && m.Whole[j] > burstFloor; j++ {
+	}
+	for f := i; f <= j; f++ {
+		if m.plain(f) {
+			return false
+		}
+	}
+	luma := make([][]float64, j-i+1)
+	for f := range luma {
+		luma[f] = m.channels(i+f, true)
+	}
+	t := xform{1, 0, 0}
+	for f := 0; f < len(luma)-1; f++ {
+		step, _ := search(luma[f], luma[f+1], xform{1, 0, 0}, moveStepScale, moveStepX, moveStepY, 1, 1, 0.5)
+		step, d := search(luma[f], luma[f+1], step, moveStepScale/4, 1, 1, 0.25, 1, 0.5)
+		if d > moveStep {
+			return false // a change the move does not explain: a cut inside it
+		}
+		t = t.then(step)
+	}
+	a, b := m.channels(i, false), m.channels(j, false)
+	_, d := search(a, b, t, moveStepScale/2, 1.5, 1.5, 0.25, 3, moveOverlap)
+	return d <= moveDist && d <= moveShare*warpDist(a, b, xform{1, 0, 0}, 3, 0)
+}
+
+// channels is frame i at 32x18 as floats, rgb or (when luma is set) luma,
+// softened by a [1 2 1] blur each way: at this size a sharp edge moved by
+// a fraction of a pixel otherwise differs as much as a new picture.
+func (m *Measure) channels(i int, luma bool) []float64 {
+	px := m.rgb[i*rgbBytes : (i+1)*rgbBytes]
+	ch := 3
+	var out []float64
+	if luma {
+		ch = 1
+		out = make([]float64, rgbW*rgbH)
+		for p := range out {
+			out[p] = 0.299*float64(px[3*p]) + 0.587*float64(px[3*p+1]) + 0.114*float64(px[3*p+2])
+		}
+	} else {
+		out = make([]float64, len(px))
+		for p, v := range px {
+			out[p] = float64(v)
+		}
+	}
+	return blur(out, ch)
+}
+
+// blur is a [1 2 1] blur each way over a 32x18 frame of ch channels, the
+// edges repeated.
+func blur(x []float64, ch int) []float64 {
+	at := func(v []float64, xx, yy, c int) float64 {
+		xx, yy = max(0, min(rgbW-1, xx)), max(0, min(rgbH-1, yy))
+		return v[(yy*rgbW+xx)*ch+c]
+	}
+	tmp, out := make([]float64, len(x)), make([]float64, len(x))
+	for y := 0; y < rgbH; y++ {
+		for xx := 0; xx < rgbW; xx++ {
+			for c := 0; c < ch; c++ {
+				tmp[(y*rgbW+xx)*ch+c] = (at(x, xx-1, y, c) + 2*at(x, xx, y, c) + at(x, xx+1, y, c)) / 4
+			}
+		}
+	}
+	for y := 0; y < rgbH; y++ {
+		for xx := 0; xx < rgbW; xx++ {
+			for c := 0; c < ch; c++ {
+				out[(y*rgbW+xx)*ch+c] = (at(tmp, xx, y-1, c) + 2*at(tmp, xx, y, c) + at(tmp, xx, y+1, c)) / 4
+			}
+		}
+	}
+	return out
+}
+
+// search finds the xform near c (scale within c.s*(1±rs), shift within ±rx,
+// ±ry in steps of step) that best carries a onto b, frames of ch channels,
+// among those keeping at least minOverlap of b inside a. It returns the
+// xform and its distance, +Inf when none overlaps enough.
+func search(a, b []float64, c xform, rs, rx, ry, step float64, ch int, minOverlap float64) (xform, float64) {
+	best, bt := math.Inf(1), c
+	for ks := -2; ks <= 2; ks++ {
+		s := c.s * (1 + rs*float64(ks)/2)
+		for dx := c.dx - rx; dx <= c.dx+rx+1e-9; dx += step {
+			for dy := c.dy - ry; dy <= c.dy+ry+1e-9; dy += step {
+				t := xform{s, dx, dy}
+				if d := warpDist(a, b, t, ch, minOverlap); d < best {
+					best, bt = d, t
+				}
+			}
+		}
+	}
+	return bt, best
+}
+
+// warpDist is the mean |b(p) - a(t(p))| over the pixels p of b that t keeps
+// inside a (bilinear), or +Inf when they are under minOverlap of b.
+func warpDist(a, b []float64, t xform, ch int, minOverlap float64) float64 {
+	const w, h = rgbW, rgbH
+	sum, n := 0.0, 0
+	for y := 0; y < h; y++ {
+		ay := (float64(y)+0.5-h/2)*t.s + h/2 + t.dy - 0.5
+		if ay < 0 || ay > h-1 {
+			continue
+		}
+		y0 := int(ay)
+		y1, fy := min(y0+1, h-1), ay-float64(y0)
+		for x := 0; x < w; x++ {
+			ax := (float64(x)+0.5-w/2)*t.s + w/2 + t.dx - 0.5
+			if ax < 0 || ax > w-1 {
+				continue
+			}
+			x0 := int(ax)
+			x1, fx := min(x0+1, w-1), ax-float64(x0)
+			for c := 0; c < ch; c++ {
+				v := (a[(y0*w+x0)*ch+c]*(1-fx)+a[(y0*w+x1)*ch+c]*fx)*(1-fy) +
+					(a[(y1*w+x0)*ch+c]*(1-fx)+a[(y1*w+x1)*ch+c]*fx)*fy
+				sum += math.Abs(b[(y*w+x)*ch+c] - v)
+			}
+			n++
+		}
+	}
+	if n == 0 || float64(n) < minOverlap*w*h {
+		return math.Inf(1)
+	}
+	return sum / float64(n*ch)
 }
 
 // spread is how far frame i's most distant 32x18 rgb value lies from the
