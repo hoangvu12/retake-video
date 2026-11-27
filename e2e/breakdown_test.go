@@ -236,10 +236,48 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 					t.Errorf("next steps should not say %q:\n%s", cmd, next)
 				}
 			}
-			if !strings.Contains(next, "Verify") {
-				t.Errorf("next steps should hold the verify step before validate:\n%s", next)
+			check := slices.IndexFunc(p.Next, func(s string) bool { return strings.Contains(s, "Blind re-check") })
+			val := slices.IndexFunc(p.Next, func(s string) bool { return strings.HasPrefix(s, "retake-video validate") })
+			if check < 0 || val < 0 || check > val {
+				t.Errorf("next steps should hold the blind re-check before validate:\n%s", next)
 			}
 		})
+	}
+}
+
+// The task file says how to measure a claim (`look` on the cited frame) and
+// how the blind re-check of the claims goes, with the checker's three
+// answers, for this film.
+func TestTheTaskFileSaysHowToMeasureAndHowTheClaimsAreReChecked(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmCuts.Path(t)
+	p := prepare(t, e, film)
+	task := readTask(t, p)
+	for _, s := range []string{
+		"retake-video look " + film + " <seconds>",
+		"--crop",
+		"--grid",
+		"## Blind re-check",
+		"confirmed",
+		"contradicted",
+		"not visible",
+	} {
+		if !strings.Contains(task, s) {
+			t.Errorf("task file lacks %q", s)
+		}
+	}
+	// The checker's brief is the skill's, word for word.
+	skill, err := os.ReadFile(filepath.Join(skillsDir(t), "breakdown", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(strings.ReplaceAll(string(skill), "\r\n", "\n"), "### The checker's brief\n\n```text\n")
+	brief, _, ok2 := strings.Cut(after, "```")
+	if !ok || !ok2 {
+		t.Fatal("SKILL.md has no ```text block under ### The checker's brief")
+	}
+	if !strings.Contains(task, brief) {
+		t.Errorf("task file lacks the skill's checker brief:\n%s", brief)
 	}
 }
 

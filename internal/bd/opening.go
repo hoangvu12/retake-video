@@ -11,6 +11,7 @@ import (
 const (
 	TaskFile    = "task.md"      // what the agent reads (prepare writes it)
 	DraftFile   = "draft.json"   // what the agent writes
+	ClaimsFile  = "claims.md"    // the agent's claims list for the blind re-check
 	SampledFile = "sampled.json" // the sampled frames and unseen stretches
 	SampledDir  = "sampled"      // the sampled frames, 960 px JPEGs
 	FrameWidth  = 960

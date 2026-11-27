@@ -34,6 +34,8 @@
 //	                 analyze/sound.go for the section's fields)
 //	  task.md        the task file the agent writes its draft from
 //	  draft.json     the agent's draft (breakdown, acts, model)
+//	  claims.md      the agent's list of the draft's claims with their
+//	                 stills, for the blind re-check (the CLI never reads it)
 //	  breakdown.json the checked breakdown: the draft completed with the
 //	                 measured parts by `validate` on a pass. It stands only
 //	                 while it is newer than draft.json and sampled.json and
