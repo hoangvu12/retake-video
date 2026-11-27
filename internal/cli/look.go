@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,7 +19,7 @@ import (
 
 func init() {
 	register("look", command{
-		usage: "<film> <seconds> [--crop x,y,w,h] [--grid]",
+		usage: "<film> <seconds> [--crop x,y,w,h] [--grid] [--ground #rrggbb]",
 		help:  "write one exact frame at full size (or a crop, in % of the frame) and measure its content box and colours",
 		run:   runLook,
 	})
@@ -32,17 +33,22 @@ type box struct {
 	H float64 `json:"h"`
 }
 
-// content is the box around what stands out, in % of the frame. Clipped:
-// it runs into an edge of the crop that lies inside the frame (within
-// clipPx), so it may go on past it: its size (w, h) is unknown, null, and
-// Note says which edges to widen the crop at.
+// content is the box around what stands out, in % of the frame. Clipped
+// names the edges of the crop it runs into (within clipPx) that lie inside
+// the frame, where it may go on past the crop: clipped at the left or right,
+// its width is unknown (w null); at the top or bottom, its height (h null).
+// A box clipped only at the sides keeps its height: a crop through one
+// capital of touching or glowing letters still gives the cap height. Note
+// says which edges to widen the crop at. Ink is the main colour of what
+// stands out.
 type content struct {
 	X       float64  `json:"x"`
 	Y       float64  `json:"y"`
 	W       *float64 `json:"w"`
 	H       *float64 `json:"h"`
-	Clipped bool     `json:"clipped"`
+	Clipped []string `json:"clipped"`
 	Note    string   `json:"note,omitempty"`
+	Ink     string   `json:"ink"`
 }
 
 type lookResult struct {
@@ -52,11 +58,14 @@ type lookResult struct {
 	Height  int     `json:"height"`
 	Crop    *box    `json:"crop"`
 	// Content is the box around what stands out (brighter or darker) from
-	// the crop's dominant colour, in % of the frame: on one line of
-	// capitals, h is the cap height.
+	// the ground, in % of the frame: on one line of capitals, h is the cap
+	// height.
 	Content  *content `json:"content"`
 	Mean     string   `json:"mean"`
 	Dominant string   `json:"dominant"`
+	// Ground is the colour the content is measured against: the one named
+	// with --ground, else the dominant colour.
+	Ground string `json:"ground"`
 }
 
 const (
@@ -72,7 +81,7 @@ const (
 )
 
 func runLook(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, []string{"crop"}, []string{"grid"})
+	words, opts, err := parseFlags(args, []string{"crop", "ground"}, []string{"grid"})
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +97,14 @@ func runLook(c *Ctx, args []string) (any, error) {
 		if crop, err = parseCrop(v); err != nil {
 			return nil, err
 		}
+	}
+	var ground *[3]float64
+	if v, ok := opts["ground"]; ok {
+		g, ok := parseHex(v)
+		if !ok {
+			return nil, usagef("--ground takes a colour as #rrggbb, got %q", v)
+		}
+		ground = &g
 	}
 	_, grid := opts["grid"]
 
@@ -113,19 +130,14 @@ func runLook(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 
-	r := image.Rect(0, 0, W, H)
-	if crop != nil {
-		r = image.Rect(int(math.Round(crop.X/100*float64(W))), int(math.Round(crop.Y/100*float64(H))),
-			int(math.Round((crop.X+crop.W)/100*float64(W))), int(math.Round((crop.Y+crop.H)/100*float64(H))))
-		r.Max.X, r.Max.Y = max(r.Max.X, r.Min.X+1), max(r.Max.Y, r.Min.Y+1)
-	}
+	r := cropRect(crop, W, H)
 	img := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		copy(img.Pix[(y-r.Min.Y)*img.Stride:], rgba(px[(y*W+r.Min.X)*3:(y*W+r.Max.X)*3]))
 	}
 	res := lookResult{Seconds: sec, Width: r.Dx(), Height: r.Dy(), Crop: crop}
-	measureLook(img, r, W, H, &res)
-	if res.Content != nil && res.Content.Clipped {
+	measureLook(img, r, W, H, ground, &res)
+	if res.Content != nil && len(res.Content.Clipped) > 0 {
 		c.Note("%s", res.Content.Note)
 	}
 	if grid {
@@ -158,7 +170,7 @@ func runLook(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := film.AddLook(store.SeenFrame{Seconds: sec, Path: rel}); err != nil {
+	if err := film.AddLook(store.LookImage{Seconds: sec, Path: rel, Clipped: lookClipped(res.Content)}); err != nil {
 		return nil, err
 	}
 	// The frame is seen at its time, unless a sampled or fetched still of it
@@ -172,6 +184,17 @@ func runLook(c *Ctx, args []string) (any, error) {
 	}
 	c.Note("frame at %.3f s (frame %d), %dx%d px; it counts as seen: cite it as %.3f", sec, k, r.Dx(), r.Dy(), sec)
 	return res, nil
+}
+
+// cropRect is the crop's rectangle in px of a W×H frame (nil: the frame).
+func cropRect(crop *box, W, H int) image.Rectangle {
+	if crop == nil {
+		return image.Rect(0, 0, W, H)
+	}
+	r := image.Rect(int(math.Round(crop.X/100*float64(W))), int(math.Round(crop.Y/100*float64(H))),
+		int(math.Round((crop.X+crop.W)/100*float64(W))), int(math.Round((crop.Y+crop.H)/100*float64(H))))
+	r.Max.X, r.Max.Y = max(r.Max.X, r.Min.X+1), max(r.Max.Y, r.Min.Y+1)
+	return r
 }
 
 // parseCrop reads x,y,w,h in % of the frame.
@@ -211,28 +234,45 @@ func hexOf(r, g, b float64) string {
 
 func luma(r, g, b float64) float64 { return 0.299*r + 0.587*g + 0.114*b }
 
-// measureLook fills in the crop's mean and dominant colours and its content
-// box. img is the crop r of a W×H frame.
-func measureLook(img *image.RGBA, r image.Rectangle, W, H int, res *lookResult) {
-	w, h := img.Rect.Dx(), img.Rect.Dy()
-	n := float64(w * h)
-	// Colours in 16 levels a channel; the dominant colour is the bin whose
-	// neighbourhood (one level either way) holds the most pixels, so a flat
-	// colour on a bin edge isn't split.
+// parseHex reads #rrggbb (or rrggbb).
+func parseHex(s string) ([3]float64, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	var out [3]float64
+	if len(s) != 6 {
+		return out, false
+	}
+	for c := range 3 {
+		v, err := strconv.ParseUint(s[2*c:2*c+2], 16, 8)
+		if err != nil {
+			return out, false
+		}
+		out[c] = float64(v)
+	}
+	return out, true
+}
+
+// dominantOf is the dominant colour of the pixels of img that keep says to
+// (all when keep is nil), and how many pixels there are. Colours are
+// binned in 16 levels a channel; the dominant colour is the bin whose
+// neighbourhood (one level either way) holds the most pixels, so a flat
+// colour on a bin edge isn't split.
+func dominantOf(img *image.RGBA, keep func(i int) bool) ([3]float64, int) {
 	const q = 16
 	var counts [q * q * q]int
 	var sums [q * q * q][3]float64
-	var mean [3]float64
-	for i := 0; i < w*h; i++ {
+	n := 0
+	for i := 0; i < img.Rect.Dx()*img.Rect.Dy(); i++ {
+		if keep != nil && !keep(i) {
+			continue
+		}
+		n++
 		p := img.Pix[4*i : 4*i+3]
 		bin := int(p[0])/16*q*q + int(p[1])/16*q + int(p[2])/16
 		counts[bin]++
 		for c := range 3 {
 			sums[bin][c] += float64(p[c])
-			mean[c] += float64(p[c])
 		}
 	}
-	res.Mean = hexOf(mean[0]/n, mean[1]/n, mean[2]/n)
 	bestN := -1
 	var dom [3]float64
 	for bin, cnt := range counts {
@@ -263,14 +303,36 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, res *lookResult) 
 			}
 		}
 	}
-	res.Dominant = hexOf(dom[0], dom[1], dom[2])
+	return dom, n
+}
 
-	ground := luma(dom[0], dom[1], dom[2])
+// measureLook fills in the crop's mean and dominant colours and its content
+// box, measured against ground (nil: the dominant colour). img is the crop
+// r of a W×H frame.
+func measureLook(img *image.RGBA, r image.Rectangle, W, H int, ground *[3]float64, res *lookResult) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	n := float64(w * h)
+	var mean [3]float64
+	for i := 0; i < w*h; i++ {
+		for c := range 3 {
+			mean[c] += float64(img.Pix[4*i+c])
+		}
+	}
+	res.Mean = hexOf(mean[0]/n, mean[1]/n, mean[2]/n)
+	dom, _ := dominantOf(img, nil)
+	res.Dominant = hexOf(dom[0], dom[1], dom[2])
+	g := dom
+	if ground != nil {
+		g = *ground
+	}
+	res.Ground = hexOf(g[0], g[1], g[2])
+
+	gl := luma(g[0], g[1], g[2])
 	diff := make([]float64, w*h)
 	most := 0.0
 	for i := range diff {
 		p := img.Pix[4*i : 4*i+3]
-		diff[i] = math.Abs(luma(float64(p[0]), float64(p[1]), float64(p[2])) - ground)
+		diff[i] = math.Abs(luma(float64(p[0]), float64(p[1]), float64(p[2])) - gl)
 		most = max(most, diff[i])
 	}
 	if most < contentMin {
@@ -305,9 +367,14 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, res *lookResult) 
 	}
 	pc := func(px, size int) float64 { return round(100*float64(px)/float64(size), 2) }
 	bw, bh := pc(x1-x0+1, W), pc(y1-y0+1, H)
-	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh}
+	// The ink: the main colour of what stands out, inside the box.
+	ink, _ := dominantOf(img, func(i int) bool {
+		x, y := i%w, i/w
+		return diff[i] >= thr && x >= x0 && x <= x1 && y >= y0 && y <= y1
+	})
+	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh, Clipped: []string{}, Ink: hexOf(ink[0], ink[1], ink[2])}
 	// An edge of the crop at the frame's own edge clips nothing.
-	var edges []string
+	edges := []string{}
 	for _, e := range []struct {
 		name    string
 		touches bool
@@ -321,12 +388,38 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, res *lookResult) 
 			edges = append(edges, e.name)
 		}
 	}
-	if len(edges) > 0 {
-		c := res.Content
-		c.Clipped, c.W, c.H = true, nil, nil
-		c.Note = fmt.Sprintf("the content runs into the crop's %s edge%s and may go on past it, so its size is unknown: widen the crop there and look again",
-			strings.Join(edges, ", "), map[bool]string{true: "s", false: ""}[len(edges) > 1])
+	if len(edges) == 0 {
+		return
 	}
+	c := res.Content
+	c.Clipped = edges
+	across := slices.Contains(edges, "left") || slices.Contains(edges, "right")
+	down := slices.Contains(edges, "top") || slices.Contains(edges, "bottom")
+	unknown := "size is"
+	switch {
+	case across && down:
+		c.W, c.H = nil, nil
+	case across:
+		c.W, unknown = nil, "width is"
+	default:
+		c.H, unknown = nil, "height is"
+	}
+	c.Note = fmt.Sprintf("the content runs into the crop's %s edge%s and may go on past it, so its %s unknown: widen the crop there and look again",
+		strings.Join(edges, ", "), map[bool]string{true: "s", false: ""}[len(edges) > 1], unknown)
+	if !down {
+		c.Note += "; its height stands"
+	} else if !across {
+		c.Note += "; its width stands"
+	}
+}
+
+// lookClipped is the clipped edges of a look's content box, for the look
+// record: none when there is no box.
+func lookClipped(c *content) []string {
+	if c == nil {
+		return []string{}
+	}
+	return c.Clipped
 }
 
 // gridColour is the grid's lines and labels: magenta, rare in films.

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,27 +16,59 @@ import (
 type claimsOut struct {
 	Claims string `json:"claims"`
 	Count  int    `json:"count"`
+	// Changed is how many claims are new or changed since the last run;
+	// ChangedClaims the file listing only them (with --changed).
+	Changed       int    `json:"changed"`
+	ChangedClaims string `json:"changedClaims"`
 	// Unresolved are the cited times no still on disk shows.
 	Unresolved []float64 `json:"unresolved"`
 	Next       []string  `json:"next"`
 }
 
-// claimLines splits claims.md into its numbered claims: each claim's text
-// line with the still paths listed under it.
+// claimLines splits claims.md into its numbered claims: each claim's
+// heading and line (heading + " | " + line, the number dropped) with the
+// still paths listed under its heading. A heading whose stills are "the same
+// stills as above" has the stills of the heading before it.
 func claimLines(t *testing.T, md string) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
-	var cur string
+	var head string
+	var stills, prev []string
 	num := regexp.MustCompile(`^\d+\. `)
+	folder := regexp.MustCompile("Still paths are relative to the film folder `([^`]+)`").FindStringSubmatch(md)
+	if folder == nil {
+		t.Fatalf("claims.md names no film folder for its still paths:\n%s", md)
+	}
 	for _, l := range strings.Split(md, "\n") {
 		switch {
-		case num.MatchString(l):
-			cur = num.ReplaceAllString(l, "")
-			out[cur] = []string{}
-		case cur != "" && strings.HasPrefix(l, "   - "):
-			out[cur] = append(out[cur], strings.TrimPrefix(l, "   - "))
+		case strings.HasPrefix(l, "### "):
+			head, prev, stills = strings.TrimPrefix(l, "### "), stills, []string{}
 		case strings.HasPrefix(l, "#"):
-			cur = ""
+			head = ""
+		case head != "" && l == "- (the same stills as above)":
+			stills = prev
+		case head != "" && strings.HasPrefix(l, "- ("):
+			stills = append(stills, strings.TrimPrefix(l, "- "))
+		case head != "" && strings.HasPrefix(l, "- "):
+			p := strings.TrimPrefix(l, "- ")
+			if filepath.IsAbs(p) {
+				t.Errorf("still %s should be relative to the film folder %s", p, folder[1])
+			}
+			stills = append(stills, filepath.Join(folder[1], p))
+		case head != "" && num.MatchString(l):
+			out[head+" | "+num.ReplaceAllString(l, "")] = stills
+		}
+	}
+	return out
+}
+
+// numbered maps each claim's line (number dropped) to its number.
+func numbered(md string) map[string]string {
+	out := map[string]string{}
+	num := regexp.MustCompile(`^(\d+)\. (.*)$`)
+	for _, l := range strings.Split(md, "\n") {
+		if m := num.FindStringSubmatch(l); m != nil {
+			out[m[2]] = m[1]
 		}
 	}
 	return out
@@ -62,8 +95,8 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 	bd := d["breakdown"].(map[string]any)
 	first, last := p.Frames[0].Seconds, p.Frames[len(p.Frames)-1].Seconds
 	// A look crop at the first frame, cited for the type.
-	lk := testkit.JSON[lookOut](e, "look", film, fmt.Sprintf("%.3f", first), "--crop", "10,10,50,50")
-	bd["summary"] = p.SummaryOpening + " A test pattern cuts to blue. Then it cuts to bars, e.g. SMPTE bars."
+	lk := testkit.JSON[lookOut](e, "look", film, fmt.Sprintf("%.3f", first), "--crop", "0,0,100,100")
+	bd["summary"] = p.SummaryOpening + " A test pattern cuts to blue. Then it cuts to bars, e.g. SMPTE bars. The bars land at 4.000 s. They hold."
 	bd["hook"].(map[string]any)["whyItHolds"] = "It moves from the first frame. Nothing else does."
 	bd["typeTreatment"] = map[string]any{"description": "There is no type at all.", "at": []any{first}}
 	beatAt(d, 1)["onScreenText"] = "BLUE; NOW"
@@ -98,6 +131,9 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 	}{
 		{"A test pattern cuts to blue.", []string{stillOf(first), stillOf(last)}},
 		{"Then it cuts to bars, e.g. SMPTE bars.", []string{stillOf(first), stillOf(last)}},
+		// A full stop after "s" that follows a number ends the sentence.
+		{"The bars land at 4.000 s.", []string{stillOf(first), stillOf(last)}},
+		{"They hold.", []string{stillOf(first), stillOf(last)}},
 		{"It moves from the first frame.", []string{stillOf(first)}},
 		{"Nothing else does.", []string{stillOf(first)}},
 		{"a moving test pattern", []string{stillOf(first)}},
@@ -123,8 +159,13 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 			}
 		}
 	}
-	if line, _ := claimWith(t, claims, "endCard.present"); !strings.Contains(line, "false") {
+	if line, _ := claimWith(t, claims, "`present`"); !strings.Contains(line, "breakdown.endCard") || !strings.Contains(line, "false") {
 		t.Errorf("end card claim %q should say present is false", line)
+	}
+	for line := range claims {
+		if strings.Contains(line, "4.000 s. They") {
+			t.Errorf("claim %q holds two sentences", line)
+		}
 	}
 	// The measured opening and the scene changes are context, not claims.
 	if _, ok := claims[p.SummaryOpening]; ok || strings.Count(md, p.SummaryOpening) != 1 {
@@ -169,5 +210,196 @@ func TestClaimsNamesACitedTimeWithNoStill(t *testing.T) {
 	_, stills := claimWith(t, claimLines(t, string(b)), "cut on the beat")
 	if len(stills) != 1 || !strings.Contains(stills[0], "1.111") || !strings.Contains(stills[0], "no still") {
 		t.Errorf("stills under the claim %v, want one line saying no still shows 1.111", stills)
+	}
+}
+
+// claimsMD runs claims (with args) and returns its output and claims.md.
+func claimsMD(t *testing.T, e *testkit.Env, film string, args ...string) (claimsOut, string) {
+	t.Helper()
+	out := testkit.JSON[claimsOut](e, append([]string{"claims", film}, args...)...)
+	b, err := os.ReadFile(out.Claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, string(b)
+}
+
+// A field's stills are listed once, under the field, however many
+// sentences it holds: not again under every sentence.
+func TestClaimsListsAFieldsStillsOnceUnderTheField(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue holds. It fills the frame. Nothing moves."
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	claims := claimLines(t, md)
+	var still string
+	for _, s := range beatAt(d, 1)["at"].([]any) {
+		for _, fr := range p.Frames {
+			if fr.Seconds == s.(float64) {
+				still = fr.Path
+			}
+		}
+	}
+	for _, s := range []string{"The blue holds.", "It fills the frame.", "Nothing moves.", `on screen: "BLUE"`} {
+		line, stills := claimWith(t, claims, s)
+		if !strings.Contains(line, "breakdown.beats[1]") || !slices.Contains(stills, still) {
+			t.Errorf("claim %q has stills %v, want it under beats[1] with %s", line, stills, still)
+		}
+	}
+	section := md[strings.Index(md, "### breakdown.beats[1]"):]
+	section = section[:strings.Index(section[4:], "###")+4]
+	if n := strings.Count(section, filepath.Base(still)); n != 1 {
+		t.Errorf("beats[1]'s still %s is listed %d times in its section, want once:\n%s", still, n, section)
+	}
+}
+
+// For each cited second, a claim gets its still (sampled or fetched with
+// frames) and the look images of it still in use: the latest crop of each
+// place, never a crop clipped both across and down (no size stands on it),
+// the latest grid, and no plain full frame where a still shows it already.
+// A second only a clipped look shows keeps that look.
+func TestClaimsAttachesOnlyTheLookImagesStillInUse(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmColours.Path(t)
+	p := prepare(t, e, film)
+	var at float64 = -1
+	for _, fr := range p.Frames {
+		if fr.Seconds >= 3 && at < 0 {
+			at = fr.Seconds
+		}
+	}
+	if at < 0 {
+		t.Fatalf("no sampled frame on the blue: %v", p.Frames)
+	}
+	sec := fmt.Sprintf("%.3f", at)
+	look := func(args ...string) string {
+		return testkit.JSON[lookOut](e, append([]string{"look", film, sec}, args...)...).Path
+	}
+	clipped := look("--crop", "25,25,50,50")                     // clipped left and top: no size stands
+	early := look("--crop", "0,0,90,90")                         // whole, then cropped again closer
+	late := look("--crop", "0,0,85,85")                          // the same place, later
+	sides := look("--crop", "10,0,20,75", "--ground", "#2050c0") // clipped only at the sides: its height stands
+	fullGrid := look("--grid")                                   // a grid, then another
+	cropGrid := look("--crop", "0,0,75,75", "--grid")
+	full := look()                                                                  // the plain frame: the sampled still shows it
+	lone := testkit.JSON[lookOut](e, "look", film, "5.52", "--crop", "25,25,50,50") // only a clipped look shows 5.52
+
+	d := oneBeatDraft(p)
+	d["breakdown"].(map[string]any)["typeTreatment"] = map[string]any{"description": "A white box.", "at": []any{at, lone.Seconds}}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	_, stills := claimWith(t, claimLines(t, md), "A white box.")
+	var sampled string
+	for _, fr := range p.Frames {
+		if fr.Seconds == at {
+			sampled = fr.Path
+		}
+	}
+	for _, s := range []string{sampled, late, sides, cropGrid, lone.Path} {
+		if !slices.Contains(stills, s) {
+			t.Errorf("stills %v should hold %s", stills, s)
+		}
+	}
+	for _, s := range []string{clipped, early, fullGrid, full} {
+		if slices.Contains(stills, s) {
+			t.Errorf("stills %v should not hold %s", stills, s)
+		}
+	}
+}
+
+// The measured sound and palette are in the measured block, so a claim
+// about the sound or a colour is judged against them.
+func TestClaimsListsTheMeasuredSoundAndPalette(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmSound // hits at 0.5, 1.5, 3 and 5 s; silence 3.5-4.5 s
+	film := f.Path(t)
+	full := testkit.JSON[struct {
+		Palette struct {
+			Colours []colourOut `json:"colours"`
+		} `json:"palette"`
+	}](e, "breakdown", film, "--full")
+	p := prepare(t, e, film)
+	writeDraft(t, p, oneBeatDraft(p))
+	_, md := claimsMD(t, e, film)
+	block := md[strings.Index(md, "Measured, don't check"):]
+	hits := regexp.MustCompile(`(?m)^- Hits[^:]*: (.*)$`).FindStringSubmatch(block)
+	if hits == nil {
+		t.Fatalf("measured block lists no hits:\n%s", block)
+	}
+	for _, want := range f.Hits {
+		if !slices.ContainsFunc(strings.Split(hits[1], ", "), func(s string) bool {
+			v, err := strconv.ParseFloat(strings.TrimSuffix(s, " s"), 64)
+			return err == nil && near(v, want, 0.05)
+		}) {
+			t.Errorf("hits %q lack one at %.1f s", hits[1], want)
+		}
+	}
+	sil := regexp.MustCompile(`(?m)^- Silences[^:]*: (\d+\.\d+)–(\d+\.\d+) s`).FindStringSubmatch(block)
+	if sil == nil {
+		t.Fatalf("measured block lists no silence:\n%s", block)
+	}
+	if from, _ := strconv.ParseFloat(sil[1], 64); !near(from, 3.5, 0.05) {
+		t.Errorf("silence from %s, want 3.5", sil[1])
+	}
+	for _, w := range []string{"LUFS", "Tempo"} {
+		if !strings.Contains(block, w) {
+			t.Errorf("measured block should give the %s:\n%s", w, block)
+		}
+	}
+	if len(full.Palette.Colours) == 0 {
+		t.Fatal("no palette measured")
+	}
+	for _, c := range full.Palette.Colours {
+		if !strings.Contains(block, c.Hex) {
+			t.Errorf("measured block lacks the palette colour %s:\n%s", c.Hex, block)
+		}
+	}
+}
+
+// claims --changed lists only the claims new or changed since the last
+// claims run, each numbered as in the full claims.md, under its heading with
+// its stills.
+func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue fills the frame."
+	writeDraft(t, p, d)
+	first, _ := claimsMD(t, e, film)
+	if first.Changed != first.Count {
+		t.Errorf("first run: changed %d, want every claim (%d)", first.Changed, first.Count)
+	}
+	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
+	bd := d["breakdown"].(map[string]any)
+	bd["borrow"] = append(bd["borrow"].([]any), map[string]any{"idea": "end on still bars", "at": []any{p.Frames[len(p.Frames)-1].Seconds}})
+	writeDraft(t, p, d)
+	out, md := claimsMD(t, e, film, "--changed")
+	if out.Changed != 2 || out.ChangedClaims == "" {
+		t.Fatalf("changed %d in %q, want the 2 new sentences listed", out.Changed, out.ChangedClaims)
+	}
+	b, err := os.ReadFile(out.ChangedClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, all := numbered(string(b)), numbered(md)
+	if len(changed) != 2 {
+		t.Fatalf("changed claims %v, want 2:\n%s", changed, b)
+	}
+	for line, n := range changed {
+		if all[line] != n {
+			t.Errorf("changed claim %q is numbered %s, but %s in claims.md", line, n, all[line])
+		}
+		if !strings.Contains(line, "The blue holds.") && !strings.Contains(line, "end on still bars") {
+			t.Errorf("claim %q did not change", line)
+		}
+	}
+	cl := claimLines(t, string(b))
+	if _, stills := claimWith(t, cl, "The blue holds."); len(stills) == 0 {
+		t.Errorf("a changed claim lists no stills:\n%s", b)
+	}
+	if !strings.Contains(string(b), "Measured, don't check") {
+		t.Errorf("the changed claims should carry the measured block too:\n%s", b)
+	}
+	again, _ := claimsMD(t, e, film, "--changed")
+	if again.Changed != 0 {
+		t.Errorf("nothing changed since: changed %d, want 0", again.Changed)
 	}
 }

@@ -172,6 +172,10 @@ func runBreakdown(c *Ctx, args []string) (any, error) {
 }
 
 func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
+	// Progress notes before each step that can take a while on a long film.
+	if _, err := os.Stat(film.Path("measure.json")); err != nil {
+		c.Note("measuring %s: decoding every frame (kept for later runs)…", film.Video)
+	}
 	m, cached, err := analyze.Load(film)
 	if err != nil {
 		return nil, err
@@ -185,6 +189,9 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		return nil, err
 	}
 
+	if _, err := os.Stat(film.Path("sound.json")); err != nil {
+		c.Note("measuring the sound…")
+	}
 	sound, err := m.Sound(film, scenes)
 	if err != nil {
 		return nil, err
@@ -241,10 +248,12 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 	return &res, nil
 }
 
-// filmArg is how later commands should name the film.
+// filmArg is how later commands should name the film: a local file by its
+// full path with forward slashes, which every shell passes on as written
+// (Git Bash drops the backslashes of an unquoted Windows path).
 func filmArg(f store.Film) string {
 	if f.Kind == store.KindLocal {
-		return f.Video
+		return filepath.ToSlash(f.Video)
 	}
 	return f.ID
 }
@@ -272,6 +281,7 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 	if err != nil {
 		return bd.Sampled{}, err
 	}
+	c.Note("sampling frames: scoring every frame's sharpness and detail…")
 	sharp, err := m.Detail(film)
 	if err != nil {
 		return bd.Sampled{}, err
@@ -291,6 +301,7 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 		times[k] = t
 		rec.Frames[k] = store.SeenFrame{Seconds: t, Path: fmt.Sprintf("%s/%08.3f.jpg", bd.SampledDir, t)}
 	}
+	c.Note("writing %d sampled stills to %s…", len(picks), dir)
 	if err := writeStills(film, m, picks, rec.Frames); err != nil {
 		return bd.Sampled{}, err
 	}

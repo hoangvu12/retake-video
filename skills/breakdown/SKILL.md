@@ -72,12 +72,17 @@ or a crop of it, and prints:
 - `path`, `width`, `height`: the image and its size in px. Open it to see what you measured.
 - `crop`: the region you asked for. `--crop` takes its left, top, width and height in % of the frame
   (`--crop 30,40,40,20`).
-- `content`: the box around what stands out from the crop's dominant colour, `x`, `y`, `w`, `h` in % of the frame.
-  `clipped: true` means the box runs into an edge of the crop, so `w` and `h` are null and the `note` names the
-  edges: widen the crop at those edges and look again. A size comes only from a box that isn't clipped.
-- `mean` and `dominant`: the crop's hex colours.
+- `content`: the box around what stands out from the ground, `x`, `y`, `w`, `h` in % of the frame, and its `ink`
+  (the hex of its main colour). `clipped` names the edges of the crop the box runs into: at the left or right `w`
+  is null, at the top or bottom `h` is, and the `note` says where to widen the crop and look again. A size comes
+  only from a box not clipped along it: a crop through touching or glowing letters, clipped only at the left and
+  right, keeps its `h`.
+- `mean`, `dominant` and `ground`: the crop's hex colours; the box is measured against `ground`, the dominant colour
+  unless `--ground #rrggbb` names another.
 
-`--grid` draws a labelled 10 % grid on the image. Run `look` on the seconds of a still you cite.
+`--grid` draws a labelled 10 % grid on the image. When the thing fills most of the crop (a white window on a
+near-white ground, a white phone on violet) the box comes out around the wrong side: name the ground with
+`--ground`. Run `look` on the seconds of a still you cite.
 
 - **Size, extent and position:** every claim that something fills, spans, sits above centre, moved down or is
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured
@@ -174,7 +179,8 @@ and the stills, catches that.
 
 1. **Write the claims list:** `retake-video claims <film>`. It writes `claims` (a `claims.md` next to the draft)
    from the draft word for word, one numbered claim per sentence of every field, the summary and borrow ideas
-   included, each with the full paths of the stills its `at` cites. So write each sentence of the draft as one
+   included, under a heading for its part of the draft with the stills its `at` cites listed once (for each
+   second its still and the `look` images of it still in use). So write each sentence of the draft as one
    checkable statement, and cite every still it needs: the checker judges a sentence only by its field's `at`
    (the summary by the structure's), the picture before a change included. For every time in its `unresolved` list, fetch a still (`frames` or `look`) or cite
    another, then run `claims` again until `unresolved` is empty.
@@ -185,8 +191,9 @@ and the stills, catches that.
 3. **Act on every answer.** For each claim answered contradicted or not visible, rewrite it to what the still
    shows, cite a still that does show it, or move it to `uncertainty`; then fix the draft to match. A rejected
    on-screen text is corrected to what the still shows and stays in `onScreenText`; when its spelling stays
-   unsure, quote the best reading and add an `uncertainty` entry. Run `claims` again and send the rewritten claims
-   through the checker, until every claim left in the draft is confirmed.
+   unsure, quote the best reading and add an `uncertainty` entry. Run `claims --changed` and send only the
+   rewritten claims (its `changedClaims` file, numbered as in `claims.md`) through the checker, until every claim
+   left in the draft is confirmed.
 4. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix every one in `draft.json`, then run `validate` again. Fix the cause: a time
    that isn't a frame you were shown becomes the listed frame that shows the claim, or a still you fetch with
@@ -197,7 +204,11 @@ and the stills, catches that.
    - `endCard.present` false against a held last picture: look at the stills there; a held logo, wordmark or
      emblem, with or without words, is `present: true`;
    - an uncertain scene change named as a sure kind: say "uncertain" in that sentence or add an `uncertainty`
-     entry naming its time, and describe what the mid-change still shows.
+     entry naming its time, and describe what the mid-change still shows;
+   - an onset ("from X s", "appears at X s", "by X s") dated at the first still you cited while an earlier still
+     of the scene exists: open it, and cite the earliest still that shows the thing or write "between a and X s"
+     (a beat may cite the nearest still before its start for this);
+   - changing text quoted from an early still: quote its last legible state, cited at the still that shows it.
 
 ### The checker's brief
 
@@ -205,8 +216,9 @@ and the stills, catches that.
 You are checking claims about a film against stills from it. You have not seen the film or the draft the claims
 come from, and you won't: judge each claim only by the stills listed with it.
 
-For every claim below, open every still path listed with it and look at the image. Then answer with one line per
-claim, in the list's order:
+For every claim below, open every still listed under its heading and look at the image (paths are relative to the
+film folder named at the top; "the same stills as above" means the previous heading's, and a heading that points to
+other headings' stills means theirs). Then answer with one line per claim, in the list's order:
 
 <number>: confirmed
 <number>: contradicted - <what the still shows instead, and which still>

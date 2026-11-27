@@ -34,6 +34,10 @@ func (c *Ctx) Note(format string, a ...any) {
 	fmt.Fprintf(c.stderr, format+"\n", a...)
 }
 
+// printer is a result that writes its own JSON, e.g. one line per item of a
+// long list, rather than indented.
+type printer interface{ print(w io.Writer) error }
+
 // usageError marks a failure that should print the usage text.
 type usageError struct{ msg string }
 
@@ -57,10 +61,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, err, name)
 	}
 	// A command may return a result together with an error: the result is
-	// still printed, and the error makes the exit code 1.
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if encErr := enc.Encode(res); encErr != nil {
+	// still printed, and the error makes the exit code 1. A result that
+	// prints itself (compactly) does so.
+	var encErr error
+	if pr, ok := res.(printer); ok {
+		encErr = pr.print(stdout)
+	} else {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		encErr = enc.Encode(res)
+	}
+	if encErr != nil {
 		fmt.Fprintln(stderr, "error:", encErr)
 		return 1
 	}

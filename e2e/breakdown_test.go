@@ -228,8 +228,8 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 			var want, not []string
 			if f.Duration < 60 {
 				for _, sc := range p.Scenes {
-					want = append(want, fmt.Sprintf("retake-video frames %s %d,", film, sc.Index))
-					not = append(not, fmt.Sprintf("retake-video frames %s %d --from", film, sc.Index))
+					want = append(want, fmt.Sprintf("retake-video frames %s %d,", filepath.ToSlash(film), sc.Index))
+					not = append(not, fmt.Sprintf("retake-video frames %s %d --from", filepath.ToSlash(film), sc.Index))
 				}
 			} else {
 				if len(p.Unseen) == 0 {
@@ -242,11 +242,11 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 							continue // run whole, below
 						}
 						sc := p.Scenes[s-1]
-						want = append(want, fmt.Sprintf("retake-video frames %s %d --from %.3f --to %.3f", film, s, max(u.From, sc.Start), min(u.To, sc.End)))
+						want = append(want, fmt.Sprintf("retake-video frames %s %d --from %.3f --to %.3f", filepath.ToSlash(film), s, max(u.From, sc.Start), min(u.To, sc.End)))
 					}
 				}
-				want = append(want, fmt.Sprintf("retake-video frames %s 1,", film), fmt.Sprintf("retake-video frames %s %d,", film, len(p.Scenes)))
-				not = append(not, fmt.Sprintf("retake-video frames %s 2,", film))
+				want = append(want, fmt.Sprintf("retake-video frames %s 1,", filepath.ToSlash(film)), fmt.Sprintf("retake-video frames %s %d,", filepath.ToSlash(film), len(p.Scenes)))
+				not = append(not, fmt.Sprintf("retake-video frames %s 2,", filepath.ToSlash(film)))
 			}
 			next := strings.Join(p.Next, "\n") + ","
 			task := readTask(t, p)
@@ -281,7 +281,7 @@ func TestTheTaskFileSaysHowToMeasureAndHowTheClaimsAreReChecked(t *testing.T) {
 	p := prepare(t, e, film)
 	task := readTask(t, p)
 	for _, s := range []string{
-		"retake-video look " + film + " <seconds>",
+		"retake-video look " + filepath.ToSlash(film) + " <seconds>",
 		"--crop",
 		"--grid",
 		"## Blind re-check",
@@ -354,7 +354,7 @@ func TestTheTaskFileListsTheChangingStretchesAndTheirScenesToLookCloserAt(t *tes
 		if !strings.Contains(task, row) {
 			t.Errorf("task file should list the changing stretch %s:\n%s", row, task)
 		}
-		cmd := fmt.Sprintf("retake-video frames %s %d", film, c.Scenes[0])
+		cmd := fmt.Sprintf("retake-video frames %s %d", filepath.ToSlash(film), c.Scenes[0])
 		if !strings.Contains(next, cmd) {
 			t.Errorf("next steps should say %q:\n%s", cmd, next)
 		}
