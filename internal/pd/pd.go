@@ -26,6 +26,9 @@ const userAgent = "Mozilla/5.0 (compatible; generic-client/1.0)"
 type Client struct {
 	base *url.URL
 	http *http.Client
+	// cookie is the whole Cookie request header of a login, sent on list
+	// requests; "" when signed out. It never goes into an error message.
+	cookie string
 }
 
 // New returns a client for base, e.g. DefaultBase or a test server's URL.

@@ -121,6 +121,9 @@ type SearchQuery struct {
 	Brand, Style, Colour, Tone, Category, Subject string
 	Video                                         bool // add the word "video" and keep only posts with a video
 	Sort                                          string
+	// Limit is how many items to return: 0 for the first page, n to page
+	// until n are kept, All for every page. Past page 1 needs a login.
+	Limit int
 }
 
 // Q is the q parameter the query sends.
@@ -153,12 +156,12 @@ func (c *Client) Search(s SearchQuery) (Listing, error) {
 	if s.Sort != "" {
 		params.Set("sort", s.Sort)
 	}
-	l, err := c.collect(searchPath, params)
+	l, err := c.collect(searchPath, params, s.Limit, videoOnly(s.Video))
 	if err != nil {
 		return Listing{}, err
 	}
 	l.Query, l.Sort = q, s.Sort
-	return l.videoOnly(s.Video), nil
+	return l, nil
 }
 
 // GalleryQuery is a gallery list: a site path (see GalleryPath) and an
@@ -167,6 +170,7 @@ type GalleryQuery struct {
 	Path   string
 	Colour string
 	Video  bool // keep only posts with a video
+	Limit  int  // as in SearchQuery
 }
 
 // Gallery reads a gallery list. A colour on a brand is refused here, since the
@@ -185,31 +189,106 @@ func (c *Client) Gallery(g GalleryQuery) (Listing, error) {
 	if g.Colour != "" {
 		params.Set("colour", g.Colour)
 	}
-	l, err := c.collect(galleryPath, params)
+	l, err := c.collect(galleryPath, params, g.Limit, videoOnly(g.Video))
 	if err != nil {
 		return Listing{}, err
 	}
 	l.Path, l.Colour = g.Path, g.Colour
-	return l.videoOnly(g.Video), nil
+	return l, nil
 }
 
-func (l Listing) videoOnly(on bool) Listing {
-	if on {
-		l.Items = slices.DeleteFunc(l.Items, func(it Item) bool { return it.Video == nil })
+// videoOnly keeps posts with a video when on; nil keeps everything.
+func videoOnly(on bool) func(Item) bool {
+	if !on {
+		return nil
 	}
-	l.Shown = len(l.Items)
-	return l
+	return func(it Item) bool { return it.Video != nil }
 }
 
-// collect reads a list endpoint page by page: page 1 at offset 0, then each
-// later page at the offset of the items received so far (page sizes vary, so
-// the step is never assumed), carrying page 1's revision.
+// All as a Limit asks for every item of a list.
+const All = -1
+
+// SetCookie makes the client send cookie, the whole Cookie request header of
+// a posts.design login (see CleanCookie), on list requests.
+func (c *Client) SetCookie(cookie string) { c.cookie = cookie }
+
+// CleanCookie checks a cookie request header as copied from the browser
+// (an optional "cookie:" prefix and surrounding space are dropped). Its
+// errors never contain the cookie.
+func CleanCookie(raw string) (string, error) {
+	h := strings.TrimSpace(raw)
+	if len(h) >= 7 && strings.EqualFold(h[:7], "cookie:") {
+		h = strings.TrimSpace(h[7:])
+	}
+	if h == "" {
+		return "", errors.New("no cookie header was given")
+	}
+	for _, r := range h {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("the cookie header spans several lines or holds control characters; copy only the value of the cookie request header")
+		}
+	}
+	if !strings.Contains(h, "=") {
+		return "", errors.New("that is not a cookie header (no name=value pairs); copy the value of the cookie request header from DevTools")
+	}
+	return h, nil
+}
+
+// ErrLoginRefused is returned by CheckLogin when posts.design refuses the
+// cookie past page 1.
+var ErrLoginRefused = errors.New("posts.design refused the login on page 2 of a search")
+
+// CheckLogin asks for page 2 of a search with the client's cookie: nil means
+// the login works.
+func (c *Client) CheckLogin() error {
+	params := url.Values{"q": {"video"}}
+	first, err := c.listPage(searchPath, params, 0, "")
+	if err != nil {
+		return err
+	}
+	if len(first.Items) == 0 || *first.Total <= len(first.Items) {
+		return errors.New("could not check the login: the check search has no page 2")
+	}
+	_, err = c.listPage(searchPath, params, len(first.Items), first.Revision)
+	if code := statusOf(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return ErrLoginRefused
+	}
+	return err
+}
+
+// statusOf is the HTTP status of a list endpoint's error, or 0.
+func statusOf(err error) int {
+	var ae apiError
+	if errors.As(err, &ae) {
+		return ae.code
+	}
+	return 0
+}
+
+// collect reads a list endpoint: page 1, then, with a login and a limit
+// (All, or n items kept), later pages. A 409 (the list changed under the
+// page-1 revision) restarts from page 1 once.
+func (c *Client) collect(endpoint string, params url.Values, limit int, keep func(Item) bool) (Listing, error) {
+	l, err := c.collectOnce(endpoint, params, limit, keep)
+	if statusOf(err) == http.StatusConflict {
+		l, err = c.collectOnce(endpoint, params, limit, keep)
+		if statusOf(err) == http.StatusConflict {
+			return Listing{}, fmt.Errorf("posts.design's list changed twice while paging (409 stale revision); try again: %w", err)
+		}
+	}
+	return l, err
+}
+
+// collectOnce reads page 1 at offset 0, then each later page at the offset
+// of the items received so far (page sizes vary, so the step is never
+// assumed), carrying page 1's revision, until the total, an empty page or
+// the limit. keep, when not nil, picks the items to return.
 //
-// Signed out, posts.design answers 403 past page 1, so collect stops after it
-// and says how many more need a login. Logged-in paging (a cookie, a limit,
-// a 403 meaning the login expired, a 409 stale revision restarting from page
-// 1) extends the loop below.
-func (c *Client) collect(endpoint string, params url.Values) (Listing, error) {
+// Signed out, posts.design answers 403 past page 1, so only page 1 is asked
+// for, and More says how many more need a login. With a login, a 403 past
+// page 1 means it expired: the first page comes back with More saying to log
+// in again.
+func (c *Client) collectOnce(endpoint string, params url.Values, limit int, keep func(Item) bool) (Listing, error) {
 	first, err := c.listPage(endpoint, params, 0, "")
 	if err != nil {
 		return Listing{}, err
@@ -228,7 +307,9 @@ func (c *Client) collect(endpoint string, params url.Values) (Listing, error) {
 			if err != nil {
 				return fmt.Errorf("reading %s: %w; the site may have changed", endpoint, err)
 			}
-			l.Items = append(l.Items, it)
+			if keep == nil || keep(it) {
+				l.Items = append(l.Items, it)
+			}
 		}
 		fetched += len(p.Items)
 		return nil
@@ -236,11 +317,44 @@ func (c *Client) collect(endpoint string, params url.Values) (Listing, error) {
 	if err := add(first); err != nil {
 		return Listing{}, err
 	}
-	// Later pages: listPage(endpoint, params, fetched, l.Revision) and add,
-	// until fetched >= l.Total or a page comes back empty.
-	if rest := l.Total - fetched; rest > 0 && fetched > 0 {
-		l.More = fmt.Sprintf("signed out, posts.design shows the first page only: %d of %d fetched, the other %d need a login (retake-video login --cookie)", fetched, l.Total, rest)
+	firstItems, firstFetched := len(l.Items), fetched
+	wantMore := func() bool {
+		return fetched < l.Total && (limit == All || len(l.Items) < limit)
 	}
+
+	switch {
+	case fetched >= l.Total || fetched == 0:
+	case c.cookie == "":
+		l.More = fmt.Sprintf("signed out, posts.design shows the first page only: %d of %d fetched, the other %d need a login (retake-video login --cookie)", fetched, l.Total, l.Total-fetched)
+	case limit == 0:
+		l.More = fmt.Sprintf("first page only: %d of %d fetched; add --all or --limit <n> for more", fetched, l.Total)
+	default:
+		for wantMore() {
+			p, err := c.listPage(endpoint, params, fetched, l.Revision)
+			if code := statusOf(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+				l.Items, fetched = l.Items[:firstItems], firstFetched
+				l.More = fmt.Sprintf("posts.design refused the stored login past page 1 (it may have expired), so this is the first page only: %d of %d fetched; run retake-video login --cookie again", fetched, l.Total)
+				break
+			}
+			if err != nil {
+				return Listing{}, err
+			}
+			if len(p.Items) == 0 {
+				l.More = fmt.Sprintf("posts.design ended the list early: %d of %d fetched", fetched, l.Total)
+				break
+			}
+			if err := add(p); err != nil {
+				return Listing{}, err
+			}
+		}
+		if l.More == "" && limit > 0 && len(l.Items) >= limit && fetched < l.Total {
+			l.More = fmt.Sprintf("stopped at --limit %d: %d of %d fetched", limit, fetched, l.Total)
+		}
+	}
+	if limit > 0 && len(l.Items) > limit {
+		l.Items = l.Items[:limit]
+	}
+	l.Shown = len(l.Items)
 	return l, nil
 }
 
@@ -287,6 +401,9 @@ func (c *Client) listPage(endpoint string, params url.Values, offset int, revisi
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
+	if c.cookie != "" {
+		req.Header.Set("Cookie", c.cookie)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return listPage{}, fmt.Errorf("requesting %s: %w", u, err)
