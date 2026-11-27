@@ -27,7 +27,7 @@ To install just one skill, add `--skill breakdown` (or `remake`, `rebuild`, `lau
 
 | Skill | What it does |
 |---|---|
-| `breakdown` | Walks the agent through the whole loop. It runs `breakdown`, reads every sampled frame, takes a closer look with `frames` or `clip` where needed, writes the breakdown, runs `validate` until it passes, then runs `report`. Films with more than 5 scenes or longer than 60 seconds are split across helper agents running the same model. An optional `--review` pass reopens each cited frame to check the claim against it. |
+| `breakdown` | Walks the agent through the whole loop. It runs `breakdown`, fetches closer stills with `frames` on every scene with an unseen or changing stretch and on the first and last scenes, reads the frames, writes the breakdown, re-checks every text, position, size and colour claim against its cited still, runs `validate` until it passes, then runs `report`. Films longer than 60 seconds, or with more than 60 stills to read, are split across helper agents running the same model. An optional `--review` pass reopens each cited frame to check the claim against it. |
 | `remake` | Rebuilds a reference film shot by shot with your brand's words, logo, colours and fonts, using retake-video's breakdown, scenes, frames and clips. It renders with [HyperFrames](https://github.com/heygen-com/hyperframes). |
 | `rebuild` | Turns your own local video into an editable HyperFrames project, so you can change its words, colours and size. |
 | `launch-video-direction` | Plans a launch film as a timed beat plan, based on references found with `search` and broken down with `breakdown`. |

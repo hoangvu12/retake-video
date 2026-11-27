@@ -83,7 +83,7 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
 44. As an agent, I want every command to print JSON on stdout and human notes on stderr, with a non-zero exit code on failure, so that I can parse results reliably.
 45. As an agent, I want posts.design attribution (brand, author, original post) kept with every reference and in every report, so that the work is credited as their terms ask.
 46. As an agent, I want the `breakdown` skill to walk me through prepare, read frames, write, validate, fix and report, so that any capable agent produces a checked breakdown.
-47. As an agent, I want the skill to tell me to split scenes across helper agents when a film has more than 5 scenes or runs over 60 seconds, with the helpers on my own model, so that long films stay fast and a test of one model stays that model.
+47. As an agent, I want the skill to tell me to split scenes across helper agents when a film runs over 60 seconds or has more than 60 sampled-plus-fetched stills to read (short films with many scenes stay with one agent), with the helpers on my own model, so that long films stay fast and a test of one model stays that model.
 48. As an agent user, I want an optional `--review` pass in the skill, where the agent reopens each cited frame and checks each claim, so that wrong descriptions (which the validator can't catch) can be caught when I want the extra cost.
 49. As an agent, I want the skill to forbid describing sound from frames and quoting speech, so that breakdowns stay honest.
 50. As an agent user, I want the `remake` skill to rebuild a reference film shot by shot in my brand using retake-video's breakdown, scenes, frames and clips, so that remaking no longer needs posts.design Pro.

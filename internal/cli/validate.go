@@ -25,8 +25,10 @@ type validateResult struct {
 	Draft   string       `json:"draft"`
 	Checked string       `json:"checked,omitempty"` // the checked breakdown, on a pass
 	Errors  []bd.Problem `json:"errors"`
-	Error   string       `json:"error,omitempty"` // every problem as text, on a failure
-	Next    []string     `json:"next"`
+	// Warnings are likely problems that don't fail the draft.
+	Warnings []bd.Problem `json:"warnings"`
+	Error    string       `json:"error,omitempty"` // every problem as text, on a failure
+	Next     []string     `json:"next"`
 }
 
 func runValidate(c *Ctx, args []string) (any, error) {
@@ -50,9 +52,13 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	checked := film.Path(bd.CheckedFile)
-	q := bd.NextSteps(filmArg(film), draftPath)
+	q := bd.NextSteps(filmArg(film), draftPath, nil)
 
 	draft, problems := bd.Validate(raw, ms.rules)
+	warnings := bd.Warnings(draft, ms.rules)
+	for _, w := range warnings {
+		c.Note("warning: %s", w)
+	}
 	if len(problems) > 0 {
 		// A checked breakdown from an earlier draft no longer stands.
 		if err := os.Remove(checked); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -63,7 +69,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 			lines[i] = "  " + p.String()
 		}
 		msg := fmt.Sprintf("%s has %s:\n%s", draftPath, plural(len(problems), "problem"), strings.Join(lines, "\n"))
-		return validateResult{Draft: draftPath, Errors: problems, Error: msg,
+		return validateResult{Draft: draftPath, Errors: problems, Warnings: warnings, Error: msg,
 			Next: []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}}, errors.New(msg)
 	}
 
@@ -79,7 +85,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	c.Note("%s passed; the checked breakdown is %s", draftPath, checked)
-	return validateResult{Valid: true, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Next: q[len(q)-1:]}, nil
+	return validateResult{Valid: true, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Warnings: warnings, Next: q[len(q)-1:]}, nil
 }
 
 func quoteArg(s string) string {
@@ -122,7 +128,7 @@ func measured(film store.Film) (filmMeasures, error) {
 	}
 	fm := filmMeasures{
 		m: m, scenes: scenes,
-		rules: bd.Rules{Duration: dur, Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
+		rules: bd.Rules{Duration: dur, Scenes: len(scenes), Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
 		parts: bd.Measured{
 			Key: bd.Key{Kind: film.Kind, ID: film.ID}, Title: film.Title,
 			URL: optional(film.URL), SourceURL: optional(film.SourceURL),
