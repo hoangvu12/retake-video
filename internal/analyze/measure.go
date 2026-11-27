@@ -1,0 +1,195 @@
+// Package analyze measures films and finds their scenes.
+package analyze
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+
+	"github.com/hoangvu12/retake-video/internal/ff"
+	"github.com/hoangvu12/retake-video/internal/store"
+)
+
+// measureVersion changes whenever the cached measurements change meaning, so
+// old caches are re-measured.
+const measureVersion = 1
+
+// Decode sizes. ffmpeg's scale squashes every aspect to 16:9; the thresholds
+// in scenes.go were tuned on these sizes.
+const (
+	grayW, grayH = 160, 90 // luma, for frame-to-frame change
+	cellPx       = 5       // block side: 160x90 -> 32x18 cells
+	cellsW       = grayW / cellPx
+	cellsH       = grayH / cellPx
+	rgbW, rgbH   = 32, 18 // colour, for before/after picture distance
+	rgbBytes     = rgbW * rgbH * 3
+
+	// maxFPS caps the analysis rate. The thresholds are per frame and were
+	// tuned at 24-30 fps; at 60 fps a change spreads over twice the frames
+	// at half the size and slips under them. Faster films are analysed at
+	// fps/d for the smallest whole d that gets to maxFPS or below.
+	maxFPS = 30.0
+)
+
+// analysisFPS is the rate a film with this frame rate is measured at.
+func analysisFPS(fps float64) float64 {
+	d := math.Ceil(fps/maxFPS - 1e-9)
+	return fps / max(1, d)
+}
+
+// Measure is everything scene detection (and later frame sampling) needs
+// from a film, cached in the film folder.
+type Measure struct {
+	Version int     `json:"version"`
+	Source  string  `json:"source"` // the video's fingerprint when measured
+	Info    ff.Info `json:"info"`
+	FPS     float64 `json:"fps"`    // analysis rate: frame i shows the film at i/FPS
+	Frames  int     `json:"frames"` // decoded frames, n
+	// Diff signals, index i = change from frame i to frame i+1 (n-1 values).
+	Whole  []float64 `json:"whole"`  // mean |Δ| over 160x90 luma pixels
+	Blocks []float64 `json:"blocks"` // mean |Δ| over 18x32 5x5-block means
+	Cover  []float64 `json:"cover"`  // share of 5x5 blocks whose mean moved > coverLevel
+
+	rgb    []byte    // n frames of 32x18 rgb24, in rgb32x18.bin
+	levels []float64 // burst levels per diff, computed on first use
+}
+
+const (
+	measureFile = "measure.json"
+	rgbFile     = "rgb32x18.bin"
+)
+
+// Load returns the film's measurements, from the cache while the source is
+// unchanged, else by decoding the film (and caching the result). cached says
+// which.
+func Load(f store.Film) (m *Measure, cached bool, err error) {
+	fp, err := f.Fingerprint()
+	if err != nil {
+		return nil, false, err
+	}
+	if m, ok := loadCache(f, fp); ok {
+		return m, true, nil
+	}
+	m, err = measure(f.Video)
+	if err != nil {
+		return nil, false, err
+	}
+	m.Source = fp
+	// rgb first: measure.json is what makes the pair valid.
+	if err := store.WriteFile(f.Path(rgbFile), m.rgb); err != nil {
+		return nil, false, err
+	}
+	if err := store.WriteJSON(f.Path(measureFile), m); err != nil {
+		return nil, false, err
+	}
+	return m, false, nil
+}
+
+func loadCache(f store.Film, fp string) (*Measure, bool) {
+	var m Measure
+	if err := store.ReadJSON(f.Path(measureFile), &m); err != nil {
+		return nil, false
+	}
+	if m.Version != measureVersion || m.Source != fp || m.Frames < 2 || len(m.Whole) != m.Frames-1 {
+		return nil, false
+	}
+	rgb, err := os.ReadFile(f.Path(rgbFile))
+	if err != nil || len(rgb) != m.Frames*rgbBytes {
+		return nil, false
+	}
+	m.rgb = rgb
+	return &m, true
+}
+
+func measure(src string) (*Measure, error) {
+	info, err := ff.Probe(src)
+	if err != nil {
+		return nil, err
+	}
+	if info.FPS <= 0 {
+		return nil, fmt.Errorf("cannot read the frame rate of %s", src)
+	}
+	fps := analysisFPS(info.FPS)
+	gray, err := ff.FramesAt(src, fps, grayW, grayH, 1)
+	if err != nil {
+		return nil, err
+	}
+	rgb, err := ff.FramesAt(src, fps, rgbW, rgbH, 3)
+	if err != nil {
+		return nil, err
+	}
+	n := min(len(gray), len(rgb))
+	if n < 2 {
+		return nil, errors.New("the film has fewer than two frames")
+	}
+	m := &Measure{Version: measureVersion, Info: info, FPS: fps, Frames: n,
+		Whole: make([]float64, n-1), Blocks: make([]float64, n-1), Cover: make([]float64, n-1)}
+	prev := cellMeans(gray[0])
+	for i := 0; i < n-1; i++ {
+		a, b := gray[i], gray[i+1]
+		s := 0
+		for p := range a {
+			d := int(a[p]) - int(b[p])
+			if d < 0 {
+				d = -d
+			}
+			s += d
+		}
+		m.Whole[i] = float64(s) / float64(len(a))
+		next := cellMeans(b)
+		var bs float64
+		moved := 0
+		for c := range next {
+			d := math.Abs(next[c] - prev[c])
+			bs += d
+			if d > coverLevel {
+				moved++
+			}
+		}
+		m.Blocks[i] = bs / float64(len(next))
+		m.Cover[i] = float64(moved) / float64(len(next))
+		prev = next
+	}
+	m.rgb = make([]byte, 0, n*rgbBytes)
+	for _, fr := range rgb[:n] {
+		m.rgb = append(m.rgb, fr...)
+	}
+	return m, nil
+}
+
+// cellMeans is the 18x32 grid of 5x5 block means of one 160x90 gray frame.
+func cellMeans(g []byte) []float64 {
+	out := make([]float64, cellsW*cellsH)
+	for y := 0; y < grayH; y++ {
+		row := g[y*grayW : (y+1)*grayW]
+		for x, v := range row {
+			out[(y/cellPx)*cellsW+x/cellPx] += float64(v)
+		}
+	}
+	for i := range out {
+		out[i] /= cellPx * cellPx
+	}
+	return out
+}
+
+// Dist is the mean absolute difference of frames i and j at 32x18 rgb,
+// 0..255. Indexes are clamped to the film.
+func (m *Measure) Dist(i, j int) float64 {
+	i, j = m.clamp(i), m.clamp(j)
+	a, b := m.rgb[i*rgbBytes:(i+1)*rgbBytes], m.rgb[j*rgbBytes:(j+1)*rgbBytes]
+	s := 0
+	for p := range a {
+		d := int(a[p]) - int(b[p])
+		if d < 0 {
+			d = -d
+		}
+		s += d
+	}
+	return float64(s) / rgbBytes
+}
+
+func (m *Measure) clamp(i int) int { return max(0, min(m.Frames-1, i)) }
+
+// Duration is the length of the decoded film, n/fps.
+func (m *Measure) Duration() float64 { return float64(m.Frames) / m.FPS }
