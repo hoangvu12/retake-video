@@ -5,7 +5,6 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -217,7 +216,7 @@ func TestTheTaskFileStatesTheStillSizeAndTheSourceSize(t *testing.T) {
 
 // The next steps name the scenes to look closer at before writing: every
 // scene with an unseen stretch, plus the first and last, in the prepare
-// output and the task file alike.
+// output and the task file alike, each command on a line of its own.
 // A film under a minute gets `frames` on every scene; a longer one on each
 // unseen or changing stretch (with --from and --to), plus its first and last
 // scenes for the hook and the end card.
@@ -227,11 +226,13 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 		t.Run(f.Name, func(t *testing.T) {
 			film := f.Path(t)
 			p := prepare(t, e, film)
+			// Each command on a line of its own; whole-scene runs with --sheet.
+			cmds := frameCommands(p)
+			q := "retake-video frames " + filepath.ToSlash(film)
 			var want, not []string
 			if f.Duration < 60 {
 				for _, sc := range p.Scenes {
-					want = append(want, fmt.Sprintf("retake-video frames %s %d,", filepath.ToSlash(film), sc.Index))
-					not = append(not, fmt.Sprintf("retake-video frames %s %d --from", filepath.ToSlash(film), sc.Index))
+					want = append(want, fmt.Sprintf("%s %d --sheet", q, sc.Index))
 				}
 			} else {
 				if len(p.Unseen) == 0 {
@@ -244,30 +245,36 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 							continue // run whole, below
 						}
 						sc := p.Scenes[s-1]
-						want = append(want, fmt.Sprintf("retake-video frames %s %d --from %.3f --to %.3f", filepath.ToSlash(film), s, max(u.From, sc.Start), min(u.To, sc.End)))
+						want = append(want, fmt.Sprintf("%s %d --from %.3f --to %.3f", q, s, max(u.From, sc.Start), min(u.To, sc.End)))
 					}
 				}
-				want = append(want, fmt.Sprintf("retake-video frames %s 1,", filepath.ToSlash(film)), fmt.Sprintf("retake-video frames %s %d,", filepath.ToSlash(film), len(p.Scenes)))
-				not = append(not, fmt.Sprintf("retake-video frames %s 2,", filepath.ToSlash(film)))
+				want = append(want, q+" 1 --sheet", fmt.Sprintf("%s %d --sheet", q, last))
+				not = append(not, q+" 2 --sheet")
 			}
-			next := strings.Join(p.Next, "\n") + ","
 			task := readTask(t, p)
 			for _, cmd := range want {
-				if !strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) && !strings.Contains(next, strings.TrimSuffix(cmd, ",")+", then") {
-					t.Errorf("next steps should say %q:\n%s", strings.TrimSuffix(cmd, ","), next)
+				if !slices.Contains(cmds, cmd) {
+					t.Errorf("next steps should list %q on a line of its own; they list %q", cmd, cmds)
 				}
-				if !strings.Contains(task, strings.TrimSuffix(cmd, ",")) {
-					t.Errorf("task file should say %q", strings.TrimSuffix(cmd, ","))
+				if !strings.Contains(task, "- `"+cmd+"`") {
+					t.Errorf("task file should list %q", cmd)
 				}
 			}
 			for _, cmd := range not {
-				// A stretch run of every frame before a scene change (with
-				// --step) is not a plain stretch run.
-				plainRun := regexp.MustCompile(regexp.QuoteMeta(cmd) + ` \d+\.\d+ --to \d+\.\d+(,|$| one after)`)
-				if strings.HasSuffix(cmd, "--from") && plainRun.MatchString(strings.ReplaceAll(next, ", then ", ",")) ||
-					!strings.HasSuffix(cmd, "--from") && strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) {
-					t.Errorf("next steps should not say %q:\n%s", cmd, next)
+				if slices.Contains(cmds, cmd) {
+					t.Errorf("next steps should not list %q", cmd)
 				}
+			}
+			// A stretch run (no --step) is not listed for a short film.
+			for _, cmd := range cmds {
+				if f.Duration < 60 && strings.Contains(cmd, "--from") && !strings.Contains(cmd, "--step") {
+					t.Errorf("short film: stretch run %q, want whole scenes", cmd)
+				}
+			}
+			// One combined index of every citable still, read once.
+			next := strings.Join(p.Next, "\n")
+			if !strings.Contains(next, "retake-video frames "+filepath.ToSlash(film)+" --index") || !strings.Contains(task, "--index") {
+				t.Errorf("next steps and task file should point to frames --index:\n%s", next)
 			}
 			check := slices.IndexFunc(p.Next, func(s string) bool { return strings.Contains(s, "Blind re-check") })
 			val := slices.IndexFunc(p.Next, func(s string) bool { return strings.HasPrefix(s, "retake-video validate") })

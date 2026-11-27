@@ -672,7 +672,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmTypingDissolve, FilmLongBuild, FilmGlowType, FilmTypeLines, FilmCuts, FilmFade, FilmWhip, FilmSlide, FilmRadial, FilmPush, FilmPull, FilmCutInMove, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmLongHold, FilmSquare, FilmCounter, FilmLayer, FilmScale, FilmGraphics, FilmObject, FilmTitleCards, FilmTypeOnPicture, FilmTitleGrow, FilmSettle, FilmPullTop}
+	return []Film{FilmEdgeCut, FilmTypingDissolve, FilmLongBuild, FilmGlowType, FilmTypeLines, FilmCuts, FilmFade, FilmWhip, FilmSlide, FilmRadial, FilmPush, FilmPull, FilmCutInMove, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmLongHold, FilmSquare, FilmCounter, FilmLayer, FilmScale, FilmGraphics, FilmObject, FilmTitleCards, FilmTypeOnPicture, FilmTitleGrow, FilmSettle, FilmPullTop}
 }
 
 // CounterAt reads the frame number FilmCounter's corner block shows in a

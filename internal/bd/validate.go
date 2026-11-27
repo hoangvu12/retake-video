@@ -39,6 +39,9 @@ type Rules struct {
 	TitleCards []float64
 	// Changing are the changing stretches, for the early quote warning.
 	Changing []Changing
+	// Frame is one frame's length, seconds: a state within a frame of its
+	// scene's start begins with the scene (see onsetChecks).
+	Frame float64
 }
 
 // BeatsPerScene is how many beats per measured scene a draft may have before
@@ -59,6 +62,7 @@ func Warnings(d Draft, r Rules) []Problem {
 	ws = append(ws, looseBys(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
 	ws = append(ws, parkedText(d)...)
+	ws = append(ws, unmeasuredSizes(d)...)
 	return ws
 }
 

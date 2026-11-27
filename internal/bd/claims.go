@@ -70,12 +70,14 @@ type Claim struct {
 }
 
 // ClaimKey is a claim as sent to the checker, to tell later whether it
-// changed (see Claim.sameAs).
+// changed (see Claim.sameAs): its cited times and the stills listed for it
+// (each as its folder and file name, e.g. "look/0002.000_grid.jpg").
 type ClaimKey struct {
 	Heading string   `json:"heading"`
 	Field   string   `json:"field"`
 	Text    string   `json:"text"`
 	At      []string `json:"at"`
+	Stills  []string `json:"stills,omitempty"`
 }
 
 // Key is the claim's ClaimKey.
@@ -85,7 +87,12 @@ func (c Claim) Key() ClaimKey {
 		at[i] = secs(t)
 	}
 	slices.Sort(at)
-	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at}
+	stills := make([]string, len(c.Stills))
+	for i, p := range c.Stills {
+		stills[i] = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(p)), filepath.Base(p)))
+	}
+	slices.Sort(stills)
+	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at, Stills: stills}
 }
 
 // List returns the draft's claims in the draft's order (see the comment on
@@ -178,20 +185,16 @@ func section(heading string) string {
 }
 
 // sameAs says whether the claim is one sent before (k) unchanged: the same
-// words in the same field and section, still citing every still it cited
-// then. A claim citing more stills than before is unchanged; one that lost
-// a still is changed.
+// words in the same field and section, citing the same times with the same
+// stills. A claim citing a still more or fewer than before, or a new look
+// image of a time, is changed: the checker judged it on other stills. (A
+// list written before stills were kept compares times only.)
 func (c Claim) sameAs(k ClaimKey) bool {
 	if k.Text != c.Text || k.Field != c.Field || section(k.Heading) != section(c.Heading) {
 		return false
 	}
-	now := c.Key().At
-	for _, t := range k.At {
-		if !slices.Contains(now, t) {
-			return false
-		}
-	}
-	return true
+	now := c.Key()
+	return slices.Equal(now.At, k.At) && (k.Stills == nil || slices.Equal(now.Stills, k.Stills))
 }
 
 // resolve gives, for each cited time, the paths of the stills of it still
@@ -319,7 +322,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("# Claims to check: %s\n\n", c.Title)
 	if changedOnly {
-		p("Written by retake-video claims --changed from %s: only the claims new or changed since the list last sent to the checker (reworded, or citing fewer stills), numbered as in %s. ", c.Draft, ClaimsFile)
+		p("Written by retake-video claims --changed from %s: only the claims new or changed since the list last sent to the checker (reworded, or citing other stills), numbered as in %s. ", c.Draft, ClaimsFile)
 	} else {
 		p("Written by retake-video claims from %s, word for word: one numbered claim per sentence of the draft's judgement. ", c.Draft)
 	}
@@ -471,13 +474,15 @@ var abbreviations = []string{"e.g", "i.e", "vs", "etc", "approx", "ca", "cf", "n
 // brackets after it) followed by a space and a capital, a digit or an
 // opening quote, unless the full stop ends a known abbreviation or a single
 // letter (an initial). A single letter after a number is a unit ("2.25 s."):
-// its full stop ends the sentence.
+// its full stop ends the sentence. A full stop inside a quote ('family.',
+// "Get access. Now.") ends none: a quote ending a sentence joins the next.
 func Sentences(text string) []string {
 	r := []rune(strings.TrimSpace(text))
+	in := quoted(r)
 	var out []string
 	start := 0
 	for i := 0; i < len(r); i++ {
-		if r[i] != '.' && r[i] != '!' && r[i] != '?' {
+		if r[i] != '.' && r[i] != '!' && r[i] != '?' || in[i] {
 			continue
 		}
 		j := i + 1
@@ -523,4 +528,64 @@ func afterNumber(before []rune) bool {
 		k--
 	}
 	return k < len(before) && k > 0 && unicode.IsDigit(before[k-1])
+}
+
+// quoted marks the runes of text inside quotes, the quote marks included: a
+// span from an opening quote (", “, ‘, or ' at the start of a word) to its
+// closing quote at the end of a word. An apostrophe inside a word ("film's",
+// 'Let's goo!') opens or closes nothing, and a quote never closed marks
+// nothing.
+func quoted(r []rune) []bool {
+	in := make([]bool, len(r))
+	for i := 0; i < len(r); i++ {
+		var closers string
+		switch r[i] {
+		case '"':
+			closers = `"”`
+		case '“':
+			closers = `”"`
+		case '‘', '\'':
+			closers = `’'`
+		default:
+			continue
+		}
+		if (r[i] == '"' || r[i] == '\'') && i > 0 && !unicode.IsSpace(r[i-1]) && !strings.ContainsRune(`([{/—–-`, r[i-1]) {
+			continue // inside or at the end of a word
+		}
+		if i+1 >= len(r) || unicode.IsSpace(r[i+1]) {
+			continue
+		}
+		end := -1
+		for j := i + 2; j < len(r); j++ {
+			if strings.ContainsRune(closers, r[j]) && !unicode.IsSpace(r[j-1]) &&
+				(j+1 >= len(r) || !(unicode.IsLetter(r[j+1]) || unicode.IsDigit(r[j+1]))) {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		for k := i; k <= end; k++ {
+			in[k] = true
+		}
+		i = end
+	}
+	return in
+}
+
+// unquoted is s with what it quotes left out (each quote becomes a space).
+func unquoted(s string) string {
+	r := []rune(s)
+	in := quoted(r)
+	var b strings.Builder
+	for i, c := range r {
+		switch {
+		case !in[i]:
+			b.WriteRune(c)
+		case i == 0 || !in[i-1]:
+			b.WriteRune(' ')
+		}
+	}
+	return b.String()
 }

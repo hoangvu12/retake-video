@@ -50,12 +50,17 @@
 //	                 palette, written by `claims` for the blind re-check (the
 //	                 CLI never reads it)
 //	  claims.json    the claims last sent to the checker (heading, field,
-//	                 text, cited times): written by the first `claims` run
-//	                 and by each `claims --changed`, kept by later plain
-//	                 runs; a claim reworded or citing fewer stills since
-//	                 is a changed one
+//	                 text, cited times, the stills listed for them):
+//	                 written by the first `claims` run and by each
+//	                 `claims --sent`, kept by every other run; a claim
+//	                 new, reworded or citing other stills since is a
+//	                 changed one
+//	  claims-written.json
+//	                 the claims as they stood when claims.md or
+//	                 claims-changed.md was last written: `claims --sent`
+//	                 copies it to claims.json
 //	  claims-changed.md
-//	                 only the claims new or changed since that list,
+//	                 only the claims new or changed since claims.json,
 //	                 numbered as in claims.md, each heading with every
 //	                 still its claims need (act titles' too), from
 //	                 `claims --changed`

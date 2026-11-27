@@ -1,16 +1,13 @@
 package bd
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-// TypeSizes is the most sizes the type treatment is asked for: one per
-// distinct line of on-screen text, up to this many.
-const TypeSizes = 8
 
 // sizeFigure is a figure in %, such as "6.2 %" or "12%", with what comes
 // just before it when it ends a range ("10–90 %").
@@ -83,8 +80,8 @@ func heights(desc string) int {
 	return n
 }
 
-const sizeHow = "the height of each line of main text as a %% of the frame's height, measured with look --crop around that one line on a cited still (content.lines[].h: cap height on capitals, \"ascender to baseline\" on mixed case, descenders left out), " +
-	"e.g. \"BIG IRON, cap height 3.1 %%\"; lines that share a style may share a size when the description says so (\"all four title cards 5.4 %%\")"
+const sizeHow = "the height of the main line of each kind of text as a %% of the frame's height, measured with look --crop around that one line on a cited still (content.lines[].h: cap height on capitals, \"ascender to baseline\" on mixed case, descenders left out), " +
+	"in a sentence that names its kind, e.g. \"The title BIG IRON, cap height 3.1 %%.\" or \"In the phone, the chat bubble 'Hey' is 2.1 %%, ascender to baseline.\""
 
 // typeSizes is an error when the type treatment gives no height at all for
 // the film's on-screen text.
@@ -97,29 +94,175 @@ func typeSizes(d Draft) []Problem {
 		"gives no size for the %s of on-screen text: give "+sizeHow+".", plural(len(lines), "distinct line"))}}
 }
 
-// fewTypeSizes warns when the type treatment gives fewer heights than the
-// film has distinct lines of on-screen text, up to TypeSizes, naming lines
-// it doesn't mention.
+// textKind is a kind of on-screen text the type treatment gives a size for:
+// its main line, not every string of it.
+type textKind struct {
+	name  string
+	words *regexp.Regexp // words (outside quotes) naming text of this kind
+}
+
+var textKinds = []textKind{
+	{"title or headline", regexp.MustCompile(`(?i)\b(titles?|headlines?|taglines?|slogans?)\b`)},
+	{"interface, chat or typed text", regexp.MustCompile(`(?i)\b(interfaces?|ui|apps?|phones?|chats?|messages?|bubbles?|notifications?|threads?|buttons?|menus?|sidebars?|dashboards?|composer|prompts?|text fields?|search (?:fields?|bars?)|input|typed)\b`)},
+	{"poster or card title", regexp.MustCompile(`(?i)\b(posters?|covers?|mock-?ups?|magazines?|card (?:headlines?|titles?))\b`)},
+	{"wordmark or logo text", regexp.MustCompile(`(?i)\b(wordmarks?|logos?|logotypes?|lockups?)\b`)},
+}
+
+// deviceMockup is a device drawn as a mock-up (a phone mock-up): its text
+// is interface text, not a poster's.
+var deviceMockup = regexp.MustCompile(`(?i)\b(phone|iphone|device|laptop|tablet|desktop|screen|browser|app)\s+mock-?ups?\b`)
+
+// kindsNamed are the kinds of text sentence s names outside its quotes.
+func kindsNamed(s string) []int {
+	bare := deviceMockup.ReplaceAllString(unquoted(s), "$1")
+	var out []int
+	for k, tk := range textKinds {
+		if tk.words.MatchString(bare) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// namedLines are the lines (of at least 3 letters) sentence s names.
+func namedLines(s string, lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if l = strings.TrimSuffix(l, " (never completes)"); len([]rune(l)) >= 3 && strings.Contains(s, l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// fewTypeSizes warns when the type treatment gives no height for a kind of
+// text the film shows (see textKinds): a kind is shown when a beat with
+// on-screen text names it in its shot, or the type treatment names it; it
+// is sized by a sentence of the type treatment with a height that names the
+// kind, or, naming none, names a line the shots call that kind or carries on
+// from the sentence before it. The warning names each unsized kind with a
+// line of it.
 func fewTypeSizes(d Draft) []Problem {
-	lines := textLines(d)
-	desc := d.Breakdown.TypeTreatment.Description
-	got, need := heights(desc), min(len(lines), TypeSizes)
-	if got == 0 || got >= need {
+	if len(textLines(d)) == 0 {
 		return nil
 	}
-	var unnamed []string
-	for _, l := range lines {
-		if !strings.Contains(strings.ToLower(desc), strings.ToLower(strings.TrimSuffix(l, " (never completes)"))) {
-			unnamed = append(unnamed, strconv.Quote(l))
+	shown := map[int]bool{}
+	example := map[int]string{} // a line the shots call each kind
+	first := map[int]string{}   // else the first line of the first beat naming it
+	lineKinds := map[string][]int{}
+	for _, b := range d.Breakdown.Beats {
+		if b.OnScreenText == nil {
+			continue
 		}
-		if len(unnamed) == 4 {
+		lines := strings.Split(*b.OnScreenText, "; ")
+		for _, s := range Sentences(b.Shot) {
+			named := namedLines(s, lines)
+			for _, k := range kindsNamed(s) {
+				shown[k] = true
+				if _, ok := first[k]; !ok {
+					first[k] = strings.TrimSpace(lines[0])
+				}
+				for _, l := range named {
+					if _, ok := example[k]; !ok {
+						example[k] = l
+					}
+					if !slices.Contains(lineKinds[l], k) {
+						lineKinds[l] = append(lineKinds[l], k)
+					}
+				}
+			}
+		}
+	}
+	desc := d.Breakdown.TypeTreatment.Description
+	if heights(desc) == 0 {
+		return nil // an error already (typeSizes)
+	}
+	sized := map[int]bool{}
+	var prev []int
+	for _, s := range Sentences(desc) {
+		ks := kindsNamed(s)
+		for _, k := range ks {
+			shown[k] = true
+		}
+		if len(ks) == 0 {
+			for l, lk := range lineKinds {
+				if strings.Contains(s, l) {
+					ks = append(ks, lk...)
+				}
+			}
+			ks = append(ks, prev...)
+		}
+		if heights(s) > 0 {
+			for _, k := range ks {
+				sized[k] = true
+			}
+		}
+		prev = ks
+	}
+	var missing []string
+	for k, tk := range textKinds {
+		if !shown[k] || sized[k] {
+			continue
+		}
+		m := "the " + tk.name
+		if l := cmp.Or(example[k], first[k]); l != "" {
+			m += " (such as " + strconv.Quote(l) + ")"
+		}
+		missing = append(missing, m)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return []Problem{{Path: "breakdown.typeTreatment.description", Message: fmt.Sprintf(
+		"gives no height for %s: give "+sizeHow+". One line of each kind is enough, not every string.",
+		strings.Join(missing, ", nor for "))}}
+}
+
+// kindList names the kinds of text, for the task file.
+func kindList() string {
+	names := make([]string, len(textKinds))
+	for i, k := range textKinds {
+		names[i] = k.name
+	}
+	return strings.Join(names, "; ")
+}
+
+// sizeVerb and shareOf are a size given by eye: "fills", "covers", "takes
+// up" or "spans" with a share of the frame ("the left half", "most of the
+// frame") later in the sentence.
+var (
+	sizeVerb = regexp.MustCompile(`(?i)\b(fill(?:s|ed|ing)?|cover(?:s|ed|ing)?|takes? up|taking up|took up|span(?:s|ned|ning)?)\b`)
+	shareOf  = regexp.MustCompile(`(?i)\b(half|halves|thirds?|quarters?|most of|much of)\b`)
+	percent  = regexp.MustCompile(`\d\s*%`)
+)
+
+// unmeasuredSizes warns on a size word with a share of the frame and no
+// measured % in its sentence, once per field: sizes are measured with look.
+func unmeasuredSizes(d Draft) []Problem {
+	ws := []Problem{}
+	for _, f := range fields(d) {
+		for _, s := range Sentences(f.text) {
+			bare := unquoted(s)
+			v := sizeVerb.FindStringIndex(bare)
+			if v == nil || percent.MatchString(s) {
+				continue
+			}
+			share, rest := "", bare[v[1]:]
+			for _, ix := range shareOf.FindAllStringIndex(rest, -1) {
+				// "half a second" is a time, not a share of the frame.
+				if after := strings.TrimLeft(rest[ix[1]:], " "); !strings.HasPrefix(after, "a ") && !strings.HasPrefix(after, "an ") {
+					share = rest[ix[0]:ix[1]]
+					break
+				}
+			}
+			if share == "" {
+				continue
+			}
+			ws = append(ws, Problem{Path: f.path, Message: fmt.Sprintf(
+				"gives a size by eye (%q … %q) with no measured %%: measure it with retake-video look <film> <seconds> --crop x,y,w,h (or --grid) on a cited still and give the numbers from content (\"spans 36–64 %% of the width\"), or use a softer word with no size (\"sits in the left of the frame\").",
+				bare[v[0]:v[1]], share)})
 			break
 		}
 	}
-	msg := fmt.Sprintf("gives %s for %s of on-screen text: give "+sizeHow+", for up to %d lines.",
-		plural(got, "height"), plural(len(lines), "distinct line"), TypeSizes)
-	if len(unnamed) > 0 {
-		msg += " Not named here: " + strings.Join(unnamed, ", ") + "."
-	}
-	return []Problem{{Path: "breakdown.typeTreatment.description", Message: msg}}
+	return ws
 }
