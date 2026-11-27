@@ -242,6 +242,31 @@ func TestGoingToBlackIsACut(t *testing.T) {
 	}
 }
 
+// A camera that pans, pushes in and changes speed over one picture never
+// leaves it: however fast it moves, the film is one scene.
+func TestCameraMovesOverOnePictureAreOneScene(t *testing.T) {
+	e := testkit.New(t)
+	s := scenesOf(t, e, testkit.FilmPan.Path(t))
+	if s.SceneCount != 1 {
+		t.Fatalf("pan film has %d scenes %+v, want 1", s.SceneCount, s.Scenes)
+	}
+}
+
+// Fading out to a plain ground and in to a new picture is one transition,
+// where the new picture settles; the ground between is not a scene.
+func TestADipThroughAPlainGroundIsOneTransition(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmDip
+	dip := f.Fades[0]
+	s := scenesOf(t, e, f.Path(t))
+	if s.SceneCount != 2 {
+		t.Fatalf("dip film scenes %+v, want two", s.Scenes)
+	}
+	if b := s.Scenes[1]; b.OpensWith != "transition" || !near(b.Start, dip.To, f.Frame()) {
+		t.Errorf("dip boundary %+v, want a transition at %.2f", b, dip.To)
+	}
+}
+
 // Two whips with a picture held under half a second between them are one
 // transition, settled where the second lands.
 func TestChainedWhipsAreOneTransition(t *testing.T) {
