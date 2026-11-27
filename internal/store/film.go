@@ -8,13 +8,21 @@
 //	                 stamped with the source's fingerprint
 //	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
 //	                 while measure.json is
+//	  frames/scene-<n>/<seconds>.jpg
+//	                 stills asked for with `frames`, 960 px wide
+//	  requested.json the record of those stills, which count as seen frames
+//	                 (see requested.go)
+//	  clips/scene-<n>.mp4, clips/scene-<n>.json
+//	                 silent clips from `clip`, each with a stamp of the
+//	                 source and range it was cut from
 //
-// Later commands add their own files beside these (sampled frames, requested
-// frames, clips, the task file, drafts, the checked breakdown, the report).
+// Later commands add their own files beside these (sampled frames, the task
+// file, drafts, the checked breakdown, the report).
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the
-// same folder. Cached measurements carry the source's size and modification
+// same folder. A posts.design post's id is its slug; its video is downloaded
+// once into the folder beside post.json (see post.go). Cached measurements carry the source's size and modification
 // time and are thrown away when either changes.
 
 package store
@@ -34,19 +42,23 @@ import (
 // Film is one film the CLI works on, with its folder.
 type Film struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"`  // "local-file"; #9 adds posts.design posts
+	Kind      string `json:"kind"`  // KindLocal or KindPost
 	Title     string `json:"title"` // human name
 	Video     string `json:"video"` // the file that is analysed
 	URL       string `json:"url,omitempty"`
 	SourceURL string `json:"sourceUrl,omitempty"`
 	Dir       string `json:"-"` // the film folder
+	// Downloaded is true when opening the film just downloaded its video.
+	Downloaded bool `json:"-"`
 }
 
 // KindLocal is a film given as a path to a local video file.
 const KindLocal = "local-file"
 
-// OpenFilm resolves a command's film argument to a Film and creates its
-// folder. Every video command resolves its film here, and only here.
+// OpenFilm resolves a command's film argument (a local video file, or a
+// posts.design link or slug) to a Film and creates its folder. Every video
+// command resolves its film here, and only here. An existing file always wins
+// over a slug of the same name.
 func OpenFilm(arg string) (Film, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -56,13 +68,26 @@ func OpenFilm(arg string) (Film, error) {
 	if err != nil {
 		return Film{}, err
 	}
-	f, err := localFilm(arg)
-	if err != nil {
-		return Film{}, err
+	var f Film
+	if _, statErr := os.Stat(arg); statErr != nil {
+		client, err := Posts(cfg)
+		if err != nil {
+			return Film{}, err
+		}
+		if slug, ok := client.Slug(arg); ok {
+			if f, err = postFilm(client, work, slug); err != nil {
+				return Film{}, err
+			}
+		}
 	}
-	f.Dir = filepath.Join(work, f.ID)
-	if err := os.MkdirAll(f.Dir, 0o755); err != nil {
-		return Film{}, err
+	if f.ID == "" {
+		if f, err = localFilm(arg); err != nil {
+			return Film{}, err
+		}
+		f.Dir = filepath.Join(work, f.ID)
+		if err := os.MkdirAll(f.Dir, 0o755); err != nil {
+			return Film{}, err
+		}
 	}
 	if err := WriteJSON(f.Path("film.json"), f); err != nil {
 		return Film{}, err
