@@ -72,7 +72,7 @@ func TestRerunsReuseClipsAndStillsUntilTheSourceChanges(t *testing.T) {
 		t.Errorf("changed source: clip was reused")
 	}
 	testkit.JSON[framesOut](e, "frames", src, "3")
-	if rec := readRequested(t, frames.Folder); len(rec.Frames) != 8 || rec.Frames[0].Seconds < 4-0.04 {
+	if rec := readRequested(t, filmFolder(t, e, src)); len(rec.Frames) != 8 || rec.Frames[0].Seconds < 4-0.04 {
 		t.Errorf("after a source change the record should hold only scene 3's 8 frames, got %+v", rec.Frames)
 	}
 	testkit.JSON[framesOut](e, "frames", src, "2")

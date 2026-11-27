@@ -12,18 +12,23 @@
 //	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
 //	                 while measure.json is
 //	  frames/scene-<n>/<seconds>.jpg
-//	                 stills asked for with `frames`, 960 px wide
+//	                 stills asked for with `frames`, 960 px wide (a time
+//	                 a sampled frame already shows is not written again)
+//	  look/<seconds>[_crop-<x>-<y>-<w>-<h>][_grid].jpg
+//	                 full-resolution stills (or crops) from `look`
 //	  requested.json the record of those stills, which count as seen frames
-//	                 (see requested.go); requested.json.lock exists while
-//	                 a process is adding to it (see lock.go)
+//	                 (see requested.go), stamped with the source's
+//	                 fingerprint; requested.json.lock exists while a process
+//	                 is adding to it (see lock.go)
 //	  clips/scene-<n>.mp4, clips/scene-<n>.json
 //	                 silent clips from `clip`, each with a stamp of the
 //	                 source and range it was cut from
 //	  sampled/<seconds>.jpg
 //	                 frames sampled by `breakdown` when preparing, 960 px wide
 //	  sampled.json   those frames ({seconds, path} relative to the folder),
-//	                 the unseen stretches and the changing ones (where the
-//	                 picture kept changing between frames), stamped with the
+//	                 the unseen stretches and the changing ones (where
+//	                 things arrived on screen at more than one moment
+//	                 between frames), stamped with the
 //	                 source's fingerprint; sampled and requested frames
 //	                 are citable;
 //	                 sampled.json.lock exists while a process is sampling
@@ -44,6 +49,9 @@
 //	  report.md      the checked breakdown as Markdown, from `report`; its
 //	                 images are paths relative to the folder (sampled/…,
 //	                 frames/…), so the folder can be moved
+//
+// A still's <seconds> (%08.3f) is the time of the film frame it shows, to
+// the millisecond.
 //
 // The colour palette is worked out from rgb32x18.bin's frames on each use
 // (see analyze/palette.go) and has no file. Later commands add their own files beside these. Every

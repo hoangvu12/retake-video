@@ -84,7 +84,7 @@ func TestPreparingMeasuresTheFilmsPalette(t *testing.T) {
 		prepareOut
 		Palette paletteOut `json:"palette"`
 	}
-	e.MustRun("breakdown", f.Path(t)).Decode(t, &p)
+	e.MustRun("breakdown", f.Path(t), "--full").Decode(t, &p)
 	samePalette(t, "film", p.Palette.Colours, f.Colours)
 	if len(p.Palette.Scenes) != len(f.SceneColours) {
 		t.Fatalf("palette scenes %+v, want %d", p.Palette.Scenes, len(f.SceneColours))
@@ -116,7 +116,7 @@ func TestTheCheckedBreakdownCarriesThePaletteAndTheDraftMayNot(t *testing.T) {
 		prepareOut
 		Palette paletteOut `json:"palette"`
 	}
-	e.MustRun("breakdown", film).Decode(t, &p)
+	e.MustRun("breakdown", film, "--full").Decode(t, &p)
 
 	d := oneBeatDraft(p.prepareOut)
 	d["palette"] = map[string]any{"colours": []any{map[string]any{"hex": "#00ff00", "share": 1}}}

@@ -97,11 +97,17 @@ func FramesAt(src string, fps float64, w, h, ch int) ([][]byte, error) {
 // arrives, so a long film never sits in memory whole. fn must not keep the
 // slice.
 func EachFrameAt(src string, fps float64, w, h, ch int, fn func(i int, frame []byte)) error {
+	return EachFrame(src, fmt.Sprintf("fps=%s,scale=%d:%d", strconv.FormatFloat(fps, 'f', -1, 64), w, h), w, h, ch, fn)
+}
+
+// EachFrame decodes the first video stream through the filtergraph vf,
+// which must give w×h frames, handing each to fn as it arrives (fn must not
+// keep the slice).
+func EachFrame(src, vf string, w, h, ch int, fn func(i int, frame []byte)) error {
 	pix := "gray"
 	if ch == 3 {
 		pix = "rgb24"
 	}
-	vf := fmt.Sprintf("fps=%s,scale=%d:%d", strconv.FormatFloat(fps, 'f', -1, 64), w, h)
 	args := []string{"-v", "error", "-i", src, "-map", "0:v:0", "-vf", vf, "-pix_fmt", pix, "-f", "rawvideo", "-"}
 	cmd := exec.Command("ffmpeg", args...)
 	var errb bytes.Buffer
@@ -203,11 +209,33 @@ func field(txt, key string) float64 {
 	return v
 }
 
-// Still writes one frame at t seconds to dst as JPEG, width w (height keeps the aspect).
-func Still(src string, t float64, w int, dst string) error {
-	_, err := run("ffmpeg", "-v", "error", "-y", "-ss", fmt.Sprintf("%.3f", t), "-i", src, "-map", "0:v:0",
+// seekTo is the seek time that lands on frame k of a film at fps: half a
+// frame early, so rounding never carries the seek past the frame's own
+// time (ffmpeg returns the first frame at or after the seek time).
+func seekTo(fps float64, k int) string {
+	return strconv.FormatFloat(max(0, (float64(k)-0.5)/fps), 'f', 6, 64)
+}
+
+// Still writes frame k of a film at fps to dst as JPEG, width w (height
+// keeps the aspect).
+func Still(src string, fps float64, k, w int, dst string) error {
+	_, err := run("ffmpeg", "-v", "error", "-y", "-ss", seekTo(fps, k), "-i", src, "-map", "0:v:0",
 		"-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:-2", w), "-q:v", "3", dst)
 	return err
+}
+
+// Frame decodes frame k of a film at fps at full size, as rgb24 rows of
+// width w and height h (the film's size from Probe).
+func Frame(src string, fps float64, k, w, h int) ([]byte, error) {
+	out, err := run("ffmpeg", "-v", "error", "-ss", seekTo(fps, k), "-i", src, "-map", "0:v:0",
+		"-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:%d", w, h), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+	if err != nil {
+		return nil, err
+	}
+	if len(out) < w*h*3 {
+		return nil, fmt.Errorf("ffmpeg gave no frame %d of %s", k, src)
+	}
+	return out[:w*h*3], nil
 }
 
 // Clip writes a silent MP4 of [from, to) to dst.

@@ -51,7 +51,7 @@ type prepareOut struct {
 
 func prepare(t *testing.T, e *testkit.Env, path string) prepareOut {
 	t.Helper()
-	return testkit.JSON[prepareOut](e, "breakdown", path)
+	return testkit.JSON[prepareOut](e, "breakdown", path, "--full")
 }
 
 func readTask(t *testing.T, p prepareOut) string {
@@ -69,10 +69,18 @@ func inBlip(f testkit.Film, s float64) bool {
 	return slices.ContainsFunc(f.Blips, func(b testkit.Span) bool { return s >= b.From-f.Frame()/2 && s < b.To-f.Frame()/2 })
 }
 
+// inTransition says whether a frame at s seconds lies inside one of the
+// scenes' transitions.
+func inTransition(p prepareOut, s float64) bool {
+	return slices.ContainsFunc(p.Scenes, func(sc sceneOut) bool {
+		return sc.Transition != nil && s > sc.Transition.From && s < sc.Transition.To
+	})
+}
+
 // checkSampling asserts the sampling rules that hold on every film: frames in
-// time order, at least 0.4 s apart (a frame on a short state may sit closer,
-// but not under 0.1 s), one at every scene start, 960 px JPEGs in the film
-// folder.
+// time order, at least 0.4 s apart (a frame on a short state or inside a
+// transition may sit closer, but not under 0.1 s), one at every scene start,
+// 960 px JPEGs in the film folder.
 func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 	t.Helper()
 	if p.State != "needs-writing" {
@@ -85,7 +93,7 @@ func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 		if i > 0 {
 			prev := p.Frames[i-1].Seconds
 			least := 0.4
-			if inBlip(f, prev) || inBlip(f, fr.Seconds) {
+			if inBlip(f, prev) || inBlip(f, fr.Seconds) || inTransition(p, prev) || inTransition(p, fr.Seconds) {
 				least = 0.1
 			}
 			if fr.Seconds-prev < least-1e-9 {
@@ -310,7 +318,7 @@ func TestPreparingAgainReusesTheSampledFrames(t *testing.T) {
 	f := testkit.FilmCuts
 	first := prepare(t, e, f.Path(t))
 	st, _ := os.Stat(first.Frames[1].Path)
-	r := e.MustRun("breakdown", f.Path(t))
+	r := e.MustRun("breakdown", f.Path(t), "--full")
 	var second prepareOut
 	r.Decode(t, &second)
 	if !slices.Equal(first.Frames, second.Frames) {
@@ -331,7 +339,7 @@ func TestBreakdownsRunningAtOnceOnOneFilmAllGetItsFrames(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = e.Run("breakdown", path)
+			results[i] = e.Run("breakdown", path, "--full")
 		}()
 	}
 	wg.Wait()
@@ -469,6 +477,43 @@ func TestThingsArrivingFasterThanFramesAreSampledAreMarkedChanging(t *testing.T)
 	}
 }
 
+// Text typing on is changing, on a still ground or under a drifting camera:
+// the changing stretches cover the typing, and nothing after it.
+func TestTextTypingOnIsMarkedChangingEvenUnderADriftingCamera(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmTyping, testkit.FilmDriftTyping} {
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			p := prepare(t, testkit.New(t), f.Path(t))
+			r := f.Reveals[0]
+			for s := r.From + 0.1; s < r.To-0.1; s += 0.04 {
+				if !slices.ContainsFunc(p.Changing, func(c unseenOut) bool { return c.From <= s && s <= c.To }) {
+					t.Errorf("changing %+v leaves %.2f s of the typing %.2f-%.2f out; frames %v", p.Changing, s, r.From, r.To, p.Frames)
+					break
+				}
+			}
+			for _, c := range p.Changing {
+				if c.From > r.To-0.05 || c.To < r.From+0.05 {
+					t.Errorf("changing %+v lies outside the typing %.2f-%.2f", c, r.From, r.To)
+				}
+			}
+		})
+	}
+}
+
+// Shapes turning or pulsing change all the time, but nothing arrives and
+// stays: no changing stretch. Nor does a camera moving over one picture.
+func TestTurningOrPulsingShapesAndCameraMovesAreNotChanging(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmTurn, testkit.FilmPulse, testkit.FilmPan} {
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			p := prepare(t, testkit.New(t), f.Path(t))
+			if len(p.Changing) != 0 {
+				t.Errorf("changing %+v, want none; frames %v", p.Changing, p.Frames)
+			}
+		})
+	}
+}
+
 func TestFilmsThatOnlyCutOrHoldHaveNothingChanging(t *testing.T) {
 	for _, f := range []testkit.Film{testkit.FilmCuts, testkit.FilmStatic, testkit.FilmEndCard} {
 		t.Run(f.Name, func(t *testing.T) {
@@ -491,6 +536,19 @@ func TestAStateShownForTwoFramesBeforeACutIsSampled(t *testing.T) {
 	}
 }
 
+// A state shown for the last few frames before a cut, which the cut ends,
+// gets a frame of its own.
+func TestAStateChangedJustBeforeACutIsSampled(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmLastState
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	b := f.Blips[0]
+	if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return inBlip(f, fr.Seconds) }) {
+		t.Errorf("no sampled frame shows the box snapped small at %.2f-%.2f s; frames %v", b.From, b.To, p.Frames)
+	}
+}
+
 func TestASingleSceneFilmSaysOneScene(t *testing.T) {
 	e := testkit.New(t)
 	p := prepare(t, e, testkit.FilmOverlay.Path(t))
@@ -504,9 +562,13 @@ func TestAShortFilmThatKeepsMovingGetsTheLowerBound(t *testing.T) {
 	f := testkit.FilmWhip
 	p := prepare(t, e, f.Path(t))
 	checkSampling(t, f, p)
-	// 0.9 a second of 6 s would be 5; the lower bound is 8.
-	if len(p.Frames) != 8 {
-		t.Errorf("%d frames %v, want the lower bound, 8", len(p.Frames), p.Frames)
+	// 0.9 a second of 6 s would be 5; the lower bound is 8. The frame inside
+	// the whip is a short state, which may go past it.
+	inWhip := slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool {
+		return fr.Seconds > f.Whips[0].From && fr.Seconds < f.Whips[0].To
+	})
+	if len(p.Frames) != 9 || !inWhip {
+		t.Errorf("%d frames %v, want the lower bound, 8, and one inside the whip", len(p.Frames), p.Frames)
 	}
 }
 
@@ -533,6 +595,53 @@ func TestAVeryLongFilmIsCappedAtTheUpperBound(t *testing.T) {
 	checkSampling(t, f, p)
 	if len(p.Frames) != 120 {
 		t.Errorf("%d frames for a %.0f s film, want the upper bound, 120", len(p.Frames), f.Duration)
+	}
+}
+
+// Without --full, preparing prints a short summary: the frame list stays in
+// the task file and sampled.json, each scene gives its frame count, and the
+// sound only its summary.
+func TestBreakdownPrintsACompactSummaryAndFullPrintsEverything(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmLong
+	path := f.Path(t)
+	r := e.MustRun("breakdown", path)
+	var raw map[string]any
+	r.Decode(t, &raw)
+	for _, k := range []string{"state", "task", "draft", "folder", "sampled", "summaryOpening", "sampledFrames", "sceneCount", "scenes", "unseen", "changing", "palette", "sound", "next"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("compact output lacks %q", k)
+		}
+	}
+	if _, ok := raw["frames"]; ok {
+		t.Errorf("compact output lists the frames; they belong in the task file")
+	}
+	var p struct {
+		SampledFrames int `json:"sampledFrames"`
+		Task          string
+		Scenes        []struct {
+			Index  int `json:"index"`
+			Frames int `json:"frames"`
+		} `json:"scenes"`
+		Sound map[string]any `json:"sound"`
+	}
+	r.Decode(t, &p)
+	total := 0
+	for _, s := range p.Scenes {
+		total += s.Frames
+	}
+	if len(p.Scenes) != 4 || total != p.SampledFrames || p.SampledFrames == 0 {
+		t.Errorf("scenes %+v hold %d frames, sampled %d; want 4 scenes counting every frame", p.Scenes, total, p.SampledFrames)
+	}
+	if _, ok := p.Sound["hits"]; ok {
+		t.Errorf("compact sound %v lists every hit; the task file has them", p.Sound)
+	}
+	full := prepare(t, e, path)
+	if len(full.Frames) != p.SampledFrames {
+		t.Errorf("--full lists %d frames, compact says %d", len(full.Frames), p.SampledFrames)
+	}
+	if len(r.Stdout) >= len(e.MustRun("breakdown", path, "--full").Stdout)/2 {
+		t.Errorf("compact output is %d bytes, not much shorter than --full", len(r.Stdout))
 	}
 }
 

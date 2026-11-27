@@ -4,19 +4,22 @@ import (
 	"fmt"
 	"image"
 	_ "image/jpeg" // still sizes
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
+	"github.com/hoangvu12/retake-video/internal/bd"
 	"github.com/hoangvu12/retake-video/internal/ff"
 	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 func init() {
 	register("frames", command{
-		usage: "<film> <scene>",
-		help:  "write stills a quarter second apart across one scene",
+		usage: "<film> <scene> [--from <seconds>] [--to <seconds>]",
+		help:  "write stills a quarter second apart across one scene, or the part of it from --from to --to",
 		run:   runFrames,
 	})
 }
@@ -26,20 +29,18 @@ const (
 	frameStep  = 0.25 // seconds between requested stills
 )
 
+// frameItem is one still: the exact time of the frame it shows, and its
+// full path.
 type frameItem struct {
 	Seconds float64 `json:"seconds"`
 	Path    string  `json:"path"`
-	Width   int     `json:"width"`
-	Height  int     `json:"height"`
 }
 
 type framesResult struct {
-	Key    filmKey     `json:"key"`
-	Folder string      `json:"folder"`
 	Scene  int         `json:"scene"`
 	Start  float64     `json:"start"`
 	End    float64     `json:"end"`
-	Frames []frameItem `json:"frames"`
+	Stills []frameItem `json:"stills"`
 }
 
 // sceneOf resolves a command's <film> <scene> arguments.
@@ -85,37 +86,98 @@ func rangeText(n int) string {
 	return fmt.Sprintf("1 to %d", n)
 }
 
-// frameTimes are start, start+step, … before end, rounded to milliseconds.
-func frameTimes(start, end float64) []float64 {
-	var ts []float64
+// frameTimes are from, from+step, … before to, and to itself when last
+// says so, each moved to the film's frame nearest it (frame indexes, each
+// once).
+func frameTimes(m *analyze.Measure, from, to float64, last bool) []int {
+	var ks []int
+	add := func(t float64) {
+		if k := m.SourceFrame(t); len(ks) == 0 || ks[len(ks)-1] < k {
+			ks = append(ks, k)
+		}
+	}
 	for k := 0; ; k++ {
-		t := round(start+float64(k)*frameStep, 3)
-		if t >= end-0.0005 {
+		t := from + float64(k)*frameStep
+		if t >= to-0.0005 {
 			break
 		}
-		ts = append(ts, t)
+		add(t)
 	}
-	return ts
+	if last {
+		add(to)
+	}
+	return ks
+}
+
+// lookDir holds the stills `look` writes, in the film folder.
+const lookDir = "look"
+
+// seenStill is a still of the film already on disk that shows the frame at
+// t: a sampled one, else one `frames` wrote. Stills from `look` don't count
+// (they may be a crop or carry a grid). The path is relative to the film
+// folder; requested says it is in requested.json rather than sampled.json.
+func seenStill(film store.Film, t float64) (fr store.SeenFrame, requested, ok bool, err error) {
+	on := func(f store.SeenFrame) bool {
+		_, err := os.Stat(film.Path(filepath.FromSlash(f.Path)))
+		return err == nil
+	}
+	rec, sampled, err := bd.ReadSampled(film)
+	if err != nil {
+		return fr, false, false, err
+	}
+	if sampled {
+		for _, f := range rec.Frames {
+			if math.Abs(f.Seconds-t) < 0.0005 && on(f) {
+				return f, false, true, nil
+			}
+		}
+	}
+	f, ok, err := film.RequestedFrame(t)
+	if err != nil || !ok || strings.HasPrefix(f.Path, lookDir+"/") {
+		return fr, false, false, err
+	}
+	return f, true, true, nil
 }
 
 func runFrames(c *Ctx, args []string) (any, error) {
-	film, m, sc, err := sceneOf(c, "frames", args)
+	words, opts, err := parseFlags(args, []string{"from", "to"}, nil)
 	if err != nil {
 		return nil, err
 	}
-	res := framesResult{
-		Key: filmKey{Kind: film.Kind, ID: film.ID}, Folder: film.Dir,
-		Scene: sc.Index, Start: round(sc.Start, 3), End: round(sc.End, 3), Frames: []frameItem{},
+	film, m, sc, err := sceneOf(c, "frames", words)
+	if err != nil {
+		return nil, err
 	}
+	from, to, last := sc.Start, sc.End, false
+	for name, at := range map[string]*float64{"from": &from, "to": &to} {
+		v, set := opts[name]
+		if !set {
+			continue
+		}
+		s, err := strconv.ParseFloat(v, 64)
+		if err != nil || s < 0 {
+			return nil, usagef("--%s takes seconds, got %q", name, v)
+		}
+		*at = s
+	}
+	if _, set := opts["to"]; set && to < sc.End-0.0005 {
+		last = true // the stretch's own end, often a sampled frame
+	}
+	from, to = max(from, sc.Start), min(to, sc.End)
+	if to-from < -0.0005 || (to-from < 0.0005 && !last) {
+		return nil, fmt.Errorf("--from %s --to %s holds no part of scene %d (%.3f to %.3f s)",
+			opts["from"], opts["to"], sc.Index, sc.Start, sc.End)
+	}
+	res := framesResult{Scene: sc.Index, Start: round(sc.Start, 3), End: round(sc.End, 3), Stills: []frameItem{}}
 	dir := filepath.Join("frames", fmt.Sprintf("scene-%d", sc.Index))
 	if err := os.MkdirAll(film.Path(dir), 0o755); err != nil {
 		return nil, err
 	}
-	last := float64(m.Frames-1) / m.FPS // a still past the last frame would be empty
-	var seen []store.SeenFrame
+	var add []store.SeenFrame
 	made, reused := 0, 0
-	for _, t := range frameTimes(sc.Start, sc.End) {
-		fr, ok, err := film.RequestedFrame(t)
+	for _, k := range frameTimes(m, from, to, last) {
+		t := m.FrameSeconds(k)
+		fr, _, ok, err := seenStill(film, t)
 		if err != nil {
 			return nil, err
 		}
@@ -126,25 +188,20 @@ func runFrames(c *Ctx, args []string) (any, error) {
 			// Through a temporary file: another `frames` on this scene may
 			// be reading the same still.
 			err := store.WriteVia(film.Path(filepath.FromSlash(fr.Path)), func(tmp string) error {
-				return ff.Still(film.Video, min(t, last), stillWidth, tmp)
+				return ff.Still(film.Video, m.SourceFPS(), k, stillWidth, tmp)
 			})
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("still at %.3f s: %w", t, err)
 			}
+			add = append(add, fr)
 			made++
 		}
-		dst := film.Path(filepath.FromSlash(fr.Path))
-		w, h, err := jpegSize(dst)
-		if err != nil {
-			return nil, fmt.Errorf("still at %.3f s: %w", t, err)
-		}
-		seen = append(seen, fr)
-		res.Frames = append(res.Frames, frameItem{Seconds: t, Path: dst, Width: w, Height: h})
+		res.Stills = append(res.Stills, frameItem{Seconds: t, Path: film.Path(filepath.FromSlash(fr.Path))})
 	}
-	if err := film.AddRequestedFrames(seen); err != nil {
+	if err := film.AddRequestedFrames(add); err != nil {
 		return nil, err
 	}
-	c.Note("scene %d: %d stills written, %d reused, recorded as seen in %s", sc.Index, made, reused, film.Path("requested.json"))
+	c.Note("scene %d: %d stills written, %d reused; they count as seen (cite them by seconds)", sc.Index, made, reused)
 	return res, nil
 }
 

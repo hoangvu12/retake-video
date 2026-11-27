@@ -2,6 +2,8 @@ package testkit
 
 import (
 	"fmt"
+	"image"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,8 @@ import (
 type Span struct{ From, To float64 }
 
 // Film is a fixture film generated with ffmpeg, with the times of everything
-// in it known exactly. All films but FilmSquare are 320x180 at 25 fps, so one frame is 0.04 s;
+// in it known exactly. All films but FilmSquare are 320x180, and all but
+// FilmCounter (24 fps) run at 25 fps, so one frame is 0.04 s;
 // assert with a one-frame tolerance (Film.Frame).
 type Film struct {
 	Name     string
@@ -28,6 +31,8 @@ type Film struct {
 	// Whips are fast moves from one picture to the next (the new picture
 	// slides in over a few frames); the new picture has settled at To.
 	Whips []Span
+	// Pushes are zooms into the next picture; it has settled at To.
+	Pushes []Span
 	// Blackouts are cuts to black held to the end or for over half a
 	// second, where what goes away is too small for a cut's frame change.
 	// They are scene changes that open with a cut.
@@ -133,6 +138,18 @@ var (
 		Whips: []Span{{3, 3.3}},
 		video: src(moving, 3.3) + ",scroll=h=0.02[x];" + src(bars, 3.3) + ",scroll=h=0.02[y];" +
 			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3[v]",
+		audio: steady(6),
+	}
+	// FilmPush: the camera pushes fast into a still wall of cards (zooming
+	// 1.2x to 3.6x over 3.0-3.5 s) and over its last 0.3 s gives way to
+	// still negated bars, settled at 3.5 s (a push into the next picture, as
+	// Stampede's push-in at 15.25 s).
+	FilmPush = Film{
+		Name: "push", Duration: 6, FPS: 25, HasAudio: true,
+		Pushes: []Span{{3, 3.5}},
+		video: wall("p", 100) + ",zoompan=d=1:s=320x180:fps=25:z='1.2+2.4*" + ease(3, 3.5) + "'" +
+			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2',trim=duration=3.5[x];" + src(bars, 2.8) + ",negate[y];" +
+			"[x][y]xfade=transition=fade:duration=0.3:offset=3.2[v]",
 		audio: steady(6),
 	}
 	// FilmWhipIntoMove: still bars whip (slide out to the left) over 0.3 s
@@ -295,6 +312,19 @@ var (
 		video: concat(src(card, 4)+",drawbox=x=90:y=50:w=140:h=80:color=white:t=2:enable='between(t,3.79,3.87)'", src(moving, 2)),
 		audio: steady(6),
 	}
+	// FilmLastState: a still dark card with a big white box outline whose
+	// box snaps small for the last four frames, 3.84-4.00 s, ended by a cut
+	// at 4 s to the moving pattern (as Stampede's ring shrinking just before
+	// its 25.33 s cut): a state that never comes back, so it is no short
+	// state, and too close to the cut for a frame kept 0.4 s from the next.
+	FilmLastState = Film{
+		Name: "last-state", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:  []float64{4},
+		Blips: []Span{{3.84, 4}},
+		video: concat(src(card, 4)+",drawbox=x=60:y=30:w=200:h=120:color=white:t=4:enable='lt(t,3.83)'"+
+			",drawbox=x=140:y=75:w=40:h=30:color=white:t=4:enable='gte(t,3.83)'", src(moving, 2)),
+		audio: steady(6),
+	}
 	// FilmTyping: the moving pattern, cut at 2 s to a still dark card where
 	// the title "Control your computer" types on as it opens, a letter every
 	// 0.08 s from 2.04 s, fully in at 3.64 s (under 2 s after the cut, so no
@@ -307,6 +337,37 @@ var (
 		Reveals: []Span{{2.04, 3.64}},
 		video:   concat(src(moving, 2), src(card, 2.5)+typed("Control your computer", 0.04, 0.08), src(moving, 4.5)),
 		audio:   steady(9),
+	}
+	// FilmDriftTyping: the camera drifts slowly over the wall of cards (as
+	// Timeless does) while a small line, "Everyone deserves type", types on
+	// in a white field at the bottom, a letter every 0.08 s from 1.5 s,
+	// fully in at 3.26 s, held to the end.
+	FilmDriftTyping = Film{
+		Name: "drift-typing", Duration: 6, FPS: 25, HasAudio: true,
+		Reveals: []Span{{1.5, 3.26}},
+		Moves:   []Span{{0, 6}},
+		video: wall("d", 150) + ",zoompan=d=1:s=320x180:fps=25:z=2:x='300+8*in/25':y='150+3*in/25'" +
+			",drawbox=x=30:y=140:w=200:h=24:color=white:t=fill" + typedAt("Everyone deserves type", 1.5, 0.08, 36, 145, 14, "black") +
+			",trim=duration=6[v]",
+		audio: steady(6),
+	}
+	// FilmTurn: a small patterned square (a frame of the test pattern)
+	// turning slowly and smoothly on a still dark card, as a globe turns: it
+	// changes all the time, but nothing arrives.
+	FilmTurn = Film{
+		Name: "turn", Duration: 6, FPS: 25, HasAudio: true,
+		video: src(card, 6) + "[g];testsrc=s=90x90:r=25:d=0.04,loop=loop=149:size=1,setpts=N/25/TB" +
+			",rotate=a='0.5*t':c=0x101418:ow=130:oh=130[s];[g][s]overlay=95:25:shortest=1[v]",
+		audio: steady(6),
+	}
+	// FilmPulse: a white ring on a still dark card growing and shrinking
+	// smoothly, a beat every 1.2 s, as a logo pulses: it changes all the
+	// time, but nothing arrives.
+	FilmPulse = Film{
+		Name: "pulse", Duration: 6, FPS: 25, HasAudio: true,
+		video: "color=c=0x101418:" + size + ":d=6,format=gray" +
+			",geq=lum='if(lt(abs(hypot(X-160,Y-90)-(34+14*sin(2*PI*T/1.2))),2.5),230,20)',format=yuv420p[v]",
+		audio: steady(6),
 	}
 	// FilmBuild: a still dark card where six small squares appear one at a
 	// time, 0.2 s apart, from 2.0 to 3.0 s, then hold to the end.
@@ -350,6 +411,21 @@ var (
 		video: alternating(7, 20),
 		audio: steady(140),
 	}
+	// FilmCounter: 4 s at 24 fps (a frame is 1/24 s, so most frame times
+	// have no exact 3-decimal form), still bars cut at frame 49 (2.041667 s)
+	// to solid blue. A 48x48 block in the top-left corner shows the frame
+	// number n in every frame: red (n%16)*16+8, green (n/16)*16+8 (read it
+	// with CounterAt). Cuts holds the cut's exact time.
+	FilmCounter = Film{
+		Name: "counter", Duration: 4, FPS: 24, HasAudio: true,
+		Cuts: []float64{49.0 / 24},
+		video: "smptebars=s=320x180:r=24,trim=end_frame=49,setpts=PTS-STARTPTS[c0];" +
+			"color=c=0x2050c0:s=320x180:r=24,trim=end_frame=47,setpts=PTS-STARTPTS[c1];" +
+			"[c0][c1]concat=n=2:v=1:a=0,format=gbrp," +
+			"geq=r='if(lt(X,48)*lt(Y,48),mod(N,16)*16+8,r(X,Y))':g='if(lt(X,48)*lt(Y,48),floor(N/16)*16+8,g(X,Y))'" +
+			":b='if(lt(X,48)*lt(Y,48),128,b(X,Y))',format=yuv420p[v]",
+		audio: steady(4),
+	}
 	// FilmSquare: 4 s of the moving pattern in a 240x240 frame, for stills of
 	// a square film.
 	FilmSquare = Film{
@@ -372,6 +448,11 @@ func beats(from, to, step float64) []float64 {
 // fixed place so the letters already in never move. Each prefix shows until
 // the next one (enable times sit 0.01 s early, off the frame times).
 func typed(text string, start, step float64) string {
+	return typedAt(text, start, step, 40, 80, 20, "white")
+}
+
+// typedAt is typed at (x, y), in a size and colour of its own.
+func typedAt(text string, start, step float64, x, y, size int, colour string) string {
 	var b strings.Builder
 	for k := range len(text) {
 		from := start + float64(k)*step - 0.01
@@ -379,7 +460,8 @@ func typed(text string, start, step float64) string {
 		if k+1 < len(text) {
 			enable = fmt.Sprintf("between(t,%g,%g)", from, from+step-0.001)
 		}
-		fmt.Fprintf(&b, ",drawtext=fontfile=%s:text='%s':fontsize=20:fontcolor=white:x=40:y=80:enable='%s'", fontFile, text[:k+1], enable)
+		fmt.Fprintf(&b, ",drawtext=fontfile=%s:text='%s':fontsize=%d:fontcolor=%s:x=%d:y=%d:enable='%s'",
+			fontFile, text[:k+1], size, colour, x, y, enable)
 	}
 	return b.String()
 }
@@ -430,7 +512,29 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmTyping, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmPush, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare, FilmCounter}
+}
+
+// CounterAt reads the frame number FilmCounter's corner block shows in a
+// still of it (any width), or -1 when the block shows no number.
+func CounterAt(img image.Image) int {
+	b := img.Bounds()
+	scale := float64(b.Dx()) / 320
+	var r, g, n float64
+	for y := int(14 * scale); y < int(34*scale); y++ {
+		for x := int(14 * scale); x < int(34*scale); x++ {
+			cr, cg, _, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			r += float64(cr >> 8)
+			g += float64(cg >> 8)
+			n++
+		}
+	}
+	r, g = r/n, g/n
+	lo, hi := math.Round((r-8)/16), math.Round((g-8)/16)
+	if math.Abs(r-(lo*16+8)) > 6 || math.Abs(g-(hi*16+8)) > 6 {
+		return -1
+	}
+	return int(lo + 16*hi)
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
@@ -491,7 +595,7 @@ func (f Film) generate(dir, dst string) error {
 	if f.audio != "" {
 		args = append(args, "-map", "[a]", "-c:a", "aac", "-b:a", "128k")
 	}
-	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", "25",
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", fmt.Sprint(f.FPS),
 		"-t", fmt.Sprint(f.Duration), filepath.Base(dst))
 	cmd := exec.Command("ffmpeg", args...)
 	cmd.Dir = dir
