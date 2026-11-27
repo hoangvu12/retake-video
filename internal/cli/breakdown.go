@@ -52,8 +52,11 @@ type prepareResult struct {
 	SampledFrames  int         `json:"sampledFrames"`
 	Frames         []bd.Frame  `json:"frames"` // absolute paths
 	Unseen         []bd.Unseen `json:"unseen"`
-	SceneCount     int         `json:"sceneCount"`
-	Scenes         []sceneItem `json:"scenes"`
+	// Changing lists the stretches between sampled frames where the picture
+	// kept changing locally (see analyze.ChangingStretches).
+	Changing   []bd.Changing `json:"changing"`
+	SceneCount int           `json:"sceneCount"`
+	Scenes     []sceneItem   `json:"scenes"`
 	// Sound is the measured sound section (see analyze.Sound).
 	Sound *analyze.Sound `json:"sound"`
 	// Palette is the measured colour palette (see analyze.Palette).
@@ -123,6 +126,7 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		SampledFrames:  len(rec.Frames),
 		Frames:         absFrames(film, rec.Frames),
 		Unseen:         rec.Unseen,
+		Changing:       rec.Changing,
 		SceneCount:     len(scenes),
 		Sound:          sound,
 		Palette:        m.Palette(scenes),
@@ -201,6 +205,10 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 	rec.Unseen = []bd.Unseen{}
 	for _, u := range analyze.UnseenStretches(times, round(m.Duration(), 3), scenes) {
 		rec.Unseen = append(rec.Unseen, bd.Unseen{From: u.From, To: u.To, Scenes: u.Scenes})
+	}
+	rec.Changing = []bd.Changing{}
+	for _, s := range m.ChangingStretches(picks, scenes) {
+		rec.Changing = append(rec.Changing, bd.Changing{From: s.From, To: s.To, Scenes: s.Scenes})
 	}
 	if err := store.WriteJSON(film.Path(bd.SampledFile), rec); err != nil {
 		return bd.Sampled{}, err

@@ -16,20 +16,33 @@ import (
 // enough frames to see its type and end card; the upper bound keeps a long
 // film's token cost near posts.design's (a 2-minute film gets 108; past
 // 133 s the rate falls). Scene starts always get a frame, even beyond the
-// budget.
+// budget, and short states may go past it by shortOver of it (10%).
 //
-// Every scene start gets a frame first. The rest are picked one at a time
-// where the picture differs most (rgb32x18 distance, the mean or the most any
-// one cell moved, so small text appearing counts) from the picked frame
-// before it, and from the one after it when there is one (the smaller of the
-// two distances counts, so picks land mid-change rather than walking back
-// from the end of a long move), then moved to a clearly less blurred frame
-// within SampleSnap seconds that still shows what was new. While any stretch longer than UnseenOver between
-// picked frames still changes, the pick is made inside such a stretch first.
-// No two frames are closer than SampleGap. A frame that differs by less than
-// noveltyMin from a neighbouring picked frame would show nothing new, so
-// sampling stops early on films that hold still: a held picture is left
-// unseen rather than sampled twice.
+// Every scene start gets a frame first (or a sharper view of the same
+// picture within SampleSnap). Then every short state the frames so far
+// don't show gets one: a picture shown for ShortState seconds or less that
+// rises and falls (a box or brackets flashing up for a few frames just
+// before a cut), which the gap rule would otherwise keep from ever being
+// picked; such a frame may sit ShortGap from another. The rest are picked one
+// at a time where the picture differs most (rgb32x18 distance, the mean or
+// the most any one cell moved, so small text appearing counts) from the
+// picked frame before it, and from the one after it when there is one (the
+// smaller of the two distances counts, so picks land mid-change rather than
+// walking back from the end of a long move). A pick on a picture still
+// changing locally (a title typing on) moves to where that stops, if within
+// settleAhead; otherwise it moves to a clearly less blurred frame within
+// SampleSnap seconds that still shows what was new. While any stretch longer
+// than UnseenOver between picked frames still changes, the pick is made
+// inside such a stretch first. Apart from short states, no two frames are
+// closer than SampleGap. A frame that differs by less than noveltyMin from a
+// neighbouring picked frame would show nothing new, so sampling stops early
+// on films that hold still: a held picture is left unseen rather than
+// sampled twice.
+//
+// Separately from unseen stretches (over UnseenOver with no frame, whatever
+// happens in them), ChangingStretches marks where the picture kept changing
+// locally between two sampled frames, so something on screen there was
+// never sampled.
 const (
 	SampleRate = 0.9
 	SampleMin  = 8
@@ -59,6 +72,17 @@ const (
 	// that is within settleAhead seconds.
 	settleAhead = 1.5
 	settleHold  = 0.3
+
+	// ChangingLong: a local change going on this long (seconds) between two
+	// sampled frames marks the stretch changing even as one step. Steps are
+	// separate when the picture holds changingHold seconds between them. A
+	// change in localShare of the cells or more, or moving the whole
+	// picture's mean by localMove or more in a frame, is not local: a moving
+	// shot moves it by several, UI arriving on a held screen by under one.
+	ChangingLong = 0.5
+	changingHold = 0.1
+	localShare   = 0.25
+	localMove    = 2.0
 
 	// noveltyMin is the least picture distance (0..255, rgb at 32x18) from
 	// the frame before that is worth a frame. Encoder noise on a still
@@ -438,6 +462,81 @@ func (m *Measure) novel(picked []int, i int) bool {
 		return false
 	}
 	return true
+}
+
+// Changing is a stretch between sampled frames where the picture kept
+// changing locally, so it showed something no sampled frame shows: worth a
+// closer look. Its ends are sampled frames or the film's ends (seconds, to
+// the millisecond), with the indexes of the scenes it overlaps.
+type Changing struct {
+	From, To float64
+	Scenes   []int
+}
+
+// ChangingStretches lists the stretches between the picked frames (analysis
+// frame indexes, sorted), and from the film's start and to its end, where the
+// picture changed locally (some 32x18 cell by localMin or more, while under
+// localShare of the cells did and the whole moved under localMove) in two or
+// more separate steps, so at least one state between was never sampled
+// (squares arriving one by one, a countdown, chat bubbles), or in one step
+// lasting ChangingLong or more (text typing on, an element sliding in).
+// Changes across the picture (cuts, moving shots) don't count. Steps are
+// separate when the picture holds for changingHold between them. Stretches
+// that meet are joined.
+func (m *Measure) ChangingStretches(picks []int, scenes []Scene) []Changing {
+	n, fps := m.Frames, m.FPS
+	holdF := max(1, int(math.Round(changingHold*fps)))
+	longF := int(math.Round(ChangingLong * fps))
+	edges := append(append([]int{0}, picks...), n)
+	sec := func(i int) float64 { return math.Round(float64(i)/fps*1000) / 1000 }
+	var out []Changing
+	for k := 1; k < len(edges); k++ {
+		a, b := edges[k-1], min(edges[k], n-1)
+		steps, longest := 0, 0
+		for j := a; j < b; {
+			if m.cellDist(j, j+1) < localMin {
+				j++
+				continue
+			}
+			// One step: changes with holds under holdF between them.
+			from, local, quiet := j, true, 0
+			for ; j < b && quiet < holdF; j++ {
+				if m.cellDist(j, j+1) < localMin {
+					quiet++
+					continue
+				}
+				quiet = 0
+				if m.Dist(j, j+1) >= localMove || m.cellCover(j, j+1) >= localShare {
+					local = false
+				}
+			}
+			if local {
+				steps++
+				longest = max(longest, j-quiet-from)
+			}
+		}
+		if steps < 2 && longest < longF {
+			continue
+		}
+		from, to := sec(a), sec(edges[k])
+		if edges[k] == n {
+			to = math.Round(m.Duration()*1000) / 1000
+		}
+		if len(out) > 0 && out[len(out)-1].To == from {
+			out[len(out)-1].To = to
+		} else {
+			out = append(out, Changing{From: from, To: to})
+		}
+	}
+	for i := range out {
+		out[i].Scenes = []int{}
+		for _, s := range scenes {
+			if s.Start < out[i].To-1e-6 && s.End > out[i].From+1e-6 {
+				out[i].Scenes = append(out[i].Scenes, s.Index)
+			}
+		}
+	}
+	return out
 }
 
 // Unseen is a stretch of film longer than UnseenOver with no sampled frame,

@@ -21,9 +21,11 @@
 //	                 source and range it was cut from
 //	  sampled/<seconds>.jpg
 //	                 frames sampled by `breakdown` when preparing, 960 px wide
-//	  sampled.json   those frames ({seconds, path} relative to the folder)
-//	                 and the unseen stretches, stamped with the source's
-//	                 fingerprint; sampled and requested frames are citable;
+//	  sampled.json   those frames ({seconds, path} relative to the folder),
+//	                 the unseen stretches and the changing ones (where the
+//	                 picture kept changing between frames), stamped with the
+//	                 source's fingerprint; sampled and requested frames
+//	                 are citable;
 //	                 sampled.json.lock exists while a process is sampling
 //	                 (see bd/sampled.go and lock.go)
 //	  sound.json     cached sound measurement (loudness, every detected hit,
