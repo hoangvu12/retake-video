@@ -30,8 +30,12 @@
 //	                 measured parts by `validate` on a pass. It stands only
 //	                 while it is newer than draft.json and sampled.json and
 //	                 the source is unchanged; `breakdown` removes it otherwise
+//	                 and `report` refuses it
+//	  report.md      the checked breakdown as Markdown, from `report`; its
+//	                 images are paths relative to the folder (sampled/…,
+//	                 frames/…), so the folder can be moved
 //
-// Later commands add their own files beside these (the report).
+// Later commands add their own files beside these.
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the
