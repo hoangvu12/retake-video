@@ -25,6 +25,9 @@ type Film struct {
 	Cuts []float64
 	// Fades are cross-fade transitions from one picture to another.
 	Fades []Span
+	// Whips are fast moves from one picture to the next (the new picture
+	// slides in over a few frames); the new picture has settled at To.
+	Whips []Span
 	// Overlays are text appearing over a running scene (not a scene change).
 	Overlays []Span
 	// Flashes are full-frame white flashes under half a second, which fold
@@ -89,11 +92,25 @@ var (
 		video: src(moving, 3.5) + "[x];" + src(bars, 3.5) + "[y];[x][y]xfade=transition=fade:duration=1:offset=2.5[v]",
 		audio: steady(6),
 	}
+	// FilmWhip: a panning shot of the moving pattern whips (slides out to the
+	// left) over 0.3 s into panning bars, settled at 3.3 s. Both shots keep
+	// moving, as in launch films, so the pictures either side never hold
+	// still.
+	FilmWhip = Film{
+		Name: "whip", Duration: 6, FPS: 25, HasAudio: true,
+		Whips: []Span{{3, 3.3}},
+		video: src(moving, 3.3) + ",scroll=h=0.02[x];" + src(bars, 3.3) + ",scroll=h=0.02[y];" +
+			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3[v]",
+		audio: steady(6),
+	}
 	// FilmOverlay: one moving shot; the word LAUNCH appears over it at 2 s.
+	// The title is big, as in launch films: on its own frame it passes
+	// posts.design's kit's one-frame spike tests, so only a coverage test
+	// tells it from a cut.
 	FilmOverlay = Film{
 		Name: "overlay", Duration: 6, FPS: 25, HasAudio: true,
 		Overlays: []Span{{2, 6}},
-		video: src(moving, 6) + ",drawtext=fontfile=" + fontFile + ":text=LAUNCH:fontsize=28:fontcolor=white" +
+		video: src(moving, 6) + ",drawtext=fontfile=" + fontFile + ":text=LAUNCH:fontsize=72:fontcolor=white" +
 			":x=(w-tw)/2:y=h-th-12:enable='gte(t,2)'[v]",
 		audio: steady(6),
 	}
@@ -136,7 +153,7 @@ var (
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext

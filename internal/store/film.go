@@ -1,0 +1,166 @@
+// Film identity and the film folder.
+//
+// Every film has one folder under the work folder, named by its id:
+//
+//	<work>/<film id>/
+//	  film.json      who the film is: id, kind, title, the video analysed, links
+//	  measure.json   cached measurements (probe, per-frame change signals),
+//	                 stamped with the source's fingerprint
+//	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
+//	                 while measure.json is
+//
+// Later commands add their own files beside these (sampled frames, requested
+// frames, clips, the task file, drafts, the checked breakdown, the report).
+//
+// A local file is analysed in place, never copied: its id is its file name
+// plus a short hash of its absolute path, so the same file always maps to the
+// same folder. Cached measurements carry the source's size and modification
+// time and are thrown away when either changes.
+
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// Film is one film the CLI works on, with its folder.
+type Film struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`  // "local-file"; #9 adds posts.design posts
+	Title     string `json:"title"` // human name
+	Video     string `json:"video"` // the file that is analysed
+	URL       string `json:"url,omitempty"`
+	SourceURL string `json:"sourceUrl,omitempty"`
+	Dir       string `json:"-"` // the film folder
+}
+
+// KindLocal is a film given as a path to a local video file.
+const KindLocal = "local-file"
+
+// OpenFilm resolves a command's film argument to a Film and creates its
+// folder. Every video command resolves its film here, and only here.
+func OpenFilm(arg string) (Film, error) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		return Film{}, err
+	}
+	work, _, err := WorkFolder(cfg)
+	if err != nil {
+		return Film{}, err
+	}
+	f, err := localFilm(arg)
+	if err != nil {
+		return Film{}, err
+	}
+	f.Dir = filepath.Join(work, f.ID)
+	if err := os.MkdirAll(f.Dir, 0o755); err != nil {
+		return Film{}, err
+	}
+	if err := WriteJSON(f.Path("film.json"), f); err != nil {
+		return Film{}, err
+	}
+	return f, nil
+}
+
+func localFilm(arg string) (Film, error) {
+	abs, err := filepath.Abs(arg)
+	if err != nil {
+		return Film{}, err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Film{}, fmt.Errorf("no such film file: %s", arg)
+		}
+		return Film{}, err
+	}
+	if st.IsDir() {
+		return Film{}, fmt.Errorf("%s is a folder, not a video file", arg)
+	}
+	base := filepath.Base(abs)
+	title := strings.TrimSuffix(base, filepath.Ext(base))
+	// Windows paths are case-insensitive: hash the lower-cased path.
+	sum := sha256.Sum256([]byte(strings.ToLower(abs)))
+	return Film{
+		ID:    slug(title) + "-" + hex.EncodeToString(sum[:])[:8],
+		Kind:  KindLocal,
+		Title: title,
+		Video: abs,
+	}, nil
+}
+
+// slug keeps letters and digits, joining the rest with single dashes.
+func slug(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if r := []rune(out); len(r) > 40 {
+		out = strings.Trim(string(r[:40]), "-")
+	}
+	if out == "" {
+		out = "film"
+	}
+	return out
+}
+
+// Path is a file in the film folder.
+func (f Film) Path(name string) string { return filepath.Join(f.Dir, name) }
+
+// Fingerprint identifies the current content of the analysed video by size
+// and modification time. Cached measurements are valid only while it holds.
+func (f Film) Fingerprint() (string, error) {
+	st, err := os.Stat(f.Video)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano()), nil
+}
+
+// WriteJSON writes v as indented JSON, through a temporary file so a reader
+// never sees half a file.
+func WriteJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(path, append(b, '\n'))
+}
+
+// WriteFile writes b to path through a temporary file and a rename.
+func WriteFile(path string, b []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ReadJSON reads path into v. A missing file returns an error matching
+// os.ErrNotExist.
+func ReadJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	return nil
+}
