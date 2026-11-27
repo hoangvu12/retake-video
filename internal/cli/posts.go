@@ -30,14 +30,11 @@ func runFetch(c *Ctx, args []string) (any, error) {
 	if len(args) != 1 {
 		return nil, usagef("fetch takes one posts.design link or slug")
 	}
-	cfg, err := store.LoadConfig()
+	s, err := openSite()
 	if err != nil {
 		return nil, err
 	}
-	client, err := store.Posts(cfg)
-	if err != nil {
-		return nil, err
-	}
+	client := s.client
 	if _, ok := client.Slug(args[0]); !ok {
 		return nil, usagef("%q is not a posts.design link or slug", args[0])
 	}
@@ -57,14 +54,11 @@ func runGet(c *Ctx, args []string) (any, error) {
 	if len(args) != 1 {
 		return nil, usagef("get takes one posts.design link or slug")
 	}
-	cfg, err := store.LoadConfig()
+	s, err := openSite()
 	if err != nil {
 		return nil, err
 	}
-	client, err := store.Posts(cfg)
-	if err != nil {
-		return nil, err
-	}
+	client := s.client
 	slug, ok := client.Slug(args[0])
 	if !ok {
 		return nil, usagef("%q is not a posts.design link or slug", args[0])

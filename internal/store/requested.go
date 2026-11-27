@@ -12,7 +12,6 @@
 package store
 
 import (
-	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -26,7 +25,7 @@ type SeenFrame struct {
 }
 
 type requestedRecord struct {
-	Source string      `json:"source"` // the film's fingerprint when the stills were made
+	Stamp              // the source the stills were made from
 	Frames []SeenFrame `json:"frames"` // in time order, one per time
 }
 
@@ -68,7 +67,7 @@ func (f Film) RequestedFrame(t float64) (SeenFrame, bool, error) {
 // is locked while it is read and rewritten, so processes adding frames at
 // once all keep theirs.
 func (f Film) AddRequestedFrames(add []SeenFrame) error {
-	unlock, err := lockFile(f.Path(requestedFile))
+	unlock, err := Lock(f.Path(requestedFile), LockWait)
 	if err != nil {
 		return err
 	}
@@ -94,17 +93,17 @@ func (f Film) AddRequestedFrames(add []SeenFrame) error {
 // readRequested reads the record, empty (stamped with the current source)
 // when it is missing or was made from another version of the source.
 func (f Film) readRequested() (requestedRecord, error) {
-	fp, err := f.Fingerprint()
+	want, err := f.StampFor(0)
 	if err != nil {
 		return requestedRecord{}, err
 	}
 	var rec requestedRecord
-	err = ReadJSON(f.Path(requestedFile), &rec)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	ok, err := ReadStamped(f.Path(requestedFile), want, &rec)
+	if err != nil {
 		return requestedRecord{}, err
 	}
-	if err != nil || rec.Source != fp {
-		return requestedRecord{Source: fp, Frames: []SeenFrame{}}, nil
+	if !ok {
+		return requestedRecord{Stamp: want, Frames: []SeenFrame{}}, nil
 	}
 	if rec.Frames == nil {
 		rec.Frames = []SeenFrame{}

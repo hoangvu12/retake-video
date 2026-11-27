@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/hoangvu12/retake-video/internal/analyze"
 )
 
 // Task is everything an agent needs to write a film's draft breakdown with
@@ -25,6 +27,8 @@ type Task struct {
 	Unseen   []Unseen
 	// Sound is the measured sound section (ticket #8). nil: not measured yet.
 	Sound any
+	// Palette is the measured colour palette. nil: not measured.
+	Palette *analyze.Palette
 }
 
 // Scene is one measured scene.
@@ -147,9 +151,31 @@ func (t Task) Markdown() string {
 		p("Measured from the mix by the CLI; refer to it, don't add to it from the frames.\n\n```json\n%s\n```\n\n", js)
 	}
 
+	p("## Colour (measured)\n\n")
+	if t.Palette == nil {
+		p("Not measured.\n\n")
+	} else {
+		p("The film's dominant colours, measured by the CLI over every analysed frame; share is the part of the picture a colour covers over the running time. ")
+		p("Ground `colourAndGround` in these: name the colours and grounds you see in the frames, and use these hex values rather than guessing them. ")
+		p("Don't copy the table into the draft; the CLI adds the palette to the checked breakdown.\n\n")
+		p("| colour | share |\n|---|---|\n")
+		for _, c := range t.Palette.Colours {
+			p("| %s | %.0f %% |\n", c.Hex, c.Share*100)
+		}
+		p("\n| scene | dominant colours |\n|---|---|\n")
+		for _, s := range t.Palette.Scenes {
+			cs := make([]string, len(s.Colours))
+			for i, c := range s.Colours {
+				cs[i] = fmt.Sprintf("%s %.0f %%", c.Hex, c.Share*100)
+			}
+			p("| %d | %s |\n", s.Index, strings.Join(cs, ", "))
+		}
+		p("\n")
+	}
+
 	p("## Draft format\n\n")
 	p("Write one JSON object to `%s` with exactly three keys: `breakdown`, `acts` and `model`. ", t.Draft)
-	p("Everything else (video facts, frameImages, unseen, speechState, method, sound) the CLI fills in when the draft passes.\n\n")
+	p("Everything else (video facts, frameImages, unseen, speechState, method, sound, palette) the CLI fills in when the draft passes.\n\n")
 	p("```json\n%s\n```\n\n", t.example())
 	p("- `structure.type`: a short kebab-case name for the film's shape, e.g. `product-reveal`, `problem-solution`, `feature-tour`.\n")
 	p("- `beats[].purpose`: one of %s.\n", codeList(Purposes))

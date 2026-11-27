@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/hoangvu12/retake-video/internal/pd"
-	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 func init() {
@@ -109,11 +108,7 @@ func runSearch(c *Ctx, args []string) (any, error) {
 		Words: words, Brand: o["brand"], Style: o["style"], Colour: o["colour"], Tone: o["tone"],
 		Category: o["category"], Subject: o["subject"], Video: o["video"] != "", Sort: o["sort"], Limit: limit,
 	}
-	cfg, err := store.LoadConfig()
-	if err != nil {
-		return nil, err
-	}
-	client, err := listClient(c, cfg)
+	client, err := signedIn(c)
 	if err != nil {
 		return nil, err
 	}
@@ -144,11 +139,7 @@ func runGallery(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return listResult(c, pd.Listing{}, err)
 	}
-	cfg, err := store.LoadConfig()
-	if err != nil {
-		return nil, err
-	}
-	client, err := listClient(c, cfg)
+	client, err := signedIn(c)
 	if err != nil {
 		return nil, err
 	}

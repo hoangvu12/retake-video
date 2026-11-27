@@ -2,8 +2,10 @@ package cli
 
 import (
 	"math"
+	"path/filepath"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
+	"github.com/hoangvu12/retake-video/internal/bd"
 	"github.com/hoangvu12/retake-video/internal/store"
 )
 
@@ -90,20 +92,54 @@ func runScenes(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range m.Scenes() {
+	// A prepared film's scenes list their sampled frames.
+	rec, ok, err := bd.ReadSampled(film)
+	if err != nil {
+		return nil, err
+	}
+	var frames []bd.Frame
+	if ok && rec.StillsThere(film) {
+		frames = absFrames(film, rec.Frames)
+	}
+	res.Scenes = sceneItems(m.Scenes(), frames)
+	for i := range res.Scenes {
+		if checked != nil {
+			for _, b := range checked.BeatsOver(res.Scenes[i].Start, res.Scenes[i].End) {
+				res.Scenes[i].Beats = append(res.Scenes[i].Beats, b)
+			}
+		}
+	}
+	res.SceneCount = len(res.Scenes)
+	return res, nil
+}
+
+// sceneItems lists scenes as posts.design does, each with the frames that
+// fall in it as its stills.
+func sceneItems(scenes []analyze.Scene, frames []bd.Frame) []sceneItem {
+	items := []sceneItem{}
+	for _, s := range scenes {
 		item := sceneItem{
 			Index: s.Index, Start: round(s.Start, 3), End: round(s.End, 3), Seconds: round(s.End-s.Start, 2),
 			OpensWith: s.OpensWith, Stills: []still{}, Beats: []any{},
 		}
-		if checked != nil {
-			for _, b := range checked.BeatsOver(item.Start, item.End) {
-				item.Beats = append(item.Beats, b)
+		for _, fr := range frames {
+			if fr.Seconds >= item.Start-0.0005 && fr.Seconds < item.End-0.0005 {
+				item.Stills = append(item.Stills, still{Time: fr.Seconds, URL: fr.Path})
 			}
 		}
-		res.Scenes = append(res.Scenes, item)
+		items = append(items, item)
 	}
-	res.SceneCount = len(res.Scenes)
-	return res, nil
+	return items
+}
+
+// absFrames gives frames recorded relative to the film folder absolute
+// paths.
+func absFrames(film store.Film, seen []store.SeenFrame) []bd.Frame {
+	out := make([]bd.Frame, len(seen))
+	for i, fr := range seen {
+		out[i] = bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))}
+	}
+	return out
 }
 
 func optional(s string) *string {

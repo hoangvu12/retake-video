@@ -14,13 +14,18 @@ import (
 )
 
 type sceneOut struct {
-	Index     int     `json:"index"`
-	Start     float64 `json:"start"`
-	End       float64 `json:"end"`
-	Seconds   float64 `json:"seconds"`
-	OpensWith string  `json:"opensWith"`
-	Stills    []any   `json:"stills"`
-	Beats     []any   `json:"beats"`
+	Index     int        `json:"index"`
+	Start     float64    `json:"start"`
+	End       float64    `json:"end"`
+	Seconds   float64    `json:"seconds"`
+	OpensWith string     `json:"opensWith"`
+	Stills    []stillOut `json:"stills"`
+	Beats     []any      `json:"beats"`
+}
+
+type stillOut struct {
+	Time float64 `json:"time"`
+	URL  string  `json:"url"`
 }
 
 type scenesOut struct {
@@ -152,6 +157,36 @@ func TestALocalFileIsAnalysedInPlaceAndItsMeasurementsAreCached(t *testing.T) {
 	r = e.MustRun("scenes", src)
 	if !strings.Contains(r.Stderr, "measured") {
 		t.Errorf("touched source should be re-measured, stderr:\n%s", r.Stderr)
+	}
+}
+
+func TestScenesListTheirSampledStillsOnceTheFilmIsPrepared(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmCuts
+	for _, sc := range scenesOf(t, e, f.Path(t)).Scenes {
+		if len(sc.Stills) != 0 {
+			t.Errorf("scene %d lists stills %v before the film was prepared", sc.Index, sc.Stills)
+		}
+	}
+	p := prepare(t, e, f.Path(t))
+	after := scenesOf(t, e, f.Path(t))
+	if len(after.Scenes) != len(p.Scenes) {
+		t.Fatalf("%d scenes, prepare listed %d", len(after.Scenes), len(p.Scenes))
+	}
+	total := 0
+	for i, sc := range after.Scenes {
+		if len(sc.Stills) == 0 || !slices.Equal(sc.Stills, p.Scenes[i].Stills) {
+			t.Errorf("scene %d stills %v, prepare listed %v", sc.Index, sc.Stills, p.Scenes[i].Stills)
+		}
+		for _, s := range sc.Stills {
+			if _, err := os.Stat(s.URL); err != nil {
+				t.Errorf("scene %d still: %v", sc.Index, err)
+			}
+		}
+		total += len(sc.Stills)
+	}
+	if total != len(p.Frames) {
+		t.Errorf("scenes list %d stills, %d frames were sampled", total, len(p.Frames))
 	}
 }
 

@@ -114,13 +114,28 @@ func EachFrameAt(src string, fps float64, w, h, ch int, fn func(i int, frame []b
 		return err
 	}
 	buf := make([]byte, w*h*ch)
+	var readErr error
 	for i := 0; ; i++ {
-		if _, err := io.ReadFull(out, buf); err != nil {
+		_, err := io.ReadFull(out, buf)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			// The end of ffmpeg's output (a half frame is dropped, as in
+			// FramesAt); it is the end of the film only if ffmpeg exits
+			// cleanly, which Wait says.
+			break
+		}
+		if err != nil {
+			// A failed read: stop ffmpeg, which may be blocked writing.
+			readErr = err
+			cmd.Process.Kill()
 			break
 		}
 		fn(i, buf)
 	}
-	if err := cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	if readErr != nil {
+		return fmt.Errorf("reading frames from ffmpeg %s: %v (ffmpeg: %v: %s)", strings.Join(args, " "), readErr, err, strings.TrimSpace(errb.String()))
+	}
+	if err != nil {
 		return fmt.Errorf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
 	return nil

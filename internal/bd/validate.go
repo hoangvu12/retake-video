@@ -27,7 +27,7 @@ type Rules struct {
 }
 
 // measuredKeys are the parts the CLI fills in; a draft must leave them out.
-var measuredKeys = []string{"key", "title", "url", "sourceUrl", "state", "video", "frameImages", "speechState", "unseen", "method", "sound"}
+var measuredKeys = []string{"key", "title", "url", "sourceUrl", "state", "video", "frameImages", "speechState", "unseen", "method", "sound", "palette"}
 
 // Validate checks a draft against the rules the task file states and returns
 // the draft and every problem found, all at once. The draft is complete and

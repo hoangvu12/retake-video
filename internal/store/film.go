@@ -1,7 +1,10 @@
 // Film identity and the film folder.
 //
-// Every film has one folder under the work folder, named by its id:
+// Every film has one folder under the work folder, named by its id. A work
+// folder the CLI creates gets a .gitignore of `*`, so films and frames are
+// never staged in a repo it sits in:
 //
+//	<work>/.gitignore
 //	<work>/<film id>/
 //	  film.json      who the film is: id, kind, title, the video analysed, links
 //	  measure.json   cached measurements (probe, per-frame change signals),
@@ -20,7 +23,9 @@
 //	                 frames sampled by `breakdown` when preparing, 960 px wide
 //	  sampled.json   those frames ({seconds, path} relative to the folder)
 //	                 and the unseen stretches, stamped with the source's
-//	                 fingerprint; sampled and requested frames are citable
+//	                 fingerprint; sampled and requested frames are citable;
+//	                 sampled.json.lock exists while a process is sampling
+//	                 (see bd/sampled.go and lock.go)
 //	  sound.json     cached sound measurement (loudness, every detected hit,
 //	                 silences, tempo), stamped with the source's fingerprint;
 //	                 scene-change alignment is worked out on each use (see
@@ -36,8 +41,11 @@
 //	                 images are paths relative to the folder (sampled/…,
 //	                 frames/…), so the folder can be moved
 //
-// Later commands add their own files beside these. Every file is written
-// through a temporary <name>.<random>.tmp[.ext] beside it and a rename.
+// The colour palette is worked out from rgb32x18.bin's frames on each use
+// (see analyze/palette.go) and has no file. Later commands add their own files beside these. Every
+// file (stills and clips too) is written through a temporary
+// <name>.<random>.tmp[.ext] beside it and a rename (WriteVia). Cached files
+// carry a Stamp (stamp.go) and stand only while it matches.
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the
@@ -88,6 +96,9 @@ func OpenFilm(arg string) (Film, error) {
 	if err != nil {
 		return Film{}, err
 	}
+	if err := makeWork(work); err != nil {
+		return Film{}, err
+	}
 	var f Film
 	if _, statErr := os.Stat(arg); statErr != nil {
 		client, err := Posts(cfg)
@@ -113,6 +124,20 @@ func OpenFilm(arg string) (Film, error) {
 		return Film{}, err
 	}
 	return f, nil
+}
+
+// makeWork creates the work folder if it isn't there yet, with a .gitignore
+// of `*` in it: the work folder often sits in a repo (by default at its
+// root), and its films and frames must never be staged there. A folder that
+// already exists is left as it is.
+func makeWork(work string) error {
+	if _, err := os.Stat(work); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return err
+	}
+	return WriteFile(filepath.Join(work, ".gitignore"), []byte("# made by retake-video: films and frames never go into git\n*\n"))
 }
 
 func localFilm(arg string) (Film, error) {
