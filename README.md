@@ -122,7 +122,13 @@ A failing draft exits 1 (and removes any earlier checked breakdown). When the dr
 
 ### `retake-video report <film>`
 
-Turns a checked breakdown into readable Markdown in the film's folder and prints the file's path. The report covers the summary, structure, hook, and each beat with its time range, on-screen text and cited frames shown inline. It also covers type, colour, the end card, borrow ideas, uncertainty, unseen stretches and the sound section. For a posts.design film it credits the brand, the author and the original post. Running it on a film without a checked breakdown exits 1 and tells you to run `breakdown` and `validate` first.
+Turns the checked breakdown (`breakdown.json`) into readable Markdown, writes it to `report.md` in the film's folder, and prints `{"report": "<path to report.md>"}`.
+
+The report covers the summary, the structure and acts, the hook, and each beat with its time range, shot, on-screen text and cited frames. It also covers type, colour and ground, the end card, ideas to borrow, uncertainty, the unseen stretches and speech ("Speech not yet transcribed"). Every cited frame appears inline as an image. Images are linked relative to the report (for example `sampled/0004.000.jpg`), so you can move or zip the whole folder.
+
+The sound section is written in plain words, for example "a hit lands on the cut to scene 4 at 17.71 s" or "The mix is silent from 3.50 s to 4.50 s". It also gives the loudness, the hits and the tempo. A film with no audio stream gets the line "The film has no audio stream". For a posts.design film the report opens by crediting the brand, the author (with a link to their account), the original post and the posts.design page.
+
+`report` exits 1 when the film has no checked breakdown, and tells you to run `breakdown`, write the draft, and run `validate`. It also exits 1 when the checked breakdown no longer stands, because the draft or the sampled frames are newer than it or the source changed. In that case it tells you to run `validate` again, as `breakdown` does.
 
 ### `retake-video fetch <posts.design link or slug>`
 

@@ -10,8 +10,8 @@ import (
 )
 
 // notBuiltYet are commands the README documents whose tickets have not
-// landed: report (#7). Delete each name once its command is registered.
-var notBuiltYet = []string{"report"}
+// landed. Delete each name once its command is registered.
+var notBuiltYet = []string{}
 
 // readmeCommands are the commands the README's command reference documents,
 // one "### `retake-video <name> ...`" heading each.
