@@ -8,14 +8,16 @@
 //	                 stamped with the source's fingerprint
 //	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
 //	                 while measure.json is
-//	frames/scene-<n>/<seconds>.jpg   stills asked for with `frames` (960 px)
-//	requested.json   the record of those stills, which count as seen
-//	                 frames (see requested.go)
-//	clips/scene-<n>.mp4, .json       silent clips from `clip`, each with a
-//	                 stamp of the source and range it was cut from
+//	  frames/scene-<n>/<seconds>.jpg
+//	                 stills asked for with `frames`, 960 px wide
+//	  requested.json the record of those stills, which count as seen frames
+//	                 (see requested.go)
+//	  clips/scene-<n>.mp4, clips/scene-<n>.json
+//	                 silent clips from `clip`, each with a stamp of the
+//	                 source and range it was cut from
 //
-// Later commands add their own files beside these (sampled frames, requested
-// frames, clips, the task file, drafts, the checked breakdown, the report).
+// Later commands add their own files beside these (sampled frames, the task
+// file, drafts, the checked breakdown, the report).
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the
