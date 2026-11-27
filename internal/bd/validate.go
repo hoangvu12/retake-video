@@ -65,6 +65,7 @@ func Warnings(d Draft, r Rules) []Problem {
 			secs(h.From), secs(h.To), h.To-h.From)})
 	}
 	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
+	ws = append(ws, looseBys(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
 	ws = append(ws, parkedText(d)...)
 	return ws

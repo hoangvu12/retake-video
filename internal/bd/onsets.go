@@ -94,11 +94,20 @@ func between(sentence string, b float64) bool {
 // lateOnsets are the onsets a field dates after a still that may already
 // show the thing: "from X s", "appears at X s", "by X s" and the like,
 // where the still just before X in the same scene (sampled or fetched) is
-// not cited by the field, unless the sentence says "between a and X". And
-// a "by t" with no cited still in the ByWindow before it, in the same
-// scene: the thing may have been there long before t.
-func lateOnsets(d Draft, r Rules) []Problem {
-	ps := []Problem{}
+// not cited by the field, unless the sentence says "between a and X": an
+// error (see onsetChecks).
+func lateOnsets(d Draft, r Rules) []Problem { e, _ := onsetChecks(d, r); return e }
+
+// looseBys warns on a "by t" bracketed only loosely: its field cites an
+// earlier still of the scene, but none in the ByWindow before t, so the
+// thing may have come well before t (see onsetChecks).
+func looseBys(d Draft, r Rules) []Problem { _, w := onsetChecks(d, r); return w }
+
+// onsetChecks are the onset errors (an onset whose field cites no still of
+// its scene before it while one exists: unbracketed) and the "by t"
+// warnings (bracketed, but by no cited still within ByWindow before t).
+func onsetChecks(d Draft, r Rules) (ps, ws []Problem) {
+	ps, ws = []Problem{}, []Problem{}
 	frames := slices.Sorted(slices.Values(r.Frames))
 	for _, f := range fields(d) {
 	sentences:
@@ -137,16 +146,16 @@ func lateOnsets(d Draft, r Rules) []Problem {
 				}
 				if strings.EqualFold(m[1], "by") && from < x-ByWindow &&
 					!slices.ContainsFunc(f.at, func(t float64) bool { return t >= x-ByWindow-AtTolerance && t < x-AtTolerance && t >= from }) {
-					ps = append(ps, Problem{Path: f.path, Message: fmt.Sprintf(
-						"says %q, but cites no still in the %g s before %s s: the thing may have been there long before. "+
-							"Fetch stills there (retake-video frames <film> <scene> --from %s --to %s), find the first that shows it, and date it there, or write \"between a and b s\" citing the still without it and the one with it.",
-						m[0], ByWindow, secs(x), secs(max(from, x-ByWindow)), secs(x))})
+					ws = append(ws, Problem{Path: f.path, Message: fmt.Sprintf(
+						"says %q, but cites no still in the %g s before %s s: the thing may have come well before. "+
+							"Fetch a still just before it (retake-video frames <film> <scene> --from %s --to %s), find the first that shows the thing, and date it there, or write \"between a and %s s\" citing the still without it.",
+						m[0], ByWindow, secs(x), secs(max(from, x-ByWindow)), secs(x), secs(x))})
 					continue sentences
 				}
 			}
 		}
 	}
-	return ps
+	return ps, ws
 }
 
 func cites(at []float64, t float64) bool {

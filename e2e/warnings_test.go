@@ -242,30 +242,29 @@ func TestValidateFailsAnOnsetDatedAfterAnUncitedEarlierStill(t *testing.T) {
 	}
 }
 
-// "by t" says the thing is there at t; with no cited still in the 0.5 s
-// before t (in the same scene) it may have been there long before: an
-// error saying to fetch one. A "by t" within 0.5 s of its scene's start
-// needs none.
-func TestValidateFailsAByWithNoCitedStillJustBefore(t *testing.T) {
+// "by t" says the thing is there at t. Unbracketed (no earlier still of
+// the scene cited while one exists) it is an error, as any onset (see
+// TestValidateFailsAnOnsetDatedAfterAnUncitedEarlierStill). Bracketed only
+// loosely, by an earlier cited still but none in the 0.5 s before t, it is
+// a warning saying to fetch one. A "by t" within 0.5 s of its scene's
+// start needs none.
+func TestValidateWarnsOnAByBracketedOnlyLoosely(t *testing.T) {
 	e, film, p, d := preparedCuts(t) // blue 2-4 s
 	stills := fetched(t, e, film, 2) // quarter seconds from 2.000
 	const path = "breakdown.beats[1].shot"
 	// Cites the scene's first still and 3.000 s: 1 s apart.
 	beatAt(d, 1)["shot"] = "At 2.000 s the frame is blue; by 3.000 s it is still blue."
 	beatAt(d, 1)["at"] = []any{stills[0], stills[4]}
-	writeDraft(t, p, d)
-	wantProblem(t, invalid(t, e, film), path, "by 3.000 s", "0.5 s", "frames", "--from 2.500 --to 3.000")
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "by 3.000 s", "0.5 s", "frames", "--from 2.500 --to 3.000", "between a and 3.000 s")
 
 	beatAt(d, 1)["at"] = []any{stills[0], stills[3], stills[4]} // 2.750 is within 0.5 s
-	writeDraft(t, p, d)
-	if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
-		t.Errorf("a cited still 0.25 s before: errors %+v, want none at %s", v.Errors, path)
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("a cited still 0.25 s before: warnings %+v, want none", ws)
 	}
 	beatAt(d, 1)["shot"] = "By 2.250 s the frame is blue."
 	beatAt(d, 1)["at"] = []any{stills[0], stills[1]}
-	writeDraft(t, p, d)
-	if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
-		t.Errorf("by a time 0.25 s into the scene: errors %+v, want none at %s", v.Errors, path)
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("by a time 0.25 s into the scene: warnings %+v, want none", ws)
 	}
 }
 

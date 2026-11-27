@@ -148,7 +148,7 @@ it. Aim for posts.design's standard:
   it, citing a still within 0.5 s before it. Something fading in is timed at the first still where it is fully
   there. Never date it at the first still you happened to have: open the stills before it. `validate` fails an
   onset ("from", "appears at", "arrives at", "by") whose field cites no still of its scene before it while one
-  exists, and a "by" with no cited still in the 0.5 s before it.
+  exists, and warns on a "by" with no cited still in the 0.5 s before it.
 - **Exact on-screen text:** every main text on screen (headlines, prompts, card titles, notification lines) goes
   in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
   first still where it can be read; when that is after the beat starts, the `shot` says when it lands. Quote each

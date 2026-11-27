@@ -528,8 +528,8 @@ func (t Task) Markdown() string {
 		fmt.Sprintf("There are %d to %d acts, each with a title, in order, contiguous, from 0 to %s s, within %g s.", MinActs, MaxActs, secs(t.Duration), EdgeTolerance),
 		"`model` is a non-empty string.",
 		"With text on screen, `typeTreatment.description` gives at least one height in % of the frame.",
-		fmt.Sprintf("An onset (\"from X s\", \"appears at X s\", \"arrives at X s\", \"by X s\") is dated at a still only when its field cites the still just before X in the same scene (sampled or fetched) or an earlier one of that scene, or the sentence says \"between a and X s\": otherwise the thing may already show there. "+
-			"Open that still: cite the earliest still that shows the thing, or write \"between a and X s\" and cite both. A \"by X s\" also needs a cited still within %g s before X in its scene (unless the scene starts within %g s of X): fetch one with `frames`.", ByWindow, ByWindow),
+		"An onset (\"from X s\", \"appears at X s\", \"arrives at X s\", \"by X s\") is dated at a still only when its field cites the still just before X in the same scene (sampled or fetched) or an earlier one of that scene, or the sentence says \"between a and X s\": otherwise the thing may already show there. " +
+			"Open that still: cite the earliest still that shows the thing, or write \"between a and X s\" and cite both.",
 	}
 	for i, r := range rules {
 		p("%d. %s\n", i+1, r)
@@ -539,6 +539,7 @@ func (t Task) Markdown() string {
 		BeatsPerScene, int(BeatsPerScene*float64(len(t.Scenes))))
 	p("- Too few type sizes: give the height, as a %% of the frame's height, of each distinct line of main text (up to %d), the first main title always, each measured with `look` (`content.lines[].h`); lines sharing a style may share a size when the description says so (\"all four title cards 5.4 %%\").\n", TypeSizes)
 	p("- `endCard.present` false while the film's last picture holds still: look at the stills there. A held logo, wordmark or emblem, with or without words, is `present: true`; otherwise say in the description what the held picture is.\n")
+	p("- A \"by X s\" whose field cites an earlier still of the scene but none within %g s before X: the thing may have come well before X. Fetch a still just before X with `frames`, or write \"between a and X s\".\n", ByWindow)
 	p("- An uncertain scene change named as a sure kind: say \"uncertain\" in that sentence, or add an `uncertainty` entry naming its time, and describe what the mid-change still shows.\n")
 	p("- Text quoted in a changing stretch while a later still of the stretch in its beat (or the next beat's first still) is cited nowhere: open it; quote the text's last legible state and cite the still that shows it, or cite that still in the beat when the text is unchanged or gone.\n")
 	p("- An `uncertainty` entry parking text as \"not transcribed\", \"not quoted\" or \"too small to read\": crop it with `look --crop` on a cited still and quote it in its beat; keep the entry only if the crop can't be read either.\n\n")
