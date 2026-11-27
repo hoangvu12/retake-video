@@ -2,12 +2,15 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hoangvu12/retake-video/internal/testkit"
 )
@@ -124,6 +127,86 @@ func TestRequestedFramesAreRecordedOnceAsSeen(t *testing.T) {
 		t.Errorf("rerun rewrote %s", a.Frames[0].Path)
 	}
 	check()
+}
+
+func TestParallelFramesRunsKeepEveryStill(t *testing.T) {
+	f := testkit.FilmLong // 4 scenes
+	path := f.Path(t)
+	// Several agents asking at once, two per scene: on a film not measured
+	// yet (they all measure it too), and on one already measured (they all
+	// add to the record at about the same moment).
+	for _, measured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("measured=%v", measured), func(t *testing.T) {
+			e := testkit.New(t)
+			if measured {
+				e.MustRun("scenes", path)
+			}
+			scenes := []string{"1", "2", "3", "4", "1", "2", "3", "4"}
+			results := make([]testkit.Result, len(scenes))
+			var wg sync.WaitGroup
+			for i, n := range scenes {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					results[i] = e.Run("frames", path, n)
+				}()
+			}
+			wg.Wait()
+			want := map[float64]string{}
+			var folder string
+			for i, r := range results {
+				if r.Code != 0 {
+					t.Fatalf("frames %s: exit %d\nstdout: %s\nstderr: %s", scenes[i], r.Code, r.Stdout, r.Stderr)
+				}
+				var out framesOut
+				r.Decode(t, &out)
+				folder = out.Folder
+				for _, fr := range out.Frames {
+					want[fr.Seconds] = fr.Path
+				}
+			}
+			rec := readRequested(t, folder)
+			got := map[float64]string{}
+			for _, fr := range rec.Frames {
+				got[fr.Seconds] = filepath.Join(folder, fr.Path)
+			}
+			if len(got) != len(want) || len(rec.Frames) != len(want) {
+				t.Fatalf("record holds %d frames (%d times), want %d", len(rec.Frames), len(got), len(want))
+			}
+			for s, p := range want {
+				if got[s] != p {
+					t.Errorf("still at %.3f is %q in the record, want %q", s, got[s], p)
+				}
+			}
+			left, _ := filepath.Glob(filepath.Join(folder, "*.tmp*"))
+			more, _ := filepath.Glob(filepath.Join(folder, "frames", "*", "*.tmp*"))
+			locks, _ := filepath.Glob(filepath.Join(folder, "*.lock"))
+			if left = append(append(left, more...), locks...); len(left) > 0 {
+				t.Errorf("temporary or lock files left behind: %v", left)
+			}
+		})
+	}
+}
+
+func TestALockLeftByADeadFramesRunIsTakenOver(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmCuts.Path(t)
+	first := testkit.JSON[framesOut](e, "frames", path, "1")
+	lock := filepath.Join(first.Folder, "requested.json.lock")
+	if err := os.WriteFile(lock, []byte("99999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	second := testkit.JSON[framesOut](e, "frames", path, "2")
+	if rec := readRequested(t, first.Folder); len(rec.Frames) != len(first.Frames)+len(second.Frames) {
+		t.Errorf("record holds %d frames, want %d", len(rec.Frames), len(first.Frames)+len(second.Frames))
+	}
+	if _, err := os.Stat(lock); err == nil {
+		t.Errorf("the stale lock is still there")
+	}
 }
 
 func TestFramesAreQuarterSecondStillsAcrossTheScene(t *testing.T) {

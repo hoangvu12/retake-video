@@ -64,8 +64,15 @@ func (f Film) RequestedFrame(t float64) (SeenFrame, bool, error) {
 }
 
 // AddRequestedFrames adds frames to the record. A frame at a time already
-// recorded replaces that entry, so asking again never duplicates.
+// recorded replaces that entry, so asking again never duplicates. The record
+// is locked while it is read and rewritten, so processes adding frames at
+// once all keep theirs.
 func (f Film) AddRequestedFrames(add []SeenFrame) error {
+	unlock, err := lockFile(f.Path(requestedFile))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	rec, err := f.readRequested()
 	if err != nil {
 		return err

@@ -91,8 +91,7 @@ func SaveConfig(c Config) error {
 	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 		return err
 	}
-	b, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(f, append(b, '\n'), 0o644)
+	return WriteJSON(f, c)
 }
 
 // WorkFolder returns the work folder and where it came from: "config" when

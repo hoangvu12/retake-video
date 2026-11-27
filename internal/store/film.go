@@ -11,7 +11,8 @@
 //	  frames/scene-<n>/<seconds>.jpg
 //	                 stills asked for with `frames`, 960 px wide
 //	  requested.json the record of those stills, which count as seen frames
-//	                 (see requested.go)
+//	                 (see requested.go); requested.json.lock exists while
+//	                 a process is adding to it (see lock.go)
 //	  clips/scene-<n>.mp4, clips/scene-<n>.json
 //	                 silent clips from `clip`, each with a stamp of the
 //	                 source and range it was cut from
@@ -35,7 +36,8 @@
 //	                 images are paths relative to the folder (sampled/…,
 //	                 frames/…), so the folder can be moved
 //
-// Later commands add their own files beside these.
+// Later commands add their own files beside these. Every file is written
+// through a temporary <name>.<random>.tmp[.ext] beside it and a rename.
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the
@@ -186,19 +188,44 @@ func WriteJSON(path string, v any) error {
 	return WriteFile(path, append(b, '\n'))
 }
 
-// WriteFile writes b to path through a temporary file and a rename.
+// WriteFile writes b to path atomically: through a temporary file of its own
+// beside it (so processes writing the same file at once never share one) and
+// a rename. On Windows a rename onto a file another process has open fails
+// for a moment, so it is retried.
 func WriteFile(path string, b []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	return WriteVia(path, func(tmp string) error { return os.WriteFile(tmp, b, 0o644) })
+}
+
+// WriteVia makes path atomically with write, which writes a temporary file
+// beside it (same extension, so tools that go by it still work); the file is
+// then renamed into place.
+func WriteVia(path string, write func(tmp string) error) error {
+	ext := filepath.Ext(path)
+	fh, err := os.CreateTemp(filepath.Dir(path), strings.TrimSuffix(filepath.Base(path), ext)+".*.tmp"+ext)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := fh.Name()
+	fh.Close()
+	err = write(tmp)
+	if err == nil {
+		err = retryBusy(func() error { return os.Rename(tmp, path) })
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // ReadJSON reads path into v. A missing file returns an error matching
 // os.ErrNotExist.
 func ReadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+	var b []byte
+	err := retryBusy(func() (err error) {
+		b, err = os.ReadFile(path)
+		return err
+	})
 	if err != nil {
 		return err
 	}

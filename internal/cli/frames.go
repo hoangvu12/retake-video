@@ -123,7 +123,12 @@ func runFrames(c *Ctx, args []string) (any, error) {
 			reused++
 		} else {
 			fr = store.SeenFrame{Seconds: t, Path: filepath.ToSlash(filepath.Join(dir, fmt.Sprintf("%08.3f.jpg", t)))}
-			if err := ff.Still(film.Video, min(t, last), stillWidth, film.Path(fr.Path)); err != nil {
+			// Through a temporary file: another `frames` on this scene may
+			// be reading the same still.
+			err := store.WriteVia(film.Path(filepath.FromSlash(fr.Path)), func(tmp string) error {
+				return ff.Still(film.Video, min(t, last), stillWidth, tmp)
+			})
+			if err != nil {
 				return nil, err
 			}
 			made++
@@ -144,7 +149,7 @@ func runFrames(c *Ctx, args []string) (any, error) {
 }
 
 func jpegSize(path string) (int, int, error) {
-	fh, err := os.Open(path)
+	fh, err := store.Open(path)
 	if err != nil {
 		return 0, 0, err
 	}
