@@ -1,0 +1,204 @@
+# retake-video
+
+Break down launch films the way [posts.design](https://posts.design) does, on your own machine, for free.
+
+retake-video is a Go command-line tool plus four agent skills. The CLI handles everything that can be measured or checked. It finds a film's scenes (hard cuts and transitions), picks about one sharp frame a second, lists the stretches no frame covers, cuts stills and silent clips of any scene, measures the sound, and checks a breakdown against posts.design's rules. Your coding agent does the looking. It reads the frames the CLI picked and writes the breakdown in posts.design's format: the hook, the timed beats, the type, the colour, the end card and what to borrow. `validate` rejects the breakdown until every claim cites a frame the agent was shown, every beat's frames sit inside the beat, and the beats cover the whole film.
+
+It works on any film: a file on your disk, or a posts.design post. To find references it uses posts.design's public website, so it needs no MCP server, no key and no credits.
+
+## Install
+
+retake-video runs on Windows. You need [Go](https://go.dev/dl/) and FFmpeg (which includes ffprobe).
+
+```powershell
+go install github.com/hoangvu12/retake-video@latest
+winget install --id Gyan.FFmpeg -e
+```
+
+`go install` puts `retake-video.exe` in `%USERPROFILE%\go\bin` (or `%GOBIN%`). Make sure that folder is on your `PATH`.
+
+Install the skills for your agents (Claude Code, Cursor, Codex and others):
+
+```powershell
+npx skills add hoangvu12/retake-video
+```
+
+To install just one skill, add `--skill breakdown` (or `remake`, `rebuild`, `launch-video-direction`).
+
+| Skill | What it does |
+|---|---|
+| `breakdown` | Walks the agent through the whole loop. It runs `breakdown`, reads every sampled frame, takes a closer look with `frames` or `clip` where needed, writes the breakdown, runs `validate` until it passes, then runs `report`. Films with more than 5 scenes or longer than 60 seconds are split across helper agents running the same model. An optional `--review` pass reopens each cited frame to check the claim against it. |
+| `remake` | Rebuilds a reference film shot by shot with your brand's words, logo, colours and fonts, using retake-video's breakdown, scenes, frames and clips. It renders with [HyperFrames](https://github.com/heygen-com/hyperframes). |
+| `rebuild` | Turns your own local video into an editable HyperFrames project, so you can change its words, colours and size. |
+| `launch-video-direction` | Plans a launch film as a timed beat plan, based on references found with `search` and broken down with `breakdown`. |
+
+`remake` and `rebuild` also need Node.js 22 or later. HyperFrames runs through `npx` and downloads a headless Chrome the first time it renders. `retake-video doctor` checks all of this.
+
+## First steps
+
+```powershell
+retake-video doctor                                   # check ffmpeg, ffprobe, the work folder and the login
+retake-video scenes "C:\films\launch.mp4"             # a local film's scenes
+retake-video search "product launch" --video          # find references on posts.design
+retake-video get <posts.design link or slug>          # a post's caption, credits and links
+retake-video breakdown <posts.design link or slug>    # prepare the film for a breakdown
+```
+
+You'll usually skip running these by hand and ask your agent instead, for example "break down this film" or "remake this film for my product". The skills tell it which commands to run.
+
+## Films
+
+Every command that works on a video takes a **film**, which is either:
+
+- **A local file path.** The file is analysed where it is and is never copied or changed.
+- **A posts.design post link or slug.** The CLI downloads the post's sharp video (the 1080p copy with sound) into the film's folder once, along with the post's attribution. Later runs reuse that copy.
+
+## Output contract
+
+- **stdout** carries JSON only: one document per run.
+- **stderr** carries notes for humans: progress, what was cached, what to do next.
+- **Exit code** is `0` on success and `1` on failure. On failure stdout is `{"error": "..."}` and stderr explains the problem. A usage mistake also prints the command's usage line.
+
+Running `retake-video` with no arguments lists the commands.
+
+## Commands
+
+### `retake-video doctor`
+
+Checks ffmpeg and ffprobe (printing the exact install command for anything missing), the work folder and the posts.design login. For `remake` and `rebuild` it also checks Node.js 22 and HyperFrames. It exits 1 when a required program is missing. A missing or expired login only produces a note, because searches still work without one.
+
+### `retake-video config [work <path>]`
+
+Prints the config file, the work folder, and where the work folder setting comes from (`config` or `default`). `config work <path>` sets the work folder. See [The work folder](#the-work-folder).
+
+### `retake-video scenes <film>`
+
+Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`. Each scene has `index` (starting at 1), `start`, `end`, `seconds`, `opensWith` (`start`, `cut` or `transition`) and `stills`. Scenes begin at hard cuts and at transitions (whips, light streaks, morphs, push-ins that land on a new picture). Changes closer than 0.75 s are merged, and scenes shorter than 0.5 s are folded into the next, so a title popping on or a two-frame flash never becomes its own scene. The measurements are cached in the film's folder.
+
+### `retake-video frames <film> <scene>`
+
+Writes 960 px stills a quarter second apart across one scene and lists them as `{seconds, path, width, height}`. These stills count as frames the agent has seen, so a breakdown may cite them.
+
+### `retake-video clip <film> <scene>`
+
+Writes a silent MP4 of one scene and prints its path. Use it to study a move that stills can't show.
+
+### `retake-video breakdown <film>`
+
+Returns the film's direction breakdown, like posts.design's `get_video_breakdown`. The `state` field tells you which case you got:
+
+- **`ready`:** a checked breakdown exists, and this is it.
+- **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the format and the rules. The output gives the paths to the task file, the frames and the draft to write, along with the next steps.
+
+The agent writes only the judgement parts (`breakdown`, `acts` and its model name) into the draft. The CLI fills in every measured part.
+
+### `retake-video validate <film>`
+
+Checks the agent's draft against posts.design's rules, in code, and lists every problem at once. Each problem names its place (the beat, the time, the field). The draft fails when:
+
+- an `at` time doesn't match a frame the agent was given (sampled, or fetched with `frames`)
+- a beat cites a frame outside its own time range
+- beats leave a gap, overlap, or don't run from 0 to the film's end
+- the summary doesn't open with the measured line (length, aspect, scene count, change rate)
+- there are fewer than 1 or more than 4 acts, or the acts don't cover the film
+- a required field is missing
+
+When the draft passes, the CLI completes it with the video facts, `frameImages`, `unseen`, `speechState: "pending"`, `method` (rubric, sampled frame count, creation time, model) and `sound`, then marks it checked. From then on `breakdown` returns it with `state: ready`.
+
+### `retake-video report <film>`
+
+Turns a checked breakdown into readable Markdown in the film's folder and prints the file's path. The report covers the summary, structure, hook, and each beat with its time range, on-screen text and cited frames shown inline. It also covers type, colour, the end card, borrow ideas, uncertainty, unseen stretches and the sound section. For a posts.design film it credits the brand, the author and the original post. Running it on a film without a checked breakdown exits 1 and tells you to run `breakdown` and `validate` first.
+
+### `retake-video fetch <posts.design link or slug>`
+
+Downloads a post's sharp video into its film folder, once. You rarely need this, because every film command downloads on first use.
+
+### `retake-video get <posts.design link or slug>`
+
+Returns a post's caption, attribution (brand, author), dates, original source link and video links. It reads them from the post's free public Markdown page.
+
+### `retake-video search <words> [--brand B] [--style S] [--colour C] [--tone T] [--category C] [--subject S] [--video] [--sort relevance|recent] [--all | --limit N]`
+
+Searches posts.design. Each result has its slug, title, brand, author, dates, type, format, style, tone, length and video links. The options are turned into search words. The output passes through posts.design's `interpretation`, which shows which words became which filters and which were dropped. `--video` keeps only videos, and `--sort recent` puts the newest first.
+
+### `retake-video gallery [recent|top|launches|trends|carousels|explorations|studios|in-house|indie | category <id> | subject <id> | brand <slug>] [--colour C] [--video] [--all | --limit N]`
+
+Lists a posts.design gallery, the same way the website browses. The default list is `recent`. `--colour` takes one of red, orange, yellow, green, lime, mint, teal, turquoise, blue, purple, lavender, pink or magenta. It works with the home lists and subjects, but not with brands.
+
+**Paging:** `search` and `gallery` return the first page without a login. With a login, `--limit N` pages on until N results and `--all` pages to the end. If the stored login is rejected, you get a one-line notice and the first page instead of a failure.
+
+### `retake-video login --cookie [--stdin]`
+
+Stores your posts.design login. See [Logging in to posts.design](#logging-in-to-posts-design).
+
+### `retake-video logout`
+
+Deletes the stored login.
+
+## Logging in to posts.design
+
+Searching and browsing work without a login, but only return the first page of results. A login lets them page to the end. It uses your browser's cookie, copied once:
+
+1. Sign in to posts.design in your browser.
+2. Open DevTools (F12) and go to the **Network** tab, then reload the page.
+3. Click any request to `posts.design`. Under **Request Headers**, find `cookie` and copy its whole value.
+4. Run `retake-video login --cookie` in your own terminal.
+
+The CLI reads the cookie from your clipboard and checks that it opens page 2 of a search. If it does, the CLI stores it in Windows Credential Manager. A cookie that fails the check is not stored. The CLI never prints the cookie. `--stdin` reads it from standard input instead of the clipboard.
+
+**Never paste the cookie into an agent's chat.** It is your posts.design session, and anything pasted into a chat may end up in logs. The skills never ask you for it. If an agent asks for it, refuse and run `login --cookie` yourself.
+
+Run `retake-video logout` to delete the stored login. Signing out of posts.design in your browser also ends that session.
+
+## The work folder
+
+Every result goes under one work folder, with one sub-folder per film. A local film's folder is named after the file plus a short hash of its path. A posts.design film's folder is named after its slug. A film's folder holds:
+
+- its measurements
+- the sampled frames and any frames you asked for
+- its clips
+- the task file, the agent's draft and the checked breakdown
+- the report
+- for posts.design films, the downloaded video and the post's attribution
+
+Delete a film's folder to start that film over, or delete the whole work folder to clear everything. When the source file changes, its cached measurements are thrown away automatically.
+
+By default the work folder is `work\` at the root of the git repository you run the CLI in, or `work\` in the current folder when you're outside a repository. Add `work/` to that repository's `.gitignore`. To use one fixed folder everywhere:
+
+```powershell
+retake-video config work D:\retake-video-work
+retake-video config            # shows the config file, the work folder and its source
+```
+
+The config file is `%AppData%\retake-video\config.json`. Setting `RETAKE_VIDEO_CONFIG_DIR` points the CLI at a different config folder.
+
+## posts.design
+
+retake-video is an independent project. It is not made by, affiliated with or endorsed by posts.design. It reads posts.design's **public website** (search, gallery and each post's public page) the way a browser does. It does not use posts.design's MCP server, API key, credits, Pro features or playbooks. The breakdown format and the `scenes`, `frames`, `clip` and `breakdown` command names follow posts.design's MCP video tools, so an agent that knows their tools knows these.
+
+posts.design is a hand-picked gallery. The films in it belong to their brands and authors. Use retake-video within posts.design's terms:
+
+- **Study and cite.** Use posts.design to study references, and always credit the original post (brand, author and link). `get`, `report` and the skills keep that attribution with every reference.
+- **Download only for your own analysis.** A post's video is downloaded into your work folder so you can analyse it. Don't share it.
+- **Don't reuse footage or logos.** Don't reuse any of a film's footage or a brand's logo in your own work. `remake` rebuilds a film's direction with *your* product, words and assets. The posts.design name and logo are not covered by any licence here either.
+- **Don't mirror the library.** Don't republish posts.design's library or breakdowns as a collection of your own, and don't use the tool to get around their access limits. Paging past the first page needs your own signed-in login.
+- **One request at a time.** The CLI makes its requests to posts.design one after another, never in parallel. Keep your scripts and agents that way too.
+
+The website's endpoints were observed, not documented, and can change without notice. If they change, the CLI fails with a clear message rather than returning wrong data.
+
+## Scope
+
+- **Windows only.** v1 is built and tested on Windows. It reads the clipboard through PowerShell and stores the login in Windows Credential Manager. There are no macOS or Linux builds and no installers.
+- **No speech.** Speech isn't transcribed. Every breakdown has `speechState: "pending"` and no `speech` or per-beat `spoken` fields. The agent must not quote speech or describe sound from frames.
+- **Sound is measured, not described.** The extra `sound` section (not part of posts.design's format) comes from the mix, measured with ffmpeg. It covers loudness and true peak, the strongest hits, silences, an estimated tempo with a confidence, and how many scene changes land on a hit. A film with no audio gets a section that says so.
+- **Only posts.design links.** X, YouTube and other link sources aren't supported. For those, download the file yourself and pass its path.
+
+## Credits
+
+- **[posts.design](https://posts.design)**: the gallery, the breakdown format and the rules this tool checks against. The `remake`, `rebuild` and `launch-video-direction` skills are adapted from [posts.design's MIT-licensed skills](https://github.com/posts-design/mcp/tree/main/skills). The scene detection starts from the hard-cut and soft-boundary method in their MIT-licensed [breakdown kit](https://github.com/posts-design/mcp/tree/main/breakdown). Both are MIT License, Copyright (c) 2026 posts.design. See [NOTICE](NOTICE).
+- **[HyperFrames](https://github.com/heygen-com/hyperframes)** (Apache-2.0), which `remake` and `rebuild` use to build and render films. It runs through `npx` and is not bundled here.
+- **[FFmpeg](https://ffmpeg.org)** does all the measuring and cutting. It is installed separately.
+
+## License
+
+[MIT](LICENSE). The adapted posts.design work keeps its own MIT notice, listed in [NOTICE](NOTICE).

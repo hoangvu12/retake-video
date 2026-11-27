@@ -1,0 +1,51 @@
+retake-video
+Copyright (c) 2026 hoangvu12
+Licensed under the MIT License (see LICENSE).
+
+This project includes work adapted from posts.design's MCP repository
+(https://github.com/posts-design/mcp):
+
+- The skills remake, rebuild and launch-video-direction
+  (skills/remake, skills/rebuild, skills/launch-video-direction), adapted from
+  https://github.com/posts-design/mcp/tree/main/skills and changed to call
+  retake-video instead of the posts.design MCP server, with playbooks and
+  credit steps removed. Each of those skill folders also carries this
+  license in its own LICENSE file.
+- The scene detection in internal/analyze, which starts from the hard-cut and
+  soft-boundary method of posts.design's breakdown kit
+  (https://github.com/posts-design/mcp/tree/main/breakdown, py/analyse.py)
+  and extends it.
+- The breakdown format and its rules, as published by posts.design.
+
+That work is used under the following license:
+
+MIT License
+
+Copyright (c) 2026 posts.design
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The posts.design name and logo are not covered by this license. The posts in
+the posts.design library belong to their authors; none of their footage is
+included in this repository.
+
+The remake and rebuild skills use HyperFrames
+(https://github.com/heygen-com/hyperframes), licensed under the Apache
+License 2.0. It is run with npx at the user's request and is not included in
+this repository.
