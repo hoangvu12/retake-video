@@ -32,7 +32,9 @@ var creditURL = regexp.MustCompile(`https://github\.com/posts-design/mcp\S*`)
 var forbidden = []struct{ what, re string }{
 	{"an MCP server", `(?i)\bmcp\b`},
 	{"a posts.design MCP tool", `(?i)\b(get_my_access|search_references|get_reference|get_video_breakdown|get_video_scenes|get_scene_frames|get_scene_clip|list_playbooks|get_playbook)\b`},
-	{"credits", `(?i)\bcredits?\b`},
+	// "Credit the original post" (attribution) is required wording; only
+	// posts.design's paid credits are forbidden.
+	{"credits", `(?i)\bcredits\b|\b(one|a|per|free|spends?|spending|costs?|uses?)\s+credit\b`},
 	{"the Pro plan", `\bPro\b`},
 	{"playbooks", `(?i)playbook`},
 	{"an API key", `(?i)\bapi[ _-]?keys?\b`},
