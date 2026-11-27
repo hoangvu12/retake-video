@@ -1,0 +1,182 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/hoangvu12/retake-video/internal/analyze"
+	"github.com/hoangvu12/retake-video/internal/bd"
+	"github.com/hoangvu12/retake-video/internal/store"
+)
+
+func init() {
+	register("validate", command{
+		usage: "<film>",
+		help:  "check the agent's draft breakdown against the rules; on a pass, complete it into the checked breakdown",
+		run:   runValidate,
+	})
+}
+
+type validateResult struct {
+	Valid   bool         `json:"valid"`
+	Draft   string       `json:"draft"`
+	Checked string       `json:"checked,omitempty"` // the checked breakdown, on a pass
+	Errors  []bd.Problem `json:"errors"`
+	Error   string       `json:"error,omitempty"` // every problem as text, on a failure
+	Next    []string     `json:"next"`
+}
+
+func runValidate(c *Ctx, args []string) (any, error) {
+	if len(args) != 1 {
+		return nil, usagef("validate takes one film")
+	}
+	film, err := store.OpenFilm(args[0])
+	if err != nil {
+		return nil, err
+	}
+	ms, err := measured(film)
+	if err != nil {
+		return nil, err
+	}
+	draftPath := film.Path(bd.DraftFile)
+	raw, err := os.ReadFile(draftPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no draft breakdown at %s: write it as %s describes, then validate again", draftPath, film.Path(bd.TaskFile))
+	}
+	if err != nil {
+		return nil, err
+	}
+	checked := film.Path(bd.CheckedFile)
+	q := bd.NextSteps(filmArg(film), draftPath)
+
+	draft, problems := bd.Validate(raw, ms.rules)
+	if len(problems) > 0 {
+		// A checked breakdown from an earlier draft no longer stands.
+		if err := os.Remove(checked); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		lines := make([]string, len(problems))
+		for i, p := range problems {
+			lines[i] = "  " + p.String()
+		}
+		msg := fmt.Sprintf("%s has %s:\n%s", draftPath, plural(len(problems), "problem"), strings.Join(lines, "\n"))
+		return validateResult{Draft: draftPath, Errors: problems, Error: msg,
+			Next: []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}}, errors.New(msg)
+	}
+
+	ms.parts.CreatedAt = time.Now()
+	// #8: the measured sound section is attached here, e.g.
+	// ms.parts.Sound = <film's sound section>.
+	if err := store.WriteJSON(checked, bd.Finalize(draft, ms.parts)); err != nil {
+		return nil, err
+	}
+	c.Note("%s passed; the checked breakdown is %s", draftPath, checked)
+	return validateResult{Valid: true, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Next: q[len(q)-1:]}, nil
+}
+
+func quoteArg(s string) string {
+	if strings.ContainsAny(s, " \t&()'") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
+// filmMeasures is what validate checks a draft against and completes it
+// with.
+type filmMeasures struct {
+	rules bd.Rules
+	parts bd.Measured
+}
+
+// measured reads the film's measurements and the frames prepared for it.
+// The film must have been prepared with `breakdown` for this version of its
+// source.
+func measured(film store.Film) (filmMeasures, error) {
+	rec, ok, err := readSampled(film)
+	if err != nil {
+		return filmMeasures{}, err
+	}
+	if !ok {
+		return filmMeasures{}, fmt.Errorf("%s has not been prepared (or its source changed since): run retake-video breakdown %s first, then write the draft",
+			film.Title, quoteArg(filmArg(film)))
+	}
+	m, _, err := analyze.Load(film)
+	if err != nil {
+		return filmMeasures{}, err
+	}
+	scenes := m.Scenes()
+	dur := round(m.Duration(), 3)
+	requested, err := film.RequestedFrames()
+	if err != nil {
+		return filmMeasures{}, err
+	}
+	fm := filmMeasures{
+		rules: bd.Rules{Duration: dur, Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
+		parts: bd.Measured{
+			Key: bd.Key{Kind: film.Kind, ID: film.ID}, Title: film.Title,
+			URL: optional(film.URL), SourceURL: optional(film.SourceURL),
+			Video:  bd.Video{URL: film.Video, Role: "analysis", DurationSeconds: dur},
+			Unseen: rec.Unseen,
+		},
+	}
+	for _, fr := range rec.Frames {
+		fm.parts.Sampled = append(fm.parts.Sampled, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
+		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
+	}
+	for _, fr := range requested {
+		fm.parts.Requested = append(fm.parts.Requested, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
+		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
+	}
+	return fm, nil
+}
+
+// readSampled reads sampled.json; ok is false when it is missing or was
+// sampled from another version of the source.
+func readSampled(film store.Film) (sampledRecord, bool, error) {
+	var rec sampledRecord
+	err := store.ReadJSON(film.Path(bd.SampledFile), &rec)
+	if errors.Is(err, os.ErrNotExist) {
+		return rec, false, nil
+	}
+	if err != nil {
+		return rec, false, err
+	}
+	fp, err := film.Fingerprint()
+	if err != nil {
+		return rec, false, err
+	}
+	return rec, rec.Version == sampledVersion && rec.Source == fp && len(rec.Frames) > 0, nil
+}
+
+// checkedBreakdown returns the film's checked breakdown while it still
+// stands: written after the current draft and the current sampling, of the
+// current source. stale is true when a checked file exists but no longer
+// stands.
+func checkedBreakdown(film store.Film) (c *bd.Checked, stale bool, err error) {
+	path := film.Path(bd.CheckedFile)
+	st, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	for _, dep := range []string{bd.DraftFile, bd.SampledFile} {
+		ds, err := os.Stat(film.Path(dep))
+		if err != nil || ds.ModTime().After(st.ModTime()) {
+			return nil, true, nil
+		}
+	}
+	if _, ok, err := readSampled(film); err != nil || !ok {
+		return nil, true, err
+	}
+	var out bd.Checked
+	if err := store.ReadJSON(path, &out); err != nil {
+		return nil, true, nil
+	}
+	return &out, false, nil
+}

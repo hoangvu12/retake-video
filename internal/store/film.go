@@ -22,9 +22,12 @@
 //	                 fingerprint; sampled and requested frames are citable
 //	  task.md        the task file the agent writes its draft from
 //	  draft.json     the agent's draft (breakdown, acts, model)
+//	  breakdown.json the checked breakdown: the draft completed with the
+//	                 measured parts by `validate` on a pass. It stands only
+//	                 while it is newer than draft.json and sampled.json and
+//	                 the source is unchanged; `breakdown` removes it otherwise
 //
-// Later commands add their own files beside these (the checked breakdown,
-// the report).
+// Later commands add their own files beside these (the report).
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the

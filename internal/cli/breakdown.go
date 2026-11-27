@@ -76,8 +76,21 @@ func runBreakdown(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// #6: a checked breakdown, when there is one, is returned here with
-	// state "ready" instead of preparing.
+	checked, stale, err := checkedBreakdown(film)
+	if err != nil {
+		return nil, err
+	}
+	if checked != nil {
+		return checked, nil
+	}
+	if stale {
+		// The draft (or the sampling, or the source) changed after the
+		// last pass: the checked file no longer stands.
+		if err := os.Remove(film.Path(bd.CheckedFile)); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		c.Note("the checked breakdown was older than %s or the frames it cites; it was removed: run retake-video validate again", film.Path(bd.DraftFile))
+	}
 	return prepare(c, film)
 }
 

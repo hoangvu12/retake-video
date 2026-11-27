@@ -163,7 +163,7 @@ func (t Task) Markdown() string {
 	p("## Rules `validate` enforces\n\n")
 	p("`retake-video validate` lists every problem at once, each with its place (e.g. `breakdown.beats[2].at[1]`). The draft passes only when:\n\n")
 	rules := []string{
-		"The file is one JSON object with `breakdown`, `acts` and `model`, and every field shown in the format above is present: strings non-empty, `endCard.present` a boolean, `onScreenText` a string or null.",
+		"The file is one JSON object with `breakdown`, `acts` and `model`, every field shown in the format above is present and no other: strings non-empty, `endCard.present` a boolean, `onScreenText` a string or null, `beats` and `borrow` with at least one item. Leave out the parts the CLI fills in.",
 		"`breakdown.summary` starts with exactly: " + t.Opening,
 		"Every claim carries a non-empty `at`: `structure`, `hook`, every beat, `typeTreatment`, `colourAndGround`, `endCard` and every `borrow` item. (`uncertainty` entries have none.)",
 		fmt.Sprintf("Every `at` value is the time of a frame you were given: one listed above, or one fetched with `retake-video frames`, within %g s. Write times with 3 decimals as listed.", AtTolerance),

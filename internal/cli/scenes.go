@@ -86,11 +86,21 @@ func runScenes(c *Ctx, args []string) (any, error) {
 		Folder:    film.Dir,
 		Method:    scenesMethod,
 	}
+	checked, _, err := checkedBreakdown(film)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range m.Scenes() {
-		res.Scenes = append(res.Scenes, sceneItem{
+		item := sceneItem{
 			Index: s.Index, Start: round(s.Start, 3), End: round(s.End, 3), Seconds: round(s.End-s.Start, 2),
 			OpensWith: s.OpensWith, Stills: []still{}, Beats: []any{},
-		})
+		}
+		if checked != nil {
+			for _, b := range checked.BeatsOver(item.Start, item.End) {
+				item.Beats = append(item.Beats, b)
+			}
+		}
+		res.Scenes = append(res.Scenes, item)
 	}
 	res.SceneCount = len(res.Scenes)
 	return res, nil
