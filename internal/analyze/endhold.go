@@ -50,11 +50,14 @@ type ScaleIn struct {
 // picture still grows, shrinks or moves into place (each step under endCalm,
 // as a logo scaling in slowly is) starts where the last step of spanFrames
 // that moves (see settles) ends, at the first frame of that step that fits
-// the run's last frame with no move. Measured on Codex: its logo grows 1.8x from 62.43
-// to 62.93 s by 0.4-1.1 a frame, then holds.
+// the run's last frame with no move. A step moves when it scales by
+// settleScale or more (|log|: a scale fit's own jitter is under it) or
+// shifts by settleTravel % of the frame. Measured on Codex: its logo grows
+// 1.6x from 62.43 to 62.83 s by 0.4-1.1 a frame, then by under 1% more
+// (fitted 0.99x, one step of the fit) as it holds.
 const (
-	settleScale  = 0.02 // |log scale| a step moves by
-	settleTravel = 0.3  // % of the frame a step moves by
+	settleScale  = 0.01 // |log scale| a step moves by
+	settleTravel = 0.3  // % of the frame a step's shift moves by
 	settleMin    = 1.1
 )
 
@@ -67,7 +70,7 @@ func (m *Measure) movesBetween(i, j int) (bool, xform) {
 	}
 	boxes := boxesOf(all)
 	st, _ := fineSearch(m.fineFrame(i), m.fineFrame(j), boxes, xform{1, 0, 0}, regionScale, fineReach)
-	return math.Abs(math.Log(st.s)) >= settleScale || travel(st, boxes) >= settleTravel, st
+	return math.Abs(math.Log(st.s)) >= settleScale || travel(xform{1, st.dx, st.dy}, boxes) >= settleTravel, st
 }
 
 // settles is the first frame of [lo, ref] from which the picture holds
