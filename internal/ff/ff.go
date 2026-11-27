@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os/exec"
 	"strconv"
@@ -90,6 +91,39 @@ func Frames(src string, w, h, ch int) ([][]byte, error) {
 // the same frames as Frames.
 func FramesAt(src string, fps float64, w, h, ch int) ([][]byte, error) {
 	return frames(src, fmt.Sprintf("fps=%s,scale=%d:%d", strconv.FormatFloat(fps, 'f', -1, 64), w, h), w, h, ch)
+}
+
+// EachFrameAt decodes like FramesAt but hands each frame to fn as it
+// arrives, so a long film never sits in memory whole. fn must not keep the
+// slice.
+func EachFrameAt(src string, fps float64, w, h, ch int, fn func(i int, frame []byte)) error {
+	pix := "gray"
+	if ch == 3 {
+		pix = "rgb24"
+	}
+	vf := fmt.Sprintf("fps=%s,scale=%d:%d", strconv.FormatFloat(fps, 'f', -1, 64), w, h)
+	args := []string{"-v", "error", "-i", src, "-map", "0:v:0", "-vf", vf, "-pix_fmt", pix, "-f", "rawvideo", "-"}
+	cmd := exec.Command("ffmpeg", args...)
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	buf := make([]byte, w*h*ch)
+	for i := 0; ; i++ {
+		if _, err := io.ReadFull(out, buf); err != nil {
+			break
+		}
+		fn(i, buf)
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return nil
 }
 
 func frames(src, vf string, w, h, ch int) ([][]byte, error) {

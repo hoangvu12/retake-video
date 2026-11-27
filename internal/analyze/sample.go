@@ -1,0 +1,209 @@
+package analyze
+
+import (
+	"math"
+	"slices"
+
+	"github.com/hoangvu12/retake-video/internal/ff"
+	"github.com/hoangvu12/retake-video/internal/store"
+)
+
+// Frame sampling: which frames of the film the agent is shown.
+//
+// The budget is about SampleRate frames per second of film, at least
+// SampleMin and at most SampleMax (posts.design showed its model 24 frames
+// of the 27 s Stampede, 0.89 a second). The lower bound gives a short film
+// enough frames to see its type and end card; the upper bound keeps a long
+// film's token cost near posts.design's (a 2-minute film gets 108; past
+// 133 s the rate falls). Scene starts always get a frame, even beyond the
+// budget.
+//
+// Every scene start gets a frame first. The rest are picked one at a time
+// where the picture differs most (rgb32x18 distance) from the picked frame
+// before it, then moved to the least-blurred frame within SampleSnap
+// seconds. No two frames are closer than SampleGap. A frame that differs by
+// less than noveltyMin from the frame before it would show nothing new, so
+// sampling stops early on films that hold still: a held picture is left
+// unseen rather than sampled twice.
+const (
+	SampleRate = 0.9
+	SampleMin  = 8
+	SampleMax  = 120
+	SampleGap  = 0.4  // seconds between any two sampled frames, at least
+	SampleSnap = 0.25 // seconds either side searched for the sharpest frame
+	// UnseenOver: a stretch longer than this with no sampled frame is unseen.
+	UnseenOver = 2.0
+
+	// noveltyMin is the least picture distance (0..255, rgb at 32x18) from
+	// the frame before that is worth a frame. Encoder noise on a still
+	// picture is under 1; a title appearing or a slow move over a second
+	// is several.
+	noveltyMin = 3.0
+	// startPrefer: a scene start keeps its own frame (the first settled
+	// picture) unless one within SampleSnap after it is this much sharper.
+	startPrefer = 1.25
+
+	// Sharpness is the variance of the Laplacian of the grey frame at this
+	// size (squashed to 16:9 like the other measurements).
+	sharpW, sharpH = 384, 216
+)
+
+// Budget is the number of frames to sample from a film of dur seconds.
+func Budget(dur float64) int {
+	return max(SampleMin, min(SampleMax, int(math.Round(SampleRate*dur))))
+}
+
+// Sharpness returns, per analysed frame, the variance of the Laplacian of
+// its grey picture: higher is sharper.
+func (m *Measure) Sharpness(f store.Film) ([]float64, error) {
+	out := make([]float64, m.Frames)
+	err := ff.EachFrameAt(f.Video, m.FPS, sharpW, sharpH, 1, func(i int, g []byte) {
+		if i < len(out) {
+			out[i] = laplacianVariance(g, sharpW, sharpH)
+		}
+	})
+	return out, err
+}
+
+func laplacianVariance(g []byte, w, h int) float64 {
+	var s, ss float64
+	n := 0
+	for y := 1; y < h-1; y++ {
+		for x := 1; x < w-1; x++ {
+			p := y*w + x
+			l := float64(int(g[p-1]) + int(g[p+1]) + int(g[p-w]) + int(g[p+w]) - 4*int(g[p]))
+			s += l
+			ss += l * l
+			n++
+		}
+	}
+	mean := s / float64(n)
+	return ss/float64(n) - mean*mean
+}
+
+// Sample picks the frames (analysis frame indexes, in time order) to show
+// the agent, given the film's scenes and per-frame sharpness.
+func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
+	n, fps := m.Frames, m.FPS
+	gap := int(math.Ceil(SampleGap*fps - 1e-9))
+	snap := int(math.Floor(SampleSnap*fps + 1e-9))
+	budget := Budget(m.Duration())
+
+	var picked []int // sorted
+	free := func(i int) bool {
+		for _, p := range picked {
+			if abs(i-p) < gap {
+				return false
+			}
+		}
+		return true
+	}
+	add := func(i int) {
+		k, _ := slices.BinarySearch(picked, i)
+		picked = slices.Insert(picked, k, i)
+	}
+
+	// One frame at every scene start.
+	for k, s := range scenes {
+		start := m.clamp(int(math.Round(s.Start * fps)))
+		last := min(start+snap, int(math.Round(s.End*fps))-1, n-1)
+		if k+1 < len(scenes) {
+			last = min(last, int(math.Round(scenes[k+1].Start*fps))-gap)
+		}
+		best := start
+		for j := start + 1; j <= last; j++ {
+			if sharp[j] > sharp[best] {
+				best = j
+			}
+		}
+		pick := start
+		if sharp[best] > startPrefer*sharp[start] {
+			pick = best
+		}
+		if free(pick) {
+			add(pick)
+		} else if free(start) {
+			add(start)
+		}
+	}
+
+	// The rest where the picture differs most from the picked frame before.
+	if len(picked) == 0 {
+		add(0)
+	}
+	novelty := make([]float64, n)
+	update := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			k, _ := slices.BinarySearch(picked, i+1) // picked[k-1] <= i
+			ref := picked[0]
+			if k > 0 {
+				ref = picked[k-1]
+			}
+			novelty[i] = m.Dist(ref, i)
+		}
+	}
+	update(0, n)
+	for len(picked) < budget {
+		best := -1
+		for i := range n {
+			if novelty[i] >= noveltyMin && (best < 0 || novelty[i] > novelty[best]) && free(i) {
+				best = i
+			}
+		}
+		if best < 0 {
+			break
+		}
+		pick := best
+		for j := max(0, best-snap); j <= min(n-1, best+snap); j++ {
+			if free(j) && (sharp[j] > sharp[pick] || sharp[j] == sharp[pick] && abs(j-best) < abs(pick-best)) {
+				pick = j
+			}
+		}
+		add(pick)
+		k, _ := slices.BinarySearch(picked, pick)
+		lo, hi := pick, n
+		if k == 0 {
+			lo = 0
+		}
+		if k+1 < len(picked) {
+			hi = picked[k+1]
+		}
+		update(lo, hi)
+	}
+	return picked
+}
+
+// Unseen is a stretch of film longer than UnseenOver with no sampled frame,
+// with the indexes of the scenes it overlaps.
+type Unseen struct {
+	From, To float64
+	Scenes   []int
+}
+
+// UnseenStretches lists the gaps longer than UnseenOver between the sampled
+// times (sorted seconds), from 0 to dur.
+func UnseenStretches(times []float64, dur float64, scenes []Scene) []Unseen {
+	edges := append(append([]float64{0}, times...), dur)
+	var out []Unseen
+	for i := 1; i < len(edges); i++ {
+		from, to := edges[i-1], edges[i]
+		if to-from <= UnseenOver+1e-9 {
+			continue
+		}
+		u := Unseen{From: from, To: to, Scenes: []int{}}
+		for _, s := range scenes {
+			if s.Start < to-1e-6 && s.End > from+1e-6 {
+				u.Scenes = append(u.Scenes, s.Index)
+			}
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}

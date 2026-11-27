@@ -1,0 +1,231 @@
+package e2e
+
+import (
+	"image/jpeg"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hoangvu12/retake-video/internal/testkit"
+)
+
+type frameOut struct {
+	Seconds float64 `json:"seconds"`
+	Path    string  `json:"path"`
+}
+
+type unseenOut struct {
+	From   float64 `json:"from"`
+	To     float64 `json:"to"`
+	Scenes []int   `json:"scenes"`
+}
+
+type prepareOut struct {
+	Key struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"key"`
+	State string `json:"state"`
+	Video struct {
+		DurationSeconds float64 `json:"durationSeconds"`
+	} `json:"video"`
+	Folder         string      `json:"folder"`
+	Task           string      `json:"task"`
+	Draft          string      `json:"draft"`
+	Sampled        string      `json:"sampled"`
+	SummaryOpening string      `json:"summaryOpening"`
+	SampledFrames  int         `json:"sampledFrames"`
+	Frames         []frameOut  `json:"frames"`
+	Unseen         []unseenOut `json:"unseen"`
+	Scenes         []sceneOut  `json:"scenes"`
+	Sound          any         `json:"sound"`
+	Next           []string    `json:"next"`
+}
+
+func prepare(t *testing.T, e *testkit.Env, path string) prepareOut {
+	t.Helper()
+	return testkit.JSON[prepareOut](e, "breakdown", path)
+}
+
+func readTask(t *testing.T, p prepareOut) string {
+	t.Helper()
+	b, err := os.ReadFile(p.Task)
+	if err != nil {
+		t.Fatalf("task file: %v", err)
+	}
+	return string(b)
+}
+
+// checkSampling asserts the sampling rules that hold on every film: frames in
+// time order, at least 0.4 s apart, one at every scene start, 960 px JPEGs
+// in the film folder.
+func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
+	t.Helper()
+	if p.State != "needs-writing" {
+		t.Fatalf("state %q, want needs-writing", p.State)
+	}
+	if p.SampledFrames != len(p.Frames) || len(p.Frames) == 0 {
+		t.Fatalf("sampledFrames %d, frames %d", p.SampledFrames, len(p.Frames))
+	}
+	for i, fr := range p.Frames {
+		if i > 0 && fr.Seconds-p.Frames[i-1].Seconds < 0.4-1e-9 {
+			t.Errorf("frames at %.3f and %.3f are closer than 0.4 s", p.Frames[i-1].Seconds, fr.Seconds)
+		}
+		if fr.Seconds < 0 || fr.Seconds > f.Duration {
+			t.Errorf("frame at %.3f is outside the film", fr.Seconds)
+		}
+	}
+	for _, sc := range p.Scenes {
+		if !slices.ContainsFunc(p.Frames, func(fr frameOut) bool { return near(fr.Seconds, sc.Start, f.Frame()) }) {
+			t.Errorf("scene %d starts at %.3f with no sampled frame there; frames %v", sc.Index, sc.Start, p.Frames)
+		}
+	}
+	for _, fr := range []frameOut{p.Frames[0], p.Frames[len(p.Frames)-1]} {
+		file, err := os.Open(fr.Path)
+		if err != nil {
+			t.Fatalf("frame %.3f: %v", fr.Seconds, err)
+		}
+		cfg, err := jpeg.DecodeConfig(file)
+		file.Close()
+		if err != nil || cfg.Width != 960 {
+			t.Errorf("frame %s: %v, width %d, want a 960 px JPEG", fr.Path, err, cfg.Width)
+		}
+		if !strings.HasPrefix(fr.Path, p.Folder) {
+			t.Errorf("frame %s is not in the film folder %s", fr.Path, p.Folder)
+		}
+	}
+}
+
+func TestBreakdownOfAnUnwrittenFilmPreparesIt(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmCuts
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	if len(p.Scenes) != 3 {
+		t.Fatalf("scenes %+v, want 3", p.Scenes)
+	}
+	// A 6 s film is under the lower bound of 8 frames (0.9/s would be 5).
+	if len(p.Frames) != 8 {
+		t.Errorf("%d frames %v, want the lower bound, 8", len(p.Frames), p.Frames)
+	}
+	if len(p.Unseen) != 0 {
+		t.Errorf("unseen %+v, want none", p.Unseen)
+	}
+	if filepath.Dir(p.Task) != p.Folder || filepath.Dir(p.Draft) != p.Folder || filepath.Dir(p.Sampled) != p.Folder {
+		t.Errorf("task %s, draft %s and sampled %s should be in the film folder %s", p.Task, p.Draft, p.Sampled, p.Folder)
+	}
+	if _, err := os.Stat(p.Draft); err == nil {
+		t.Errorf("prepare should not write the draft")
+	}
+
+	want := "6.0 s, 16:9, 3 scenes, a change every 2.0 s."
+	if p.SummaryOpening != want {
+		t.Errorf("summary opening %q, want %q", p.SummaryOpening, want)
+	}
+	task := readTask(t, p)
+	for _, s := range []string{want, p.Draft, "retake-video validate", `"startSeconds"`, `"acts"`, `"model"`} {
+		if !strings.Contains(task, s) {
+			t.Errorf("task file lacks %q", s)
+		}
+	}
+	for _, fr := range p.Frames {
+		if !strings.Contains(task, fr.Path) {
+			t.Errorf("task file lacks frame %s", fr.Path)
+		}
+	}
+	if len(p.Next) == 0 || !strings.Contains(strings.Join(p.Next, "\n"), "validate") {
+		t.Errorf("next steps %v should say to validate", p.Next)
+	}
+
+	var sampled struct {
+		Frames []frameOut  `json:"frames"`
+		Unseen []unseenOut `json:"unseen"`
+	}
+	b, err := os.ReadFile(p.Sampled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testkit.Result{Stdout: string(b)}
+	r.Decode(t, &sampled)
+	if len(sampled.Frames) != len(p.Frames) {
+		t.Errorf("sampled.json lists %d frames, output %d", len(sampled.Frames), len(p.Frames))
+	}
+}
+
+func TestPreparingAgainReusesTheSampledFrames(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmCuts
+	first := prepare(t, e, f.Path(t))
+	st, _ := os.Stat(first.Frames[1].Path)
+	r := e.MustRun("breakdown", f.Path(t))
+	var second prepareOut
+	r.Decode(t, &second)
+	if !slices.Equal(first.Frames, second.Frames) {
+		t.Errorf("frames changed between runs: %v then %v", first.Frames, second.Frames)
+	}
+	if st2, _ := os.Stat(first.Frames[1].Path); !st2.ModTime().Equal(st.ModTime()) {
+		t.Errorf("frames were extracted again; stderr:\n%s", r.Stderr)
+	}
+}
+
+func TestAStaticStretchIsUnseenWithItsScene(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmStatic
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	still := f.Static[0]
+	if len(p.Unseen) != 1 {
+		t.Fatalf("unseen %+v, want the static stretch %.1f-%.1f", p.Unseen, still.From, still.To)
+	}
+	u := p.Unseen[0]
+	if !near(u.From, still.From, f.Frame()) || !near(u.To, still.To, f.Frame()) || !slices.Equal(u.Scenes, []int{2}) {
+		t.Errorf("unseen %+v, want %.1f-%.1f in scene 2", u, still.From, still.To)
+	}
+	task := readTask(t, p)
+	if !strings.Contains(task, "1.500") || !strings.Contains(task, "6.500") {
+		t.Errorf("task file should list the unseen stretch:\n%s", task)
+	}
+}
+
+func TestASingleSceneFilmSaysOneScene(t *testing.T) {
+	e := testkit.New(t)
+	p := prepare(t, e, testkit.FilmOverlay.Path(t))
+	if want := "6.0 s, 16:9, 1 scene."; p.SummaryOpening != want {
+		t.Errorf("summary opening %q, want %q", p.SummaryOpening, want)
+	}
+}
+
+func TestALongFilmGetsAboutNineFramesInTenSeconds(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmLong
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	if len(p.Frames) != 18 {
+		t.Errorf("%d frames for a %.0f s film, want 18", len(p.Frames), f.Duration)
+	}
+	if want := "20.0 s, 16:9, 4 scenes, a change every 5.0 s."; p.SummaryOpening != want {
+		t.Errorf("summary opening %q, want %q", p.SummaryOpening, want)
+	}
+}
+
+func TestAVeryLongFilmIsCappedAtTheUpperBound(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long fixture")
+	}
+	e := testkit.New(t)
+	f := testkit.FilmVeryLong
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	if len(p.Frames) != 120 {
+		t.Errorf("%d frames for a %.0f s film, want the upper bound, 120", len(p.Frames), f.Duration)
+	}
+}
+
+func TestBreakdownTakesOneFilm(t *testing.T) {
+	e := testkit.New(t)
+	if r := e.Run("breakdown"); r.Code != 1 {
+		t.Errorf("exit %d, want 1", r.Code)
+	}
+}
