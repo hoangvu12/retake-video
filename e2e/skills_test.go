@@ -67,6 +67,31 @@ func TestSkillsMentionNoPostsDesignServiceCreditsPlaybooksOrKeys(t *testing.T) {
 	}
 }
 
+// `npx skills add` finds a skill by its folder's SKILL.md, whose frontmatter
+// names it (the folder's name) and says when to use it.
+func TestEveryOneOfTheFourSkillsHasFrontmatterNamingItsFolder(t *testing.T) {
+	root := skillsDir(t)
+	for _, name := range []string{"breakdown", "remake", "rebuild", "launch-video-direction"} {
+		t.Run(name, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join(root, name, "SKILL.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := string(b)
+			if !strings.HasPrefix(s, "---\nname: "+name+"\n") {
+				t.Fatalf("SKILL.md should open with frontmatter naming %q", name)
+			}
+			front, _, ok := strings.Cut(strings.TrimPrefix(s, "---\n"), "\n---\n")
+			if !ok {
+				t.Fatal("SKILL.md's frontmatter is not closed with ---")
+			}
+			if !regexp.MustCompile(`(?m)^description: \S`).MatchString(front) {
+				t.Error("SKILL.md's frontmatter has no description")
+			}
+		})
+	}
+}
+
 // The adapted skills keep posts.design's MIT notice and credit them.
 func TestAdaptedSkillsCarryPostsDesignsMITNoticeAndCredit(t *testing.T) {
 	root := skillsDir(t)
