@@ -48,6 +48,9 @@ const (
 	// across a neighbouring cut. Measured on Stampede (look 0.15 s): the
 	// light-streak whip 41, the push-in to a new picture at 15.25 s 24, a
 	// slow turn of the same globe at 11 s 16, a logo appearing 9.
+	// A burst has settled where the change falls to the usual motion of the
+	// shot either side, whichever moves more (see bursts). A burst starting
+	// less than foldSeconds after the last one settled continues it.
 	burstFloor      = 4.0
 	burstFactor     = 2.5
 	burstContext    = 1.0  // seconds each side
@@ -67,6 +70,18 @@ const (
 	settleFrac    = 0.5
 	settleCalm    = 1.0
 	settleSeconds = 1.0
+
+	// Going blank (ours): the picture leaving for a plain frame (black, or
+	// any one colour) held at least blankHold seconds is a scene change,
+	// however little was on screen before; a cut and a coverage test miss
+	// the last small logo vanishing into black. A frame is plain when no
+	// 32x18 rgb value is more than blankDev from the frame's mean. Measured
+	// on Stampede: black frames 0, a lone thin ring on black 69, every other
+	// picture 42 or more. The change opens with a cut when the frame before
+	// was clearly not plain (over blankCut), else it was a fade.
+	blankDev  = 12.0
+	blankCut  = 2 * blankDev
+	blankHold = 0.5
 
 	// Merging and folding (ours, from the spec).
 	mergeSeconds = 0.75 // boundaries closer than this are one change
@@ -97,8 +112,9 @@ type Scene struct {
 type boundary struct {
 	frame int
 	hard  bool
-	first int // first frame of the change (= frame for a cut); after merging, of the earliest merged change
-	last  int // latest frame of every boundary merged into this one
+	first int  // first frame of the change (= frame for a cut); after merging, of the earliest merged change
+	last  int  // latest frame of every boundary merged into this one
+	blank bool // the picture goes blank: kept even though little changes
 }
 
 // Scenes finds the film's scenes.
@@ -108,15 +124,23 @@ func (m *Measure) Scenes() []Scene {
 	for _, i := range m.hardCuts() {
 		bs = append(bs, boundary{frame: i + 1, hard: true, first: i + 1, last: i + 1})
 	}
-	bs = append(bs, m.softBoundaries(frames(bs))...)
-	bs = append(bs, m.bursts()...)
+	bursts := m.bursts()
+	// A soft boundary inside a burst, before it lands, is part of it.
+	for _, s := range m.softBoundaries(frames(bs)) {
+		if !slices.ContainsFunc(bursts, func(b boundary) bool { return s.frame >= b.first && s.frame < b.frame }) {
+			bs = append(bs, s)
+		}
+	}
+	bs = append(bs, bursts...)
+	bs = append(bs, m.blanks()...)
 	sort.SliceStable(bs, func(a, b int) bool { return bs[a].frame < bs[b].frame })
 
 	bs = merge(bs, int(math.Round(mergeSeconds*fps)))
-	// The picture before the (merged) change against the one after it.
+	// The picture before the (merged) change against the one after it. A
+	// small thing vanishing into blank differs little, but is a change.
 	bs = slices.DeleteFunc(bs, func(b boundary) bool {
 		return b.frame <= 0 || b.frame >= m.Frames ||
-			m.Dist(b.first-1-nearDelta, b.last+nearDelta) < nearIdentical
+			!b.blank && m.Dist(b.first-1-nearDelta, b.last+nearDelta) < nearIdentical
 	})
 	return m.fold(bs)
 }
@@ -180,6 +204,7 @@ func (m *Measure) bursts() []boundary {
 	look := max(1, int(math.Round(burstLook*fps)))
 	ctx := int(math.Round(burstContext * fps))
 	span := int(math.Round(settleSeconds * fps))
+	chain := int(math.Round(foldSeconds * fps))
 	var out []boundary
 	for a := 0; a < len(sm); a++ {
 		if sm[a] <= thr[a] {
@@ -192,20 +217,83 @@ func (m *Measure) bursts() []boundary {
 		if b-a+1 >= burstMinDiffs && b-a+1 <= maxLen && m.Dist(a-look, b+1+look) > burstDist {
 			// A long move raises its own local level, so the run can end
 			// while the picture still drifts in. It has settled where the
-			// change falls back to the level of the second before the burst.
+			// change falls back to the usual motion of the shots either
+			// side: the second before the burst, or the second after it,
+			// whichever moves more. A whip that lands on a camera move has
+			// settled when the move is all that is left, not when the move
+			// slows to the stillness of the shot it left.
 			calm := thr[a]
 			if pre := m.Whole[max(0, a-ctx):a]; len(pre) > 0 {
 				calm = max(burstFloor, burstFactor*median(pre))
 			}
-			f := b + 1
-			for f < len(sm) && f <= b+span && sm[f] > calm {
+			if post := m.Whole[min(len(sm), b+1):min(len(sm), b+1+ctx)]; len(post) > 0 {
+				calm = max(calm, burstFactor*median(post))
+			}
+			// The smoothed run spills a frame past the move; walk the
+			// change itself from the last diff that is part of the burst.
+			w := m.Whole
+			last := b
+			for last > a && w[last] <= thr[last] {
+				last--
+			}
+			f := last + 1
+			for f < len(w) && f <= b+span && w[f] > calm {
 				f++
 			}
-			out = append(out, boundary{frame: f, first: a + 1, last: f})
+			// A burst that starts before the last one's picture has held
+			// foldSeconds continues it: one transition, landing here.
+			if k := len(out) - 1; k >= 0 && a+1-out[k].frame < chain {
+				out[k].frame, out[k].last = f, f
+			} else {
+				out = append(out, boundary{frame: f, first: a + 1, last: f})
+			}
 		}
 		a = b
 	}
 	return out
+}
+
+// blanks returns the frames where the picture goes blank and stays blank
+// for at least blankHold.
+func (m *Measure) blanks() []boundary {
+	hold := int(math.Round(blankHold * m.FPS))
+	dev := make([]float64, m.Frames)
+	for i := range dev {
+		dev[i] = m.spread(i)
+	}
+	var out []boundary
+	for f := 1; f < m.Frames; f++ {
+		if dev[f] > blankDev || dev[f-1] <= blankDev {
+			continue
+		}
+		end := f
+		for end < m.Frames && dev[end] <= blankDev {
+			end++
+		}
+		if end-f >= hold {
+			out = append(out, boundary{frame: f, hard: dev[f-1] > blankCut, first: f, last: f, blank: true})
+		}
+		f = end
+	}
+	return out
+}
+
+// spread is how far frame i's most distant 32x18 rgb value lies from the
+// frame's mean in its channel: 0 for a plain frame.
+func (m *Measure) spread(i int) float64 {
+	px := m.rgb[i*rgbBytes : (i+1)*rgbBytes]
+	var mean [3]float64
+	for p, v := range px {
+		mean[p%3] += float64(v)
+	}
+	for c := range mean {
+		mean[c] /= rgbBytes / 3
+	}
+	d := 0.0
+	for p, v := range px {
+		d = max(d, math.Abs(float64(v)-mean[p%3]))
+	}
+	return d
 }
 
 // burstLevels is, per diff, the level the smoothed change must exceed to be

@@ -28,6 +28,10 @@ type Film struct {
 	// Whips are fast moves from one picture to the next (the new picture
 	// slides in over a few frames); the new picture has settled at To.
 	Whips []Span
+	// Blackouts are cuts to black held to the end or for over half a
+	// second, where what goes away is too small for a cut's frame change.
+	// They are scene changes that open with a cut.
+	Blackouts []float64
 	// Overlays are text appearing over a running scene (not a scene change).
 	Overlays []Span
 	// Flashes are full-frame white flashes under half a second, which fold
@@ -59,6 +63,7 @@ const (
 	bars   = "smptebars=" + size + ":d=%g"
 	solid  = "color=c=0x2050c0:" + size + ":d=%g"
 	white  = "color=c=white:" + size + ":d=%g"
+	black  = "color=c=black:" + size + ":d=%g"
 	card   = "color=c=0x101418:" + size + ":d=%g" // a dark title card
 )
 
@@ -108,6 +113,43 @@ var (
 		video: src(moving, 3.3) + ",scroll=h=0.02[x];" + src(bars, 3.3) + ",scroll=h=0.02[y];" +
 			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3[v]",
 		audio: steady(6),
+	}
+	// FilmWhipIntoMove: still bars whip (slide out to the left) over 0.3 s
+	// into a panning shot of the moving pattern, settled at 3.3 s. The new
+	// shot keeps moving much faster than the one it left, as when a whip
+	// lands on a camera move (Stampede's light streak into the pull-back
+	// from the globe at 7 s).
+	FilmWhipIntoMove = Film{
+		Name: "whip-into-move", Duration: 6, FPS: 25, HasAudio: true,
+		Whips: []Span{{3, 3.3}},
+		video: src(bars, 3.3) + "[x];" + src(moving, 3.3) + ",scroll=h=0.02[y];" +
+			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3[v]",
+		audio: steady(6),
+	}
+	// FilmWhipChain: still bars whip over 0.3 s onto the negated moving
+	// pattern, which holds for only 0.22 s before a second, 0.6 s whip lands
+	// on still negated bars at 4.12 s. A picture held under half a second
+	// between two whips is not a scene: it is one transition, settled where
+	// the last whip lands (as Stampede's whip at 6.4 s into the light streak
+	// that lands on the globe at 7.04 s, or a hand-held jerk before a pan).
+	FilmWhipChain = Film{
+		Name: "whip-chain", Duration: 6, FPS: 25, HasAudio: true,
+		Whips: []Span{{3, 4.12}},
+		video: src(bars, 3.3) + "[a0];" + src(moving, 1.12) + ",negate[b0];" +
+			"[a0][b0]xfade=transition=slideleft:duration=0.3:offset=3[x];" +
+			src(bars, 2.48) + ",negate[y];[x][y]xfade=transition=slideleft:duration=0.6:offset=3.52[v]",
+		audio: steady(6),
+	}
+	// FilmToBlack: moving pattern, cut at 2 s to black with a small white
+	// square on it, which goes away at 4 s, leaving black to the end. Going
+	// to black is a scene change even when what goes away is small, as at
+	// the end of Stampede (25.33 s), where the last ring of a logo vanishes.
+	FilmToBlack = Film{
+		Name: "to-black", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:      []float64{2},
+		Blackouts: []float64{4},
+		video:     concat(src(moving, 2), src(black, 2)+",drawbox=x=150:y=80:w=20:h=20:color=white:t=fill", src(black, 2)),
+		audio:     steady(6),
 	}
 	// FilmOverlay: one moving shot; the word LAUNCH appears over it at 2 s.
 	// The title is big, as in launch films: on its own frame it passes
@@ -238,7 +280,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmNoAudio, FilmLong, FilmVeryLong}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmNoAudio, FilmLong, FilmVeryLong}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext

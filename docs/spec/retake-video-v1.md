@@ -120,7 +120,8 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
 - **Film folder:** probe facts, scenes, sampled frames, requested frames, clips, the task file, the agent's draft breakdown, the checked breakdown and the report all live in the film's folder. Reruns reuse measurements; a changed source invalidates them.
 - **Scenes:** posts.design describes theirs as "measured changes (hard cuts and transitions) of this exact file, near-identical ones merged." Ours:
   - **Hard cuts:** a one-frame spike in frame-to-frame change across most of the frame (a localised overlay such as a title appearing doesn't count).
-  - **Transitions:** a burst of motion, or a strong before/after difference, with the boundary placed where the new picture settles.
+  - **Transitions:** a burst of motion, or a strong before/after difference, with the boundary placed where the new picture settles: where the change drops to the usual motion of the shot it lands on. Bursts with a picture held under about 0.5 s between them are one transition.
+  - **Going blank:** the picture giving way to a plain frame (black, or one colour) held over about 0.5 s is a cut, however small the thing that went away.
   - Boundaries closer than about 0.75 s merge; scenes shorter than about 0.5 s fold into the next.
   - `opensWith` is `start`, `cut` or `transition`.
 - **Frame sampling:**
