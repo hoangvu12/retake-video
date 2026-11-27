@@ -308,6 +308,38 @@ func TestTheTaskFileSaysHowToMeasureAndHowTheClaimsAreReChecked(t *testing.T) {
 	}
 }
 
+// The task file states the writing rules from round 4's judging: an
+// uncertain scene change is said to be uncertain, a clipped look box gives
+// no size, glowing type is measured on one clean capital, a rejected text is
+// corrected rather than dropped, changing text is quoted at its last legible
+// state, a "when" is bracketed by stills, a held emblem alone is an end card,
+// borrow ideas claim only what the stills show, and acts start at chapter
+// cards only when there are two or more.
+func TestTheTaskFileStatesTheWritingRulesForUncertainKindsSizesTextTimingEndCardsBorrowIdeasAndActs(t *testing.T) {
+	e := testkit.New(t)
+	p := prepare(t, e, testkit.FilmCuts.Path(t))
+	task := readTask(t, p)
+	for _, s := range []string{
+		`say "uncertain"`,
+		"never name a kind the table doesn't give",
+		"never quote a size from a clipped box",
+		"a single clean capital",
+		"the smaller of two readings",
+		"correct it to what the still shows; never drop it",
+		"(never completes)",
+		"between a and b s",
+		"by a s",
+		"a held emblem or logo alone, even without words, is `present: true`",
+		"no counts or mechanisms the stills don't prove",
+		"two or more chapter or title cards",
+		"Fetch a still for every time it lists as unresolved",
+	} {
+		if !strings.Contains(task, s) {
+			t.Errorf("task file lacks %q", s)
+		}
+	}
+}
+
 func TestTheTaskFileListsTheChangingStretchesAndTheirScenesToLookCloserAt(t *testing.T) {
 	e := testkit.New(t)
 	film := testkit.FilmBuild.Path(t)

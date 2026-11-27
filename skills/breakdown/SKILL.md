@@ -7,9 +7,9 @@ argument-hint: "<film> [--review]"
 # Breakdown
 
 You write a launch film's direction breakdown from its frames. `retake-video`, a command-line tool on your
-person's machine, measures everything that can be measured (scenes and the kind of each scene change, sampled
-frames, unseen and changing stretches, sound, colour, and the size, place and colour of anything you point `look`
-at) and checks your draft in code; you do the looking and the judging. The task file it writes holds the draft's
+person's machine, measures everything that can be measured (scenes and the kind of each scene change, camera
+motion, sampled frames, unseen and changing stretches, sound, colour, and the size, place and colour of anything
+you point `look` at), lists your draft's claims for checking and checks your draft in code; you do the looking and the judging. The task file it writes holds the draft's
 format and the rules `validate` enforces. This skill holds the order of work and the standard to write to.
 
 `<film>` below is a posts.design link or slug, or a video file's path. Every `retake-video` command prints JSON on
@@ -34,16 +34,15 @@ the cookie in the chat.
 
 ## 2. Look closer first
 
-Before you write anything, and before any helper starts, run `retake-video frames <film> <scene>` on these scenes,
-one after another:
+Before you write anything, and before any helper starts, run the `retake-video frames` commands the task file's
+step 2 lists, one after another:
 
-- every scene with an `unseen` stretch: no sampled frame falls inside it;
-- every scene with a `changing` stretch: between two sampled frames, things arrived on screen at more than one
-  moment (text typing on, lines or items arriving one after another), so the sampled frames may show them half
-  arrived;
-- the first scene (the hook) and the last scene (the end card).
+- a film under a minute: every scene, whole;
+- a longer film: the first scene (the hook) and the last (the end card) whole, and `--from/--to` runs on each
+  `unseen` stretch (no sampled frame falls inside it) and each `changing` stretch (between two sampled frames,
+  things arrived on screen at more than one moment, so the sampled frames may show them half arrived).
 
-The task file's step 2 lists the exact commands. Each `frames` run writes stills about a quarter second apart and
+Each `frames` run writes stills about a quarter second apart and
 lists them under `stills`, each an exact frame with its `seconds` and `path`;
 `frames <film> <scene> --from <seconds> --to <seconds>` does the same for one stretch of the scene. Those stills
 join the frames you may cite. Cite every still by its seconds exactly as printed, never rounded.
@@ -74,14 +73,19 @@ or a crop of it, and prints:
 - `crop`: the region you asked for. `--crop` takes its left, top, width and height in % of the frame
   (`--crop 30,40,40,20`).
 - `content`: the box around what stands out from the crop's dominant colour, `x`, `y`, `w`, `h` in % of the frame.
+  `clipped: true` means the box runs into an edge of the crop, so `w` and `h` are null and the `note` names the
+  edges: widen the crop at those edges and look again. A size comes only from a box that isn't clipped.
 - `mean` and `dominant`: the crop's hex colours.
 
 `--grid` draws a labelled 10 % grid on the image. Run `look` on the seconds of a still you cite.
 
 - **Size, extent and position:** every claim that something fills, spans, sits above centre, moved down or is
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured
-  numbers: "the rocket spans 36–64 % of the width" is `content.x` to `content.x + content.w`. Type size is cap
-  height: crop around one line of capitals, and `content.h` is the cap height in % of the frame.
+  numbers: "the rocket spans 36–64 % of the width" is `content.x` to `content.x + content.w`.
+- **Type size** is cap height, measured for every distinct main text: crop one line of capitals with a margin on
+  every side, check `clipped`, and `content.h` is the cap height in % of the frame. Glow and blur inflate
+  `content.h`: on glowing type, crop a single clean capital, measure it twice, and give the smaller of the two
+  readings.
 - **Colour of one element:** its hex is the `dominant` of a `look` crop that holds mostly that element (for type,
   a crop inside a heavy stroke) on the cited frame. The film's `palette` describes the overall ground and mood,
   never one element.
@@ -107,31 +111,47 @@ it. Aim for posts.design's standard:
   - A still exactly on the edge between two beats belongs to the beat that starts there, and is never cited in
     both.
 - **Scene changes:** describe each one by the `kind` the task file's Scenes table gives it (cut, dissolve,
-  crossfade, whip, push), citing its mid-change still. "Cut" is the word only where the table says cut. A
-  dissolve or crossfade gives its `from`–`to` seconds and the pictures it leaves and lands on. The change runs
-  before the scene's start (`to`), so its mid-change still sits in the previous scene's last beat: describe the
-  change there. When the mid-change still looks unlike its kind, keep the measured kind, say what the still shows
-  beside it, and add the mismatch to `uncertainty`.
-- **Exact on-screen text:** every legible main text (headlines, prompts, card titles, notification lines) goes
+  crossfade, whip, push, pull, slide, change), citing its mid-change still and drawing on its `evidence`; the kinds
+  are all the table's, never your own. "Cut" is the word only where the table says cut. A dissolve or crossfade
+  gives its `from`–`to` seconds and the pictures it leaves and lands on. The change runs before the scene's start
+  (`to`), so its mid-change still sits in the previous scene's last beat: describe the change there.
+  - A change of kind `change`, or any kind with `confidence` under 0.6, is **uncertain**: describe what the
+    mid-change still shows, and say "uncertain" in that sentence or add an `uncertainty` entry naming its time.
+  - When the mid-change still of a sure kind looks unlike it, keep the measured kind, say what the still shows
+    beside it, and add the mismatch to `uncertainty`.
+- **Camera:** pans, tilts, push-ins, pull-outs and holds come from the task file's Camera table, never from
+  stills. A move the table gives as small or as drift may be only part of the frame moving (a phone sliding over a
+  still backdrop): describe the part you see move.
+- **When things happen:** a claim that something appears, turns black, lands or leaves is bracketed by stills.
+  Fetch stills on both sides and write "between a and b s", or cite the first still where it shows and write "by
+  a s", so the claim starts no earlier than a still proves.
+- **Exact on-screen text:** every main text on screen (headlines, prompts, card titles, notification lines) goes
   in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
-  first still where it can be read; when that is after the beat starts, the `shot` says when it lands, and nothing
-  claims it earlier. Quote each line complete, from the still where it is complete: for typed text, that is a
-  `frames` still in the changing stretch. Quote a partial line only when the film never completes it, and say that
-  it stays partial. Text you can't read goes in `uncertainty`, never a guess.
-- **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and cap height in % of the
-  frame, each measured with `look` on the still you cite. Give each type role its size.
+  first still where it can be read; when that is after the beat starts, the `shot` says when it lands. Quote each
+  line complete, from the still where it is complete.
+  - **Changing text:** for each `changing` stretch with text in it, quote the text's last legible state, from a
+    `frames` still in the stretch. A line that never completes is quoted as far as it gets and marked
+    "(never completes)": `Everyone deserv (never completes)`.
+  - Text you can't read goes in `uncertainty`. When the spelling stays unsure (a space you can't settle), quote
+    the best reading and add an `uncertainty` entry for it.
+- **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the cap height in % of
+  the frame of every kind of main text (title, line, label), each measured with `look` on the still you cite.
 - **Colour:** `colourAndGround` names the grounds and accents you see and how they change across the film. The
   overall ground and mood take their hex values from the measured `palette`; any single element's hex comes from
   `look` on it.
-- **End card:** `present: true` when the film closes on a held brand sign-off (a wordmark, a logo alone, or a
-  lockup of logo and line); the description says which, what it holds and lacks ("logo only, no line or link"), and
-  when it lands. `present: false` when the film ends mid-action with no held sign-off; the description says what
-  the last shot shows.
+- **End card:** `present: true` when the film closes on a held brand sign-off: a wordmark, a lockup of logo and
+  line, or a held emblem or logo alone, even without words. The description says which, what it holds and lacks
+  ("logo only, no line or link"), and when it lands. `present: false` only when the film ends mid-action with no
+  held sign-off; the description says what the last shot shows.
 - **Borrow ideas:** concrete, timed and numeric ("hold the plain-ground title 2.4 s before the first scene change",
-  not "use bold type").
-- **Acts:** when the film has chapter or title cards, each act starts at one.
-- **Uncertainty:** every unseen stretch you didn't look at, text you couldn't read, and anything you inferred
-  rather than saw.
+  not "use bold type"), and describing only what their cited stills show: every count and mechanism in them
+  ("three cards", "grows into") is one the stills prove; a mark that fades through the ground doesn't "grow into"
+  the next. The checker judges them too.
+- **Acts:** when the film has two or more chapter or title cards, each act starts at one. Otherwise give 2 to 4
+  acts, each starting at a scene change that marks a change of purpose. A single act suits only a film under
+  about 10 s.
+- **Uncertainty:** every unseen stretch you didn't look at, every uncertain scene change with its time, text you
+  couldn't read or spell for sure, and anything you inferred rather than saw.
 
 The honesty rules:
 
@@ -152,24 +172,32 @@ The honesty rules:
 You wrote the claims, so you see what you expect in your own stills. A separate checker, who sees only the claims
 and the stills, catches that.
 
-1. **Write the claims list** to `claims.md` next to the draft. One numbered line per claim, each a single checkable
-   statement: split a `shot` or a description into its separate statements. Each line gives the claim's place in
-   the draft (`breakdown.beats[2].shot`), the statement, and the full path of every still it cites: the still at
-   each of its `at` seconds, plus the `look` image it was measured on. Cover every claim: the structure, the hook,
-   every beat's shot and on-screen text, type, colour, the end card and the borrow ideas.
+1. **Write the claims list:** `retake-video claims <film>`. It writes `claims` (a `claims.md` next to the draft)
+   from the draft word for word, one numbered claim per sentence of every field, the summary and borrow ideas
+   included, each with the full paths of the stills its `at` cites. So write each sentence of the draft as one
+   checkable statement, and cite every still it needs: the checker judges a sentence only by its field's `at`
+   (the summary by the structure's), the picture before a change included. For every time in its `unresolved` list, fetch a still (`frames` or `look`) or cite
+   another, then run `claims` again until `unresolved` is empty.
 2. **Run the checker.** Start one helper agent on your own model (see [Helpers' model](#helpers-model)) with the
-   brief below and the claims list pasted under it, and nothing else: not the draft, not your notes. If you can't
-   start helpers, be the checker yourself in a fresh step: put the draft aside, reread only `claims.md` and the
-   brief, and open every still it lists.
+   brief below and the contents of `claims.md` pasted under it, and nothing else: not the draft, not your notes.
+   If you can't start helpers, be the checker yourself in a fresh step: put the draft aside, reread only
+   `claims.md` and the brief, and open every still it lists.
 3. **Act on every answer.** For each claim answered contradicted or not visible, rewrite it to what the still
-   shows, cite a still that does show it, or move it to `uncertainty`; then fix the draft to match. Send the
-   rewritten claims through the checker again, until every claim left in the draft is confirmed.
+   shows, cite a still that does show it, or move it to `uncertainty`; then fix the draft to match. A rejected
+   on-screen text is corrected to what the still shows and stays in `onScreenText`; when its spelling stays
+   unsure, quote the best reading and add an `uncertainty` entry. Run `claims` again and send the rewritten claims
+   through the checker, until every claim left in the draft is confirmed.
 4. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix every one in `draft.json`, then run `validate` again. Fix the cause: a time
    that isn't a frame you were shown becomes the listed frame that shows the claim, or a still you fetch with
    `frames`. Repeat until it exits 0 with `valid: true`; it then writes the checked breakdown.
-5. Read its `warnings`. They don't fail the draft, but act on them: too many beats for the scene count means merging
-   beats that serve one purpose and moving their moments into `shot`. Then validate again.
+5. Read its `warnings`. They don't fail the draft, but act on each, then validate again:
+   - too many beats for the scene count: merge beats that serve one purpose and move their moments into `shot`;
+   - type sizes: give the cap height of each kind of main text, measured with `look`;
+   - `endCard.present` false against a held last picture: look at the stills there; a held logo, wordmark or
+     emblem, with or without words, is `present: true`;
+   - an uncertain scene change named as a sure kind: say "uncertain" in that sentence or add an `uncertainty`
+     entry naming its time, and describe what the mid-change still shows.
 
 ### The checker's brief
 
@@ -191,8 +219,17 @@ claim, in the list's order:
   grid.
 - A colour must be the colour the element shows; a hex value must name that colour.
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
-  with the claim.
+  with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
+  s" must show it on the still at a.
+- A quote marked "(never completes)" must match the fullest state its stills show, with no listed still showing
+  more of it.
+- Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
+  ideas to borrow too.
+- A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.
 - What the stills don't settle is not visible, never confirmed.
+- The "Measured, don't check" section is context from measurements, not claims: don't answer it. A scene change's
+  kind and time in a claim ("a cut at 2.000 s") are confirmed when they match that section; judge the pictures on
+  either side by the stills.
 
 Open no other files, run no commands, and change nothing. Answer only with the lines.
 
