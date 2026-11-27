@@ -149,11 +149,40 @@ var (
 		Cuts:  []float64{2},
 		video: concat(src(moving, 2), src(bars, 2)),
 	}
+	// FilmLong: 20 s that never stop moving, cut every 5 s between the moving
+	// pattern and its negative, for the frame budget (0.9 per second).
+	FilmLong = Film{
+		Name: "long", Duration: 20, FPS: 25, HasAudio: true,
+		Cuts:  []float64{5, 10, 15},
+		video: alternating(4, 5),
+		audio: steady(20),
+	}
+	// FilmVeryLong: 140 s that never stop moving, cut every 20 s, for the
+	// upper bound of the frame budget.
+	FilmVeryLong = Film{
+		Name: "very-long", Duration: 140, FPS: 25, HasAudio: true,
+		Cuts:  []float64{20, 40, 60, 80, 100, 120},
+		video: alternating(7, 20),
+		audio: steady(140),
+	}
 )
+
+// alternating is n moving shots of d seconds each, cut between the moving
+// pattern and its negative.
+func alternating(n int, d float64) string {
+	srcs := make([]string, n)
+	for i := range srcs {
+		srcs[i] = src(moving, d)
+		if i%2 == 1 {
+			srcs[i] += ",negate"
+		}
+	}
+	return concat(srcs...)
+}
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio, FilmLong, FilmVeryLong}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
