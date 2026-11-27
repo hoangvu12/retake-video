@@ -122,7 +122,7 @@ func (r *reporter) write() {
 	if len(c.Unseen) == 0 {
 		r.p("No stretch longer than 2 s went unseen: every part of the film had a sampled frame within 2 s.\n\n")
 	} else {
-		r.p("No frame was sampled in these stretches, so nothing above describes them from a frame:\n\n")
+		r.p("No frame was sampled in these stretches. Anything above about them rests only on closer-look stills (from `frames`) cited there:\n\n")
 		for _, u := range c.Unseen {
 			r.p("- %s–%s s (%s s)%s\n", ts(u.From), ts(u.To), ts(u.To-u.From), sceneList(u.Scenes))
 		}
