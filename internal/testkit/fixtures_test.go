@@ -152,6 +152,45 @@ func TestWhipMovesFastOnlyWithinItsSpan(t *testing.T) {
 	}
 }
 
+func TestWhipIntoMoveLandsOnAShotMovingFasterThanTheOneItLeft(t *testing.T) {
+	m := measure(t, FilmWhipIntoMove)
+	s := FilmWhipIntoMove.Whips[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
+		t.Fatalf("pictures before and after the whip differ by only %.3f", d)
+	}
+	for i := 1; i < from; i++ {
+		if m.diff[i] > stillDiff {
+			t.Fatalf("frame %d before the whip moves %.4f; the first shot holds still", i, m.diff[i])
+		}
+	}
+	slowest := 1.0
+	for i := from + 1; i <= to; i++ {
+		slowest = min(slowest, m.diff[i])
+	}
+	for i := to + 1; i < len(m.diff); i++ {
+		if m.diff[i] < 10*stillDiff || m.diff[i] > slowest/2 {
+			t.Errorf("frame %d after the whip moves %.3f; want a steady pan, at most half the whip's %.3f", i, m.diff[i], slowest)
+		}
+	}
+}
+
+func TestToBlackLeavesOnlyBlack(t *testing.T) {
+	m := measure(t, FilmToBlack)
+	k := m.frame(FilmToBlack.Blackouts[0])
+	if m.diff[k] > cutLevel/4 {
+		t.Fatalf("going to black changes %.3f of the picture, near a cut's frame change", m.diff[k])
+	}
+	if b := brightness(m.frames[k-1]); b == 0 || b > 0.05 {
+		t.Errorf("frame before the blackout has brightness %.3f, want a small bright thing on black", b)
+	}
+	for i := k; i < len(m.frames); i++ {
+		if b := brightness(m.frames[i]); b > 0.01 {
+			t.Fatalf("frame %d after the blackout has brightness %.3f", i, b)
+		}
+	}
+}
+
 func TestOverlayAppearsAtItsTimeWithoutACut(t *testing.T) {
 	m := measure(t, FilmOverlay)
 	s := FilmOverlay.Overlays[0]

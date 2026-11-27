@@ -83,7 +83,7 @@ func TestEveryFixtureSplitsExactlyAtItsSceneChanges(t *testing.T) {
 				opens string
 			}
 			want := []start{{0, "start"}}
-			for _, c := range f.Cuts {
+			for _, c := range append(append([]float64(nil), f.Cuts...), f.Blackouts...) {
 				want = append(want, start{c, "cut"})
 			}
 			for _, s := range append(append([]testkit.Span(nil), f.Fades...), f.Whips...) {
@@ -210,5 +210,49 @@ func TestAWhipIsOneTransitionWhereTheNewPictureSettles(t *testing.T) {
 	}
 	if b := s.Scenes[1]; b.OpensWith != "transition" || !near(b.Start, whip.To, f.Frame()) {
 		t.Errorf("whip boundary %+v, want a transition at %.2f", b, whip.To)
+	}
+}
+
+// A whip from a still shot onto one that keeps moving has settled when the
+// change drops to the new shot's own motion, not to the stillness it left.
+func TestAWhipOntoAMovingShotSettlesWhereItLands(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmWhipIntoMove
+	whip := f.Whips[0]
+	s := scenesOf(t, e, f.Path(t))
+	if s.SceneCount != 2 {
+		t.Fatalf("whip-into-move scenes %+v, want two", s.Scenes)
+	}
+	if b := s.Scenes[1]; b.OpensWith != "transition" || !near(b.Start, whip.To, f.Frame()) {
+		t.Errorf("whip boundary %+v, want a transition at %.2f", b, whip.To)
+	}
+}
+
+// The last small thing on screen going away into held black is a scene
+// change, though it changes too little of the frame to look like a cut.
+func TestGoingToBlackIsACut(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmToBlack
+	s := scenesOf(t, e, f.Path(t))
+	if s.SceneCount != 3 {
+		t.Fatalf("to-black scenes %+v, want three", s.Scenes)
+	}
+	if b := s.Scenes[2]; b.OpensWith != "cut" || !near(b.Start, f.Blackouts[0], f.Frame()) {
+		t.Errorf("blackout boundary %+v, want a cut at %.2f", b, f.Blackouts[0])
+	}
+}
+
+// Two whips with a picture held under half a second between them are one
+// transition, settled where the second lands.
+func TestChainedWhipsAreOneTransition(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmWhipChain
+	whip := f.Whips[0]
+	s := scenesOf(t, e, f.Path(t))
+	if s.SceneCount != 2 {
+		t.Fatalf("whip-chain scenes %+v, want two", s.Scenes)
+	}
+	if b := s.Scenes[1]; b.OpensWith != "transition" || !near(b.Start, whip.To, f.Frame()) {
+		t.Errorf("chained whip boundary %+v, want a transition at %.2f", b, whip.To)
 	}
 }
