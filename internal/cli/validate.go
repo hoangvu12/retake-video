@@ -74,6 +74,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	ms.parts.Sound = sound
+	ms.parts.Palette = ms.m.Palette(ms.scenes)
 	if err := store.WriteJSON(checked, bd.Finalize(draft, ms.parts)); err != nil {
 		return nil, err
 	}

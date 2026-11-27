@@ -2,7 +2,7 @@
 
 Break down launch films the way [posts.design](https://posts.design) does, on your own machine, for free.
 
-retake-video is a Go command-line tool plus four agent skills. The CLI handles everything that can be measured or checked. It finds a film's scenes (hard cuts and transitions), picks about one sharp frame a second, lists the stretches no frame covers, cuts stills and silent clips of any scene, measures the sound, and checks a breakdown against posts.design's rules. Your coding agent does the looking. It reads the frames the CLI picked and writes the breakdown in posts.design's format: the hook, the timed beats, the type, the colour, the end card and what to borrow. `validate` rejects the breakdown until every claim cites a frame the agent was shown, every beat's frames sit inside the beat, and the beats cover the whole film.
+retake-video is a Go command-line tool plus four agent skills. The CLI handles everything that can be measured or checked. It finds a film's scenes (hard cuts and transitions), picks about one sharp frame a second, lists the stretches no frame covers, cuts stills and silent clips of any scene, measures the sound and the colour palette, and checks a breakdown against posts.design's rules. Your coding agent does the looking. It reads the frames the CLI picked and writes the breakdown in posts.design's format: the hook, the timed beats, the type, the colour, the end card and what to borrow. `validate` rejects the breakdown until every claim cites a frame the agent was shown, every beat's frames sit inside the beat, and the beats cover the whole film.
 
 It works on any film: a file on your disk, or a posts.design post. To find references it uses posts.design's public website, so it needs no MCP server, no key and no credits.
 
@@ -73,7 +73,7 @@ Prints the config file, the work folder, and where the work folder setting comes
 
 ### `retake-video scenes <film>`
 
-Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`. Each scene has `index` (starting at 1), `start`, `end`, `seconds`, `opensWith` (`start`, `cut` or `transition`) and `stills`. Scenes begin at hard cuts and at transitions (whips, light streaks, morphs, push-ins that land on a new picture). Changes closer than 0.75 s are merged, and scenes shorter than 0.5 s are folded into the next, so a title popping on or a two-frame flash never becomes its own scene. The measurements are cached in the film's folder.
+Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`. Each scene has `index` (starting at 1), `start`, `end`, `seconds`, `opensWith` (`start`, `cut` or `transition`) and `stills` (once the film has been prepared with `breakdown`, the frames sampled in that scene as `{time, url}`; empty before). Scenes begin at hard cuts and at transitions (whips, light streaks, morphs, push-ins that land on a new picture). Changes closer than 0.75 s are merged, and scenes shorter than 0.5 s are folded into the next, so a title popping on or a two-frame flash never becomes its own scene. The measurements are cached in the film's folder.
 
 ### `retake-video frames <film> <scene>`
 
@@ -88,7 +88,7 @@ Writes a silent MP4 of one scene and prints its path. Use it to study a move tha
 Returns the film's direction breakdown, like posts.design's `get_video_breakdown`. The `state` field tells you which case you got:
 
 - **`ready`:** a checked breakdown exists, and this is it: the contents of `breakdown.json` in the film's folder (see `validate`). If `draft.json` was changed after the last pass (or the film was sampled again), the checked file no longer stands: it is removed, a note says to run `validate` again, and you get `needs-writing`.
-- **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the format and the rules. The output gives the paths to the task file, the frames and the draft to write, along with the next steps.
+- **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the measured colour palette (up to 8 dominant colours as hex with their share of the picture, and up to 4 per scene; also in the output as `palette` and kept in the checked breakdown), the format and the rules. The output gives the paths to the task file, the frames and the draft to write, along with the next steps.
 
 The agent writes only the judgement parts (`breakdown`, `acts` and its model name) into the draft. The CLI fills in every measured part.
 
@@ -136,7 +136,7 @@ Downloads a post's sharp video into its film folder, once. You rarely need this,
 
 ### `retake-video get <posts.design link or slug>`
 
-Returns a post's caption, attribution (brand, author), dates, original source link and video links. It reads them from the post's free public Markdown page.
+Returns a post's caption, attribution (brand, author), dates, original source link and video links. It reads them from the post's free public Markdown page, and the video links from the JSON-LD `VideoObject` on its HTML page.
 
 ### `retake-video search <words> [--brand B] [--style S] [--colour C] [--tone T] [--category C] [--subject S] [--video] [--sort relevance|recent] [--all | --limit N]`
 
@@ -184,7 +184,7 @@ Every result goes under one work folder, with one sub-folder per film. A local f
 
 Delete a film's folder to start that film over, or delete the whole work folder to clear everything. When the source file changes, its cached measurements are thrown away automatically.
 
-By default the work folder is `work\` at the root of the git repository you run the CLI in, or `work\` in the current folder when you're outside a repository. Add `work/` to that repository's `.gitignore`. To use one fixed folder everywhere:
+By default the work folder is `work\` at the root of the git repository you run the CLI in, or `work\` in the current folder when you're outside a repository. When the CLI creates the work folder it puts a `.gitignore` of `*` in it, so films and frames are never staged in that repository. A work folder that already existed is left as it is. To use one fixed folder everywhere:
 
 ```powershell
 retake-video config work D:\retake-video-work

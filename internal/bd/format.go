@@ -142,6 +142,8 @@ type Checked struct {
 	// Sound is the measured sound section (ours, not posts.design's; see
 	// analyze.Sound). A film with no audio stream gets one that says so.
 	Sound any `json:"sound"`
+	// Palette is the measured colour palette (ours; see analyze.Palette).
+	Palette any `json:"palette"`
 }
 
 // Measured is everything the CLI, not the agent, puts in a checked
@@ -160,6 +162,8 @@ type Measured struct {
 	CreatedAt time.Time
 	// Sound is the measured sound section (an *analyze.Sound).
 	Sound any
+	// Palette is the measured colour palette (an analyze.Palette).
+	Palette any
 }
 
 // Finalize completes a draft that passed Validate with the measured parts.
@@ -189,7 +193,7 @@ func Finalize(d Draft, m Measured) Checked {
 		note += fmt.Sprintf(" plus %d stills it fetched with `frames`", len(m.Requested))
 	}
 	note += "; checked by retake-video validate: every claim cites a frame that was shown, every beat's frames lie inside it, and beats and acts cover the film. " +
-		"Video facts, frame images, unseen stretches and sound are measured by the CLI. Speech is not transcribed."
+		"Video facts, frame images, unseen stretches, sound and palette are measured by the CLI. Speech is not transcribed."
 	return Checked{
 		Key: m.Key, Title: m.Title, URL: m.URL, SourceURL: m.SourceURL, State: "ready", Video: m.Video,
 		Breakdown:   d.Breakdown,
@@ -199,7 +203,8 @@ func Finalize(d Draft, m Measured) Checked {
 		Unseen:      unseen,
 		Method: Method{Rubric: Rubric, Model: d.Model, SampledFrames: len(m.Sampled),
 			CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339), Note: note},
-		Sound: m.Sound,
+		Sound:   m.Sound,
+		Palette: m.Palette,
 	}
 }
 

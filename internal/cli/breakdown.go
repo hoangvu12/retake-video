@@ -56,7 +56,9 @@ type prepareResult struct {
 	Scenes         []sceneItem `json:"scenes"`
 	// Sound is the measured sound section (see analyze.Sound).
 	Sound *analyze.Sound `json:"sound"`
-	Next  []string       `json:"next"`
+	// Palette is the measured colour palette (see analyze.Palette).
+	Palette analyze.Palette `json:"palette"`
+	Next    []string        `json:"next"`
 }
 
 func runBreakdown(c *Ctx, args []string) (any, error) {
@@ -123,6 +125,7 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		Unseen:         rec.Unseen,
 		SceneCount:     len(scenes),
 		Sound:          sound,
+		Palette:        m.Palette(scenes),
 		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile)),
 	}
 	res.Scenes = sceneItems(scenes, res.Frames)
@@ -130,7 +133,7 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
-		Frames: res.Frames, Unseen: res.Unseen, Sound: res.Sound,
+		Frames: res.Frames, Unseen: res.Unseen, Sound: res.Sound, Palette: &res.Palette,
 	}
 	for _, s := range res.Scenes {
 		task.Scenes = append(task.Scenes, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith})

@@ -48,9 +48,20 @@ type Film struct {
 	Silences []Span
 	// BPM is the steady tempo of the hits, 0 when they keep no tempo.
 	BPM float64
+	// Colours are the film's flat colours and the share of the film (by time
+	// and area) each covers; SceneColours the same for each scene.
+	Colours      []Colour
+	SceneColours [][]Colour
 
 	video string // filtergraph ending in [v]
 	audio string // filtergraph ending in [a]; empty for no audio stream
+}
+
+// Colour is a colour as #rrggbb and the share (0 to 1) of the picture it
+// covers.
+type Colour struct {
+	Hex   string
+	Share float64
 }
 
 // Frame is the length of one frame in seconds: the assertion tolerance.
@@ -232,6 +243,18 @@ var (
 			",drawtext=fontfile="+fontFile+":text=acme.dev:fontsize=12:fontcolor=white:x=(w-tw)/2:y=130:enable='gte(t,4)'"),
 		audio: steady(9),
 	}
+	// FilmColours: solid red (#d03020) for 3 s, then a cut to solid blue
+	// (#2050c0) whose top-left quarter is a white box, for 3 s. By time and
+	// area the film is half red, 3/8 blue and 1/8 white.
+	FilmColours = Film{
+		Name: "colours", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:         []float64{3},
+		Colours:      []Colour{{"#d03020", 0.5}, {"#2050c0", 0.375}, {"#ffffff", 0.125}},
+		SceneColours: [][]Colour{{{"#d03020", 1}}, {{"#2050c0", 0.75}, {"#ffffff", 0.25}}},
+		video: concat("color=c=0xd03020:"+size+":d=3",
+			"color=c=0x2050c0:"+size+":d=3,drawbox=x=0:y=0:w=160:h=90:color=white:t=fill"),
+		audio: steady(6),
+	}
 	// FilmNoAudio: moving pattern cut to bars at 2 s, with no audio stream.
 	FilmNoAudio = Film{
 		Name: "no-audio", Duration: 4, FPS: 25, HasAudio: false,
@@ -280,7 +303,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmNoAudio, FilmLong, FilmVeryLong}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
