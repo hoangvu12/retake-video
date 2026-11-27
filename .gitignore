@@ -1,3 +1,8 @@
 work/
 *.exe
 /retake-video
+# never commit films or posts.design footage; test films are generated at test time
+*.mp4
+*.mov
+*.webm
+*.mkv
