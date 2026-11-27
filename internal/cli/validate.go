@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -75,6 +74,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	ms.parts.Sound = sound
+	ms.parts.Palette = ms.m.Palette(ms.scenes)
 	if err := store.WriteJSON(checked, bd.Finalize(draft, ms.parts)); err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ type filmMeasures struct {
 // The film must have been prepared with `breakdown` for this version of its
 // source.
 func measured(film store.Film) (filmMeasures, error) {
-	rec, ok, err := readSampled(film)
+	rec, ok, err := bd.ReadSampled(film)
 	if err != nil {
 		return filmMeasures{}, err
 	}
@@ -126,37 +126,16 @@ func measured(film store.Film) (filmMeasures, error) {
 		parts: bd.Measured{
 			Key: bd.Key{Kind: film.Kind, ID: film.ID}, Title: film.Title,
 			URL: optional(film.URL), SourceURL: optional(film.SourceURL),
-			Video:  bd.Video{URL: film.Video, Role: "analysis", DurationSeconds: dur},
-			Unseen: rec.Unseen,
+			Video:     bd.Video{URL: film.Video, Role: "analysis", DurationSeconds: dur},
+			Unseen:    rec.Unseen,
+			Sampled:   absFrames(film, rec.Frames),
+			Requested: absFrames(film, requested),
 		},
 	}
-	for _, fr := range rec.Frames {
-		fm.parts.Sampled = append(fm.parts.Sampled, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
-		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
-	}
-	for _, fr := range requested {
-		fm.parts.Requested = append(fm.parts.Requested, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
+	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}
 	return fm, nil
-}
-
-// readSampled reads sampled.json; ok is false when it is missing or was
-// sampled from another version of the source.
-func readSampled(film store.Film) (sampledRecord, bool, error) {
-	var rec sampledRecord
-	err := store.ReadJSON(film.Path(bd.SampledFile), &rec)
-	if errors.Is(err, os.ErrNotExist) {
-		return rec, false, nil
-	}
-	if err != nil {
-		return rec, false, err
-	}
-	fp, err := film.Fingerprint()
-	if err != nil {
-		return rec, false, err
-	}
-	return rec, rec.Version == sampledVersion && rec.Source == fp && len(rec.Frames) > 0, nil
 }
 
 // checkedBreakdown returns the film's checked breakdown while it still
@@ -178,7 +157,7 @@ func checkedBreakdown(film store.Film) (c *bd.Checked, stale bool, err error) {
 			return nil, true, nil
 		}
 	}
-	if _, ok, err := readSampled(film); err != nil || !ok {
+	if _, ok, err := bd.ReadSampled(film); err != nil || !ok {
 		return nil, true, err
 	}
 	var out bd.Checked

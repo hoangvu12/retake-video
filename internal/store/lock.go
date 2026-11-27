@@ -1,11 +1,14 @@
 // Cross-process safety for the film folder's files: several retake-video
 // processes may run on one film at once (an agent fetching frames for
-// several scenes in parallel).
+// several scenes in parallel, or preparing a film twice).
 //
-// A file that is read, changed and written back (requested.json) is guarded
-// by a lock file beside it, <file>.lock, created exclusively; a lock older
-// than lockStale was left by a process that died and is taken over. Every
-// write goes through its own temporary file and a rename (WriteFile).
+// Work that reads, changes and writes back files (adding to requested.json,
+// sampling) holds a lock on a file beside them, <file>.lock. The lock is
+// held by the operating system for the open lock file, so it ends when its
+// holder lets go or dies, however it dies: there is no stale lock to take
+// over, and a slow holder never loses its lock. The lock file is removed when
+// the lock is let go. Every write goes through its own temporary file and a
+// rename (WriteFile).
 
 package store
 
@@ -19,37 +22,30 @@ import (
 )
 
 const (
-	// lockWait is how long to wait for another process's lock.
-	lockWait = 30 * time.Second
-	// lockStale: a lock is held for milliseconds; one this old is abandoned.
-	lockStale = 10 * time.Second
+	// LockWait is how long to wait for another process's lock on work that
+	// takes it for moments.
+	LockWait = 30 * time.Second
 	// busyWait is how long a read or rename is retried while Windows
 	// reports the file in use by another process.
 	busyWait = 2 * time.Second
 )
 
-// lockFile takes the lock on path, waiting for another holder, and returns
-// the function that releases it.
-func lockFile(path string) (unlock func(), err error) {
+// Lock takes the lock on path (held through path + ".lock"), waiting up to
+// wait for another process to let it go, and returns the function that lets
+// it go.
+func Lock(path string, wait time.Duration) (unlock func(), err error) {
 	lp := path + ".lock"
-	deadline := time.Now().Add(lockWait)
+	deadline := time.Now().Add(wait)
 	for {
-		fh, err := os.OpenFile(lp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			fmt.Fprintf(fh, "%d\n", os.Getpid())
-			fh.Close()
-			return func() { retryBusy(func() error { return ignoreMissing(os.Remove(lp)) }) }, nil
-		}
-		// On Windows a lock file being removed refuses access for a moment.
-		if !errors.Is(err, fs.ErrExist) && !errors.Is(err, fs.ErrPermission) {
+		unlock, err := tryLock(lp)
+		if err != nil {
 			return nil, err
 		}
-		if st, serr := os.Stat(lp); serr == nil && time.Since(st.ModTime()) > lockStale {
-			os.Remove(lp) // left by a process that died
-			continue
+		if unlock != nil {
+			return unlock, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%s is locked by another retake-video process; if none is running, remove %s", path, lp)
+			return nil, fmt.Errorf("%s stayed locked by another retake-video process for %s", path, wait)
 		}
 		time.Sleep(5*time.Millisecond + rand.N(10*time.Millisecond))
 	}
@@ -78,11 +74,4 @@ func Open(path string) (*os.File, error) {
 		return err
 	})
 	return fh, err
-}
-
-func ignoreMissing(err error) error {
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
 }

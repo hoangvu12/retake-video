@@ -41,11 +41,10 @@ func analysisFPS(fps float64) float64 {
 // Measure is everything scene detection (and later frame sampling) needs
 // from a film, cached in the film folder.
 type Measure struct {
-	Version int     `json:"version"`
-	Source  string  `json:"source"` // the video's fingerprint when measured
-	Info    ff.Info `json:"info"`
-	FPS     float64 `json:"fps"`    // analysis rate: frame i shows the film at i/FPS
-	Frames  int     `json:"frames"` // decoded frames, n
+	store.Stamp         // the video measured, and measureVersion
+	Info        ff.Info `json:"info"`
+	FPS         float64 `json:"fps"`    // analysis rate: frame i shows the film at i/FPS
+	Frames      int     `json:"frames"` // decoded frames, n
 	// Diff signals, index i = change from frame i to frame i+1 (n-1 values).
 	Whole  []float64 `json:"whole"`  // mean |Δ| over 160x90 luma pixels
 	Blocks []float64 `json:"blocks"` // mean |Δ| over 18x32 5x5-block means
@@ -64,18 +63,18 @@ const (
 // unchanged, else by decoding the film (and caching the result). cached says
 // which.
 func Load(f store.Film) (m *Measure, cached bool, err error) {
-	fp, err := f.Fingerprint()
+	stamp, err := f.StampFor(measureVersion)
 	if err != nil {
 		return nil, false, err
 	}
-	if m, ok := loadCache(f, fp); ok {
+	if m, ok := loadCache(f, stamp); ok {
 		return m, true, nil
 	}
 	m, err = measure(f.Video)
 	if err != nil {
 		return nil, false, err
 	}
-	m.Source = fp
+	m.Stamp = stamp
 	// rgb first: measure.json is what makes the pair valid.
 	if err := store.WriteFile(f.Path(rgbFile), m.rgb); err != nil {
 		return nil, false, err
@@ -86,12 +85,9 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 	return m, false, nil
 }
 
-func loadCache(f store.Film, fp string) (*Measure, bool) {
+func loadCache(f store.Film, want store.Stamp) (*Measure, bool) {
 	var m Measure
-	if err := store.ReadJSON(f.Path(measureFile), &m); err != nil {
-		return nil, false
-	}
-	if m.Version != measureVersion || m.Source != fp || m.Frames < 2 || len(m.Whole) != m.Frames-1 {
+	if ok, _ := store.ReadStamped(f.Path(measureFile), want, &m); !ok || m.Frames < 2 || len(m.Whole) != m.Frames-1 {
 		return nil, false
 	}
 	rgb, err := os.ReadFile(f.Path(rgbFile))
@@ -123,7 +119,7 @@ func measure(src string) (*Measure, error) {
 	if n < 2 {
 		return nil, errors.New("the film has fewer than two frames")
 	}
-	m := &Measure{Version: measureVersion, Info: info, FPS: fps, Frames: n,
+	m := &Measure{Info: info, FPS: fps, Frames: n,
 		Whole: make([]float64, n-1), Blocks: make([]float64, n-1), Cover: make([]float64, n-1)}
 	prev := cellMeans(gray[0])
 	for i := 0; i < n-1; i++ {

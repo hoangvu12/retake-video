@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hoangvu12/retake-video/internal/testkit"
@@ -183,6 +184,54 @@ func TestPreparingAgainReusesTheSampledFrames(t *testing.T) {
 	}
 	if st2, _ := os.Stat(first.Frames[1].Path); !st2.ModTime().Equal(st.ModTime()) {
 		t.Errorf("frames were extracted again; stderr:\n%s", r.Stderr)
+	}
+}
+
+func TestBreakdownsRunningAtOnceOnOneFilmAllGetItsFrames(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmLong
+	path := f.Path(t)
+	results := make([]testkit.Result, 8)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = e.Run("breakdown", path)
+		}()
+	}
+	wg.Wait()
+	var first prepareOut
+	for i, r := range results {
+		if r.Code != 0 {
+			t.Fatalf("breakdown %d: exit %d\nstdout: %s\nstderr: %s", i, r.Code, r.Stdout, r.Stderr)
+		}
+		var p prepareOut
+		r.Decode(t, &p)
+		if i == 0 {
+			first = p
+			checkSampling(t, f, p)
+		} else if !slices.Equal(p.Frames, first.Frames) {
+			t.Errorf("breakdown %d sampled %v, breakdown 0 %v", i, p.Frames, first.Frames)
+		}
+	}
+	for _, fr := range first.Frames {
+		file, err := os.Open(fr.Path)
+		if err != nil {
+			t.Errorf("frame %.3f: %v", fr.Seconds, err)
+			continue
+		}
+		_, err = jpeg.DecodeConfig(file)
+		file.Close()
+		if err != nil {
+			t.Errorf("frame %s is not a whole JPEG: %v", fr.Path, err)
+		}
+	}
+	left, _ := filepath.Glob(filepath.Join(first.Folder, "*.tmp*"))
+	more, _ := filepath.Glob(filepath.Join(first.Folder, "sampled", "*.tmp*"))
+	locks, _ := filepath.Glob(filepath.Join(first.Folder, "*.lock"))
+	if left = append(append(left, more...), locks...); len(left) > 0 {
+		t.Errorf("temporary or lock files left behind: %v", left)
 	}
 }
 

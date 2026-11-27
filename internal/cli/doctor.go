@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoangvu12/retake-video/internal/creds"
 	"github.com/hoangvu12/retake-video/internal/pd"
 	"github.com/hoangvu12/retake-video/internal/store"
 )
@@ -100,17 +99,17 @@ func runDoctor(c *Ctx, args []string) (any, error) {
 			c.Note("%s", msg)
 		}
 	}
-	cfg, err := store.LoadConfig()
+	s, err := openSite()
 	if err != nil {
 		return nil, err
 	}
-	work, src, err := store.WorkFolder(cfg)
+	work, src, err := store.WorkFolder(s.cfg)
 	if err != nil {
 		return nil, err
 	}
 	_, statErr := os.Stat(work)
 	res.Work = doctorWork{Path: work, Source: src, Exists: statErr == nil}
-	res.Login = checkLogin(c, cfg)
+	res.Login = checkLogin(c, s)
 	if !res.OK {
 		return res, errors.New("some required programs are missing")
 	}
@@ -196,12 +195,8 @@ func checkHyperFrames(node doctorCheck) doctorCheck {
 
 // checkLogin reports the stored login. A missing or expired login is only a
 // note: the lists work signed out.
-func checkLogin(c *Ctx, cfg store.Config) doctorLogin {
-	dir, err := store.ConfigDir()
-	if err != nil {
-		return doctorLogin{Error: err.Error()}
-	}
-	cookie, where, ok, err := creds.Open(dir).Load()
+func checkLogin(c *Ctx, s site) doctorLogin {
+	cookie, where, ok, err := s.login.Load()
 	if err != nil {
 		return doctorLogin{Error: err.Error()}
 	}
@@ -210,11 +205,7 @@ func checkLogin(c *Ctx, cfg store.Config) doctorLogin {
 		return doctorLogin{}
 	}
 	l := doctorLogin{Stored: true, Store: where}
-	client, err := store.Posts(cfg)
-	if err != nil {
-		l.Error = err.Error()
-		return l
-	}
+	client := s.client
 	client.SetCookie(cookie)
 	valid := false
 	switch err := client.CheckLogin(); {

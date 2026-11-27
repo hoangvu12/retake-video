@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 // Env selects the store: "file" forces the file store (tests set it, so they
@@ -63,13 +65,10 @@ func (s Store) saveFile(secret string) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	tmp := s.file() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(secret), 0o600); err != nil {
-		os.Remove(tmp)
-		return errors.New("could not write " + tmp)
-	}
-	if err := os.Rename(tmp, s.file()); err != nil {
-		os.Remove(tmp)
+	// Through a temporary file of its own (created user-only), so two logins
+	// at once never share one.
+	err := store.WriteVia(s.file(), func(tmp string) error { return os.WriteFile(tmp, []byte(secret), 0o600) })
+	if err != nil {
 		return errors.New("could not write " + s.file())
 	}
 	return nil

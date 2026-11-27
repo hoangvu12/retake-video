@@ -21,7 +21,7 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
 - The agent does the vision work. It reads the frames the CLI picked and writes the breakdown in posts.design's exact format. The CLI's validator rejects it until every claim cites a frame the agent was shown, every beat's frames sit inside its time range, and the beats cover the whole film.
 - For references, the CLI uses posts.design's public website, never the MCP, so no credits are spent:
   - search, with filters expressed as words (brand, style, colour, tone, video, category, subject), and gallery lists (top, launches, trends, explorations…) with a colour filter
-  - a post's public Markdown page
+  - a post's public Markdown page, and its HTML page for the video links
   - the post's sharp video file
 - Without login it returns the first page. With a posts.design cookie that I copy from my browser once, it pages to the end.
 - The skills tell agents how to drive it:
@@ -74,7 +74,7 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
 35. As an agent, I want `--sort recent`, so that I can find the newest references.
 36. As an agent, I want gallery lists (recent, top by views, launches, trends, carousels, explorations, studios, in-house, indie, a category, a subject, a brand) with an optional colour filter, so that I can browse the way the website does.
 37. As an agent, I want results filtered to videos when I ask for videos, so that I don't get stills I can't break down.
-38. As an agent, I want `get <link or slug>` to return a post's caption, attribution, dates, original source link and video links from its free public Markdown page, so that I can cite the reference without spending credits.
+38. As an agent, I want `get <link or slug>` to return a post's caption, attribution, dates, original source link and video links from its free public pages (the Markdown page, and the HTML page's JSON-LD `VideoObject` for the video links), so that I can cite the reference without spending credits.
 39. As an agent user, I want search and get to work with no login at all, returning the first page, so that the tool is useful from the first minute.
 40. As an agent user, I want `login --cookie` to read posts.design's cookie header from my clipboard (copied from my browser's DevTools), check that it unlocks page 2, and store it in Windows Credential Manager, so that the cookie never passes through an agent's chat.
 41. As an agent user, I want `logout` to delete the stored cookie, so that I can revoke access.
@@ -115,7 +115,7 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
     - Sound measurement.
   - **store**: config file, work folder, film identity (posts.design slug, or file name plus a short hash for local files), film folder layout, JSON read/write.
   - **breakdown**: the format (types matching posts.design's breakdown fields plus our `sound`), `validate`, finalize and `report`.
-  - **posts.design client**: website search, gallery, post Markdown page, video download, paging with revision, cookie handling, expired-login detection. Its base address is configurable, which is how tests point it at a fake server.
+  - **posts.design client**: website search, gallery, post Markdown and HTML pages, video download, paging with revision, cookie handling, expired-login detection. Its base address is configurable, which is how tests point it at a fake server.
   - **credentials**: Windows Credential Manager, with a user-only file as fallback.
 - **Film folder:** probe facts, scenes, sampled frames, requested frames, clips, the task file, the agent's draft breakdown, the checked breakdown and the report all live in the film's folder. Reruns reuse measurements; a changed source invalidates them.
 - **Scenes:** posts.design describes theirs as "measured changes (hard cuts and transitions) of this exact file, near-identical ones merged." Ours:
@@ -149,7 +149,8 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
   - Search uses the website's post-search endpoint. The query carries filter words, and the response's `interpretation` is passed through.
   - Gallery uses the website's gallery endpoint with a path and an optional `colour` (13 colours). Colour combines with the home list and subjects, not with brands.
   - Paging uses `offset` plus the `revision` from page 1. Signed out, deeper pages answer 403 "Sign in to continue". A stale revision answers 409.
-  - A post is read from its public Markdown page, and its video links from the page. No MCP, no key, no credits.
+  - Paging past page 1 is opt-in with `--all` or `--limit N`, even when logged in, to keep requests to posts.design light. Without them a list is its first page, and a note says there is more.
+  - A post's caption, attribution and dates are read from its public Markdown page (`/<slug>.md`). Its video links are not on that page: they come from the post's HTML page, from its JSON-LD `VideoObject` (`contentUrl`), as ticket #9 found. No MCP, no key, no credits.
 - **Login:** `login --cookie` reads the whole cookie request header from the clipboard. The cookie name isn't needed and the cookie is never echoed. The CLI verifies by requesting page 2 of a search, then stores the header in Credential Manager. A 403 on a deeper page means expired: one-line notice, first-page results.
 - **Output contract:** JSON on stdout, notes on stderr, exit 0 on success and 1 on failure. The `breakdown` output's `state` is either `ready` (the checked breakdown) or `needs-writing` (paths to the task file and frames).
 - **Skills:**
@@ -173,7 +174,7 @@ I want my coding agents (Claude Code on Opus 5.5 or Sonnet 5.5) to break down an
 - **Fake posts.design:** the CLI's posts.design address points at a local fake server serving recorded responses. Recorded cases:
   - search with interpretation
   - gallery with colour
-  - a post's Markdown page and video file
+  - a post's Markdown page, HTML page (JSON-LD `VideoObject`) and video file
   - page 2 returning 403 without the test cookie and 200 with it
   - a 409 stale revision
 
