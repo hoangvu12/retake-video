@@ -408,8 +408,13 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 		t.Errorf("run again before --sent: changed %d, want the same 2", again.Changed)
 	}
 	e.MustRun("claims", film, "--sent")
-	if after, _ := claimsMD(t, e, film, "--changed"); after.Changed != 0 {
+	after, _ := claimsMD(t, e, film, "--changed")
+	if after.Changed != 0 {
 		t.Errorf("nothing changed since the list was sent: changed %d, want 0", after.Changed)
+	}
+	// Nothing to check: the next steps send nothing to the checker.
+	if next := strings.Join(after.Next, "\n"); strings.Contains(next, "Give the checker") || strings.Contains(next, "--sent") || !strings.Contains(next, "validate") {
+		t.Errorf("no claim changed: next %q should say there is nothing to check and go on to validate", after.Next)
 	}
 }
 

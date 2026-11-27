@@ -138,7 +138,11 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		give = changedPath
 	}
 	res.Next = []string{fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task)}
-	if onlyChanged {
+	switch {
+	case onlyChanged && res.Changed == 0:
+		// Nothing for the checker: every claim is as last sent.
+		res.Next = []string{fmt.Sprintf("No claim is new or changed since the list last sent to the checker, so there is nothing to check: run retake-video validate %s.", quoteArg(filmArg(film)))}
+	case onlyChanged:
 		res.Next = append(res.Next, fmt.Sprintf("Once the checker has it, run retake-video claims %s --sent; until then each claims --changed lists these claims again with any changed since.", quoteArg(filmArg(film))))
 	}
 	if len(res.Unresolved) > 0 {

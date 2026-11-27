@@ -351,7 +351,15 @@ func TestTheTaskFileStatesTheWritingRulesForUncertainKindsSizesTextTimingEndCard
 		// mixed-case heights, the first title's size, a moving wordmark, the
 		// checker given claims.md by path.
 		"At an unclear row claim no camera move",
-		"measure its subject with `look` at the move's two ends",
+		// Round 7: a measured push or pull stands with its factor; a layer,
+		// pan or tilt is checked with look at both ends; typing on is not
+		// word by word; the changed claims go to the checker, then --sent.
+		"you needn't size its subject with `look`",
+		"only after you check it with `look` at its `from` and at its `to`",
+		"usually a few letters at a time",
+		"never left out as texture or too small",
+		"--changed`, which writes `claims-changed.md`",
+		" --sent`",
 		"Word a `scale` change",
 		"every time named in a sentence",
 		"the first still where it is fully there",
