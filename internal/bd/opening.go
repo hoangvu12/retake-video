@@ -17,8 +17,8 @@ const (
 	FrameWidth  = 960
 )
 
-// ClaimsListFile keeps the last claims run's claims, for claims --changed;
-// ChangedFile lists only the claims new or changed since.
+// ClaimsListFile keeps the claims last sent to the checker, for claims
+// --changed; ChangedFile lists only the claims new or changed since.
 const (
 	ClaimsListFile = "claims.json"
 	ChangedFile    = "claims-changed.md"

@@ -57,7 +57,7 @@ func Warnings(d Draft, r Rules) []Problem {
 				"Merge neighbouring beats that serve the same purpose and describe their sub-moments in the merged beat's shot.",
 			n, r.Scenes, BeatsPerScene)})
 	}
-	ws = append(ws, typeSizes(d)...)
+	ws = append(ws, fewTypeSizes(d)...)
 	if h := r.EndHold; h != nil && !d.Breakdown.EndCard.Present {
 		ws = append(ws, Problem{Path: "breakdown.endCard.present", Message: fmt.Sprintf(
 			"is false, but the film's last picture holds still from %s to %s s (%.1f s), which usually means an end card: a logo, name or line held as the sign-off. "+
@@ -65,51 +65,9 @@ func Warnings(d Draft, r Rules) []Problem {
 			secs(h.From), secs(h.To), h.To-h.From)})
 	}
 	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
-	ws = append(ws, lateOnsets(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
+	ws = append(ws, parkedText(d)...)
 	return ws
-}
-
-// TypeSizes is the most sizes the type treatment is asked for: one per
-// distinct line of on-screen text up to this many.
-const TypeSizes = 3
-
-// sizeFigure is a figure in %, such as "6.2 %" or "12%".
-var sizeFigure = regexp.MustCompile(`\d+(?:[.,]\d+)?\s*%`)
-
-// typeSizes warns when the type treatment gives fewer sizes (figures in %)
-// than the film has distinct lines of on-screen text, up to TypeSizes.
-func typeSizes(d Draft) []Problem {
-	var lines []string
-	for _, b := range d.Breakdown.Beats {
-		if b.OnScreenText == nil {
-			continue
-		}
-		for _, l := range strings.Split(*b.OnScreenText, "; ") {
-			if l = strings.TrimSpace(l); l != "" && !slices.Contains(lines, l) {
-				lines = append(lines, l)
-			}
-		}
-	}
-	if len(lines) == 0 {
-		return nil
-	}
-	var sizes []string
-	for _, f := range sizeFigure.FindAllString(d.Breakdown.TypeTreatment.Description, -1) {
-		if f = strings.ReplaceAll(f, " ", ""); !slices.Contains(sizes, f) {
-			sizes = append(sizes, f)
-		}
-	}
-	const how = "the cap height of each kind of text as a %% of the frame's height, measured with look --crop around one line of capitals on a cited still (content.h), e.g. \"cap height 6.2 %% of the height\""
-	switch need := min(len(lines), TypeSizes); {
-	case len(sizes) == 0:
-		return []Problem{{Path: "breakdown.typeTreatment.description", Message: fmt.Sprintf(
-			"gives no size for the %s of on-screen text: give "+how+".", plural(len(lines), "distinct line"))}}
-	case len(sizes) < need:
-		return []Problem{{Path: "breakdown.typeTreatment.description", Message: fmt.Sprintf(
-			"gives %s for %s of on-screen text: give "+how+", for up to %d kinds.", plural(len(sizes), "size"), plural(len(lines), "distinct line"), TypeSizes)}}
-	}
-	return nil
 }
 
 // transitionWords name kinds of transition; a sentence with one describes a
@@ -193,6 +151,9 @@ func Validate(raw []byte, r Rules) (Draft, []Problem) {
 		c.add("draft", "has more than one JSON value; write one object")
 	}
 	d := c.draft(v)
+	// Checks on what the draft says, once it has parsed.
+	c.ps = append(c.ps, typeSizes(d)...)
+	c.ps = append(c.ps, lateOnsets(d, r)...)
 	return d, c.ps
 }
 

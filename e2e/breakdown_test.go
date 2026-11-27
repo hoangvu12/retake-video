@@ -5,6 +5,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -259,7 +260,11 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 				}
 			}
 			for _, cmd := range not {
-				if strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) {
+				// A stretch run of every frame before a scene change (with
+				// --step) is not a plain stretch run.
+				plainRun := regexp.MustCompile(regexp.QuoteMeta(cmd) + ` \d+\.\d+ --to \d+\.\d+(,|$| one after)`)
+				if strings.HasSuffix(cmd, "--from") && plainRun.MatchString(strings.ReplaceAll(next, ", then ", ",")) ||
+					!strings.HasSuffix(cmd, "--from") && strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) {
 					t.Errorf("next steps should not say %q:\n%s", cmd, next)
 				}
 			}

@@ -41,17 +41,20 @@ Before you write anything, and before any helper starts, run the `retake-video f
 step 2 lists, one after another: every scene of a film under a minute; for a longer one the first (hook) and last
 (end card) scenes and each `unseen` stretch (no sampled frame inside) and `changing` stretch (things arrived at more
 than one moment, so the sampled frames may show them half arrived); and for any film a dense `--step` run before
-each scene change that cuts off a changing stretch. Each run writes stills about a quarter second apart (or every
-`--step` s) and lists them under `stills`, each with its `seconds` and `path`; `--from <seconds> --to <seconds>`
-limits it to a stretch of the scene. Those stills join the frames you may cite. Cite every still by its seconds
-exactly as printed, never rounded.
+each scene change that cuts off a changing stretch, and a run of every frame over the last 0.5 s before each scene
+change, where short states (a mark flashing on, a ring shrinking) fall between stills. Each run writes stills about
+a quarter second apart (or every `--step` s) and lists them under `stills`, each with its `seconds` and `path`;
+`--from <seconds> --to <seconds>` limits it to a stretch of the scene, and `--sheet` also writes contact sheets
+(`sheets`: 25 stills each with their seconds printed, not citable) to read many stills at a glance. Those stills
+join the frames you may cite. Cite every still by its seconds exactly as printed, never rounded.
 
 ## 3. Look
 
 1. Open every frame in the task file's Frames table, one image at a time, and note what each shows: the picture,
    every word on screen, where things sit, the colours.
 2. Open the `frames` stills inside the unseen and changing stretches, the dense ones, and those of the hook and
-   the end card, plus the stills on both sides of anything you will time. You needn't open every other one.
+   the end card, plus the stills on both sides of anything you will time; read the every-frame runs through their
+   contact sheets and open the stills where something changes. You needn't open every other one.
 3. For a move that stills can't show, `retake-video clip <film> <scene>` writes a silent MP4 at `path`. Its frames
    are not citable: cite the still where the move shows.
 
@@ -85,11 +88,12 @@ near-white ground, a white phone on violet) the box comes out around the wrong s
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured
   numbers: "the rocket spans 36–64 % of the width" is `content.x` to `content.x + content.w`. No size word
   ("fills", "small", "large") without a measured number.
-- **Type size** is measured for every kind of main text, the film's first main title always: crop one line with a
-  margin on every side, check `clipped`, and `content.h` is its height in % of the frame. On capitals that is the
-  cap height; on a mixed-case line whose box takes in ascenders (b, d, h, l), call it "ascender to baseline", not cap
-  height, and crop words without descenders (g, p, y). Glow and blur inflate `content.h`: on glowing type, crop a
-  single clean capital, measure it twice, and give the smaller of the two readings.
+- **Type size** is measured for every distinct line of main text, the film's first main title always: crop the line
+  with a margin on every side and check `clipped`. `content.lines` gives each line in the box, its `h` running to
+  the baseline with descenders (g, p, y) left out: that `h` is the line's size in % of the frame. On capitals it is
+  the cap height; on a mixed-case line whose box takes in ascenders (b, d, h, l), call it "ascender to baseline". A
+  box over several lines (its note says so) is no line's size. Glow and blur inflate the height: on glowing type,
+  crop a single clean capital, measure it twice, and give the smaller of the two readings.
 - **Colour of one element:** its hex is the `dominant` of a `look` crop that holds mostly that element (for type,
   a crop inside a heavy stroke) on the cited frame. The film's `palette` describes the overall ground and mood,
   never one element.
@@ -112,8 +116,9 @@ it. Aim for posts.design's standard:
   - A beat starts elsewhere only for a clear new purpose inside a long scene, and then on the time of a still you
     cite.
   - A beat may run across a scene change when the film's action carries across it.
-  - A still exactly on the edge between two beats belongs to the beat that starts there, and is never cited in
-    both.
+  - A still exactly on the edge between two beats belongs to the beat that starts there; the beat ending there may
+    cite it too, for its on-screen text's last state only. A beat may also cite the nearest still before its start,
+    as the still at a of a "between a and b s" claim.
   - **Cover every change:** every `changing` stretch and every visible change of state (a title's colour flashing,
     a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills before
     and after it.
@@ -140,8 +145,10 @@ it. Aim for posts.design's standard:
 - **When things happen:** every time named in a sentence ("cards at 0, 10.5 and 21 s") is a time whose cited still
   shows what the sentence says happens there. An onset is "between a and b s", with a still at a that shows the
   thing absent and one at b that shows it; write "by b s" only when b is the first still of the scene that shows
-  it. Something fading in is timed at the first still where it is fully there. Never date it at the first still
-  you happened to have: open the stills before it.
+  it, citing a still within 0.5 s before it. Something fading in is timed at the first still where it is fully
+  there. Never date it at the first still you happened to have: open the stills before it. `validate` fails an
+  onset ("from", "appears at", "arrives at", "by") whose field cites no still of its scene before it while one
+  exists, and a "by" with no cited still in the 0.5 s before it.
 - **Exact on-screen text:** every main text on screen (headlines, prompts, card titles, notification lines) goes
   in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
   first still where it can be read; when that is after the beat starts, the `shot` says when it lands. Quote each
@@ -150,11 +157,12 @@ it. Aim for posts.design's standard:
     latest `frames` still that shows it: open the dense `--step` stills before the scene change, not just the
     stretch's first stills. A line that never completes is quoted as far as it gets and marked "(never completes)":
     `Everyone deserv (never completes)`.
-  - Text you can't read goes in `uncertainty`. When the spelling stays unsure (a space you can't settle), quote
-    the best reading and add an `uncertainty` entry for it.
+  - Small text a cited still shows is read with a `look` crop and quoted, never parked as "not transcribed";
+    only text the crop can't read either goes in `uncertainty`, naming the crop. When the spelling stays unsure (a
+    space you can't settle), quote the best reading and add an `uncertainty` entry for it.
 - **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the measured height in %
-  of the frame of every kind of main text (title, line, label), the first main title included (see Measure with
-  `look`).
+  of the frame of every distinct line of main text (title, line, label), the first main title included (see
+  Measure with `look`); lines sharing a style may share one size when you say so ("all four title cards 5.4 %").
 - **Colour:** `colourAndGround` names the grounds and accents you see and how they change across the film. The
   overall ground and mood take their hex values from the measured `palette`; any single element's hex comes from
   `look` on it.
@@ -207,15 +215,17 @@ and the stills, catches that.
 3. **Act on every answer.** Rewrite each claim answered contradicted or not visible to what the still shows, cite
    a still that does show it, or move it to `uncertainty`. A rejected on-screen text is corrected and stays in
    `onScreenText` (an unsure spelling: see Exact on-screen text). Run `claims --changed` and send only its
-   `changedClaims` file (numbered as in `claims.md`) through the checker, until every claim left is confirmed.
+   `changedClaims` file (numbered as in `claims.md`, with every still its claims need) through the checker, until
+   every claim left is confirmed. It lists the claims reworded or citing fewer stills since the list last sent to
+   the checker; a plain `claims` run in between doesn't reset that list.
 4. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix every one in `draft.json`, then run `validate` again. Fix the cause: a time
    that isn't a frame you were shown becomes the listed frame that shows the claim, or a still you fetch with
    `frames`. Repeat until it exits 0 with `valid: true`; it then writes the checked breakdown.
-5. Read its `warnings`. They don't fail the draft, but act on each by its rule in section 4 (beats,
-   type sizes, end card, uncertain scene changes, when things happen, changing text), then validate again. For an
-   onset dated at the first still you cited while an earlier still of the scene exists, open that still; a beat
-   may cite the nearest still before its start to write "between a and X s".
+   For an onset dated at the first still you cited while an earlier still of the scene exists, open that still; a
+   beat may cite the nearest still before its start to write "between a and X s".
+5. Read its `warnings`. They don't fail the draft, but act on each by its rule in section 4 (beats, type sizes,
+   end card, uncertain scene changes, changing text, text parked as not transcribed), then validate again.
 
 ### The checker's brief
 
@@ -282,7 +292,7 @@ can read comfortably yourself may stay with you):
 3. Brief each helper with: the task file's path, this skill file's path (to read sections 3 and 4), its scenes and
    their time range, and its stills, each with its seconds and path: the sampled frames in its range and the
    `frames` stills inside its unseen and changing stretches. Repeat the edge rule in the brief: a still on a shared
-   edge belongs to the beat that starts there, and is never cited in both. The helper opens every one of its stills
+   edge belongs to the beat that starts there; the beat ending there cites it only for its text's last state. The helper opens every one of its stills
    and returns, as text, beats covering exactly its time range, and its notes on type, colour, on-screen text,
    borrow ideas and uncertainty, each with its `at`. It writes no files. For each size, position, element colour
    and small text it names the still and the region to measure; you measure them with `look` when you write the

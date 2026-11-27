@@ -240,7 +240,7 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		}
 		task.Scenes = append(task.Scenes, sc)
 	}
-	res.Next = bd.NextSteps(task.Film, res.Draft, task.Duration, bd.CloserLooks(task.Duration, task.Scenes, res.Unseen, rec.Changing))
+	res.Next = bd.NextSteps(task.Film, res.Draft, task.Duration, bd.CloserLooks(task.Duration, task.FPS, task.Scenes, res.Unseen, rec.Changing))
 	if err := store.WriteFile(res.Task, []byte(task.Markdown())); err != nil {
 		return nil, err
 	}

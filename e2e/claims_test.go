@@ -403,3 +403,55 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 		t.Errorf("nothing changed since: changed %d, want 0", again.Changed)
 	}
 }
+
+// claims --changed compares against the list last sent to the checker: a
+// plain claims run in between keeps it. A claim is changed only when its
+// words changed or it lost a still it cited: a beat retimed, or citing one
+// more still, re-flags nothing. An act title's stills are listed in the
+// changed file, where its beats may not be.
+func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
+	writeDraft(t, p, d)
+	first, _ := claimsMD(t, e, film) // sent whole to the checker
+
+	// A new still on beat 1 and its end moved: nothing reworded.
+	b1 := beatAt(d, 1)
+	extra := fetched(t, e, film, 2)[1]
+	b1["at"] = append(b1["at"].([]any), extra)
+	writeDraft(t, p, d)
+	if out, _ := claimsMD(t, e, film); out.Changed != 0 {
+		t.Errorf("a still added: changed %d, want 0", out.Changed)
+	}
+	// Reworded: one claim changes, and a plain run doesn't reset the list.
+	b1["shot"] = "The blue fills the frame. The blue holds still."
+	writeDraft(t, p, d)
+	if out, _ := claimsMD(t, e, film); out.Changed != 1 {
+		t.Errorf("one sentence reworded: changed %d, want 1", out.Changed)
+	}
+	out, _ := claimsMD(t, e, film, "--changed")
+	if out.Changed != 1 {
+		t.Fatalf("--changed after a plain run: changed %d, want the reworded sentence", out.Changed)
+	}
+	b, err := os.ReadFile(out.ChangedClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := numbered(string(b)); len(n) != 1 {
+		t.Errorf("changed claims %v, want 1:\n%s", n, b)
+	}
+	// Losing a still re-flags the claims citing it.
+	b1["at"] = []any{extra}
+	writeDraft(t, p, d)
+	out, _ = claimsMD(t, e, film, "--changed")
+	if out.Changed < 3 || out.Changed >= first.Count {
+		t.Errorf("beat 1 lost stills: changed %d, want its claims (and its act's title) only", out.Changed)
+	}
+	b, _ = os.ReadFile(out.ChangedClaims)
+	md := string(b)
+	// The act holding beat 1 is listed with its stills, not pointed above.
+	act := md[strings.Index(md, "### acts["):]
+	if strings.Contains(act, "listed above") || !strings.Contains(act, filepath.Base(fmt.Sprintf("%08.3f.jpg", extra))) {
+		t.Errorf("an act title in the changed claims should list its own stills:\n%s", act)
+	}
+}

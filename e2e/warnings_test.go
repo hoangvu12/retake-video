@@ -74,7 +74,7 @@ func sceneDraft(t *testing.T, p prepareOut, texts ...any) map[string]any {
 			"structure":       map[string]any{"type": "feature-tour", "note": "held pictures", "at": []any{first, last}},
 			"hook":            map[string]any{"onScreen": "a test picture", "whyItHolds": "it moves", "at": []any{first}},
 			"beats":           bs,
-			"typeTreatment":   map[string]any{"description": "no type", "at": []any{first}},
+			"typeTreatment":   map[string]any{"description": "white capitals, cap height 12 % of the frame's height", "at": []any{first}},
 			"colourAndGround": map[string]any{"description": "saturated test colours", "at": []any{first, last}},
 			"endCard":         map[string]any{"present": false, "description": "no end card", "at": []any{last}},
 			"borrow":          []any{map[string]any{"idea": "hold each picture", "at": []any{first}}},
@@ -92,20 +92,35 @@ func TestValidateWarnsWhenTheTypeTreatmentGivesNoSizeForTheText(t *testing.T) {
 	const path = "breakdown.typeTreatment.description"
 	tt := d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)
 
-	tt["description"] = "BLUE in heavy white capitals"
-	wantWarning(t, warningsAt(t, e, film, p, d, path), "%", "look", "cap height")
+	// No size at all is an error.
+	tt["description"] = "BLUE in heavy white capitals, spanning 20–80 % of the width"
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), path, "no size", "look", "cap height")
 
 	tt["description"] = "BLUE in heavy white capitals, cap height 12 % of the frame's height"
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("one size for one line of text: warnings %+v, want none", ws)
 	}
 
-	beatAt(d, 2)["onScreenText"] = "BARS; acme.dev"
-	wantWarning(t, warningsAt(t, e, film, p, d, path), "1 size", "3 distinct")
+	// A size for each line, not each kind.
+	beatAt(d, 2)["onScreenText"] = "BARS; acme.dev; TEST CARD"
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "1 height", "4 distinct", `"BARS"`, `"acme.dev"`)
 
-	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %, the URL in lower case at 3 %"
+	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %, spanning 10–90 % of the width. The URL in lower case at 3 %, 40 % wide."
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "3 heights", "4 distinct")
+
+	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %. The URL in lower case at 3 %. TEST CARD at 5 %."
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-		t.Errorf("three sizes for three lines: warnings %+v, want none", ws)
+		t.Errorf("four sizes for four lines: warnings %+v, want none", ws)
+	}
+	// Lines sharing a style may share a size when the description says so.
+	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %. The URL and TEST CARD are both set at 3 %."
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("a size both lines share: warnings %+v, want none", ws)
+	}
+	tt["description"] = "All four lines are white capitals at 12 %."
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("a size all four lines share: warnings %+v, want none", ws)
 	}
 
 	// A film with no text needs no sizes.
@@ -179,10 +194,11 @@ func fetched(t *testing.T, e *testkit.Env, film string, scene int, args ...strin
 	return secs
 }
 
-// An onset dated at the earliest still a field cites ("from X s", "appears
-// at X s", "by X s") while an uncited still earlier in the same scene
-// exists may be late: the warning suggests "between a and X".
-func TestValidateWarnsWhenAnOnsetIsDatedAtTheFirstStillCitedWithAnEarlierOneUncited(t *testing.T) {
+// An onset ("from X s", "appears at X s", "arrives at X s", "by X s")
+// dated at the first still a field cites in its scene, while the still
+// just before X in that scene goes uncited, is an error: the thing may
+// already show there. "between a and X" brackets it.
+func TestValidateFailsAnOnsetDatedAfterAnUncitedEarlierStill(t *testing.T) {
 	e, film, p, d := preparedCuts(t) // blue 2-4 s
 	stills := fetched(t, e, film, 2) // about a quarter second apart from 2.000
 	if len(stills) < 7 || stills[0] != 2 || stills[4] != 3 {
@@ -193,27 +209,71 @@ func TestValidateWarnsWhenAnOnsetIsDatedAtTheFirstStillCitedWithAnEarlierOneUnci
 	for _, shot := range []string{
 		"The blue is on screen from 3.000 s.",
 		"The blue appears at 3.000 s.",
+		"The blue arrives at 3.000 s.",
+		"The blue appears again, at 3.000 s.",
 		"By 3.000 s the frame is blue.",
 	} {
 		beatAt(d, 1)["shot"] = shot
 		beatAt(d, 1)["at"] = []any{stills[4], stills[6]}
-		wantWarning(t, warningsAt(t, e, film, p, d, path), x, a, "between "+a+" and "+x)
+		writeDraft(t, p, d)
+		wantProblem(t, invalid(t, e, film), path, x, a, "between "+a+" and "+x)
 	}
 	for _, tc := range []struct {
 		shot string
 		at   []any
 	}{
 		{"The blue is on screen between " + a + " and 3.000 s.", []any{stills[3], stills[4]}},
-		{"The blue is on screen from 2.000 s.", []any{stills[0], stills[4]}},       // the scene's first still
-		{"The blue holds from 3.000 to " + y + " s.", []any{stills[4], stills[6]}}, // a span, not an onset
-		{"The blue is on screen from " + y + " s.", []any{stills[4], stills[6]}},   // not the earliest still cited
-		{"The camera holds; the blue is still at 3.000 s.", []any{stills[4]}},      // not an onset
+		{"The blue is on screen from 2.000 s.", []any{stills[0], stills[4]}},                         // the scene's first still
+		{"The blue holds from 3.000 to " + y + " s.", []any{stills[4], stills[6]}},                   // a span, not an onset
+		{"The blue holds from 3.000 s to the end of the scene.", []any{stills[4], stills[6]}},        // a span
+		{"The blue is on screen from " + y + " s.", []any{stills[2], stills[4], stills[6]}},          // earlier stills of the scene cited
+		{"The camera holds; the blue is still at 3.000 s.", []any{stills[4]}},                        // not an onset
+		{"No pattern is on screen at 3.000 s.", []any{stills[4]}},                                    // an absence
+		{"The sound measures a silence from 3.000 s.", []any{stills[4]}},                             // a measured time
+		{"By 3.000 s the frame is blue, as at " + a + " s.", []any{stills[2], stills[3], stills[4]}}, // a still 0.25 s before
 	} {
 		beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = tc.shot, tc.at
-		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-			t.Errorf("%q citing %v: warnings %+v, want none", tc.shot, tc.at, ws)
+		writeDraft(t, p, d)
+		var v validateOut
+		e.Run("validate", film).Decode(t, &v)
+		if hasProblem(v.Errors, path) {
+			t.Errorf("%q citing %v: errors %+v, want none at %s", tc.shot, tc.at, v.Errors, path)
 		}
 	}
+}
+
+// "by t" says the thing is there at t; with no cited still in the 0.5 s
+// before t (in the same scene) it may have been there long before: an
+// error saying to fetch one. A "by t" within 0.5 s of its scene's start
+// needs none.
+func TestValidateFailsAByWithNoCitedStillJustBefore(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // blue 2-4 s
+	stills := fetched(t, e, film, 2) // quarter seconds from 2.000
+	const path = "breakdown.beats[1].shot"
+	// Cites the scene's first still and 3.000 s: 1 s apart.
+	beatAt(d, 1)["shot"] = "At 2.000 s the frame is blue; by 3.000 s it is still blue."
+	beatAt(d, 1)["at"] = []any{stills[0], stills[4]}
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), path, "by 3.000 s", "0.5 s", "frames", "--from 2.500 --to 3.000")
+
+	beatAt(d, 1)["at"] = []any{stills[0], stills[3], stills[4]} // 2.750 is within 0.5 s
+	writeDraft(t, p, d)
+	if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
+		t.Errorf("a cited still 0.25 s before: errors %+v, want none at %s", v.Errors, path)
+	}
+	beatAt(d, 1)["shot"] = "By 2.250 s the frame is blue."
+	beatAt(d, 1)["at"] = []any{stills[0], stills[1]}
+	writeDraft(t, p, d)
+	if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
+		t.Errorf("by a time 0.25 s into the scene: errors %+v, want none at %s", v.Errors, path)
+	}
+}
+
+func validateRun(t *testing.T, e *testkit.Env, film string) validateOut {
+	t.Helper()
+	var v validateOut
+	e.Run("validate", film).Decode(t, &v)
+	return v
 }
 
 // Text in a changing stretch is quoted at its last legible state: a beat
@@ -252,10 +312,100 @@ func TestValidateWarnsWhenChangingTextIsQuotedFromAnEarlyStill(t *testing.T) {
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("citing the stretch's last still: warnings %+v, want none", ws)
 	}
+	// The later still cited by another part of the draft: the run has
+	// looked at it.
+	beatAt(d, 1)["at"] = []any{early}
+	d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)["at"] = []any{ch.To}
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("the later still cited in the type treatment: warnings %+v, want none", ws)
+	}
+	d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)["at"] = []any{p.Frames[0].Seconds}
+	// A cited still of the scene after the stretch shows a later state.
+	var after float64
+	for _, fr := range p.Frames {
+		if fr.Seconds > ch.To+0.01 && fr.Seconds < p.Scenes[1].End-0.01 && after == 0 {
+			after = fr.Seconds
+		}
+	}
+	if after > 0 {
+		beatAt(d, 1)["at"] = []any{early, after}
+		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+			t.Errorf("citing a still after the stretch: warnings %+v, want none", ws)
+		}
+	}
 	beatAt(d, 1)["onScreenText"] = nil
 	beatAt(d, 1)["at"] = []any{early}
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("no text quoted: warnings %+v, want none", ws)
+	}
+}
+
+// A changing stretch that runs to the next beat's start: its last still is
+// the next beat's first. Cited there, it is seen; and the earlier beat may
+// cite it too (the edge still) for its text's last state.
+func TestTheEdgeStillAnswersTheChangingTextWarning(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmTyping.Path(t) // types on 2.04-3.64 s, scene 2 (2-4.5 s)
+	p := prepare(t, e, film)
+	var ch *unseenOut
+	for i, c := range p.Changing {
+		if slices.Contains(c.Scenes, 2) {
+			ch = &p.Changing[i]
+		}
+	}
+	if ch == nil {
+		t.Fatalf("no changing stretch in scene 2: %+v", p.Changing)
+	}
+	stills := fetched(t, e, film, 2, "--from", fmt.Sprintf("%.3f", ch.From), "--to", fmt.Sprintf("%.3f", ch.To))
+	early := stills[len(stills)/2]
+	// Split scene 2 at the stretch's last still: beat 1 ends there, beat 2
+	// starts there.
+	d := sceneDraft(t, p, nil, "Control your", nil)
+	bs := beats(d)
+	second := map[string]any{"startSeconds": ch.To, "endSeconds": p.Scenes[1].End, "purpose": "proof",
+		"shot": "the title holds", "onScreenText": "Control your computer", "at": []any{ch.To}}
+	beatAt(d, 1)["endSeconds"] = ch.To
+	beatAt(d, 1)["at"] = []any{early}
+	d["breakdown"].(map[string]any)["beats"] = append(bs[:2:2], append([]any{second}, bs[2:]...)...)
+	const path = "breakdown.beats[1].onScreenText"
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("the stretch's last still cited by the next beat: warnings %+v, want none", ws)
+	}
+	// The next beat cites another still: the edge one is cited nowhere.
+	var later float64
+	for _, fr := range p.Frames {
+		if fr.Seconds > ch.To+0.01 && fr.Seconds < p.Scenes[1].End {
+			later = fr.Seconds
+		}
+	}
+	if later == 0 {
+		t.Skip("no sampled frame in scene 2 after the stretch")
+	}
+	beatAt(d, 2)["at"] = []any{later}
+	beatAt(d, 1)["at"] = []any{early}
+	ws := warningsAt(t, e, film, p, d, path)
+	wantWarning(t, ws, fmt.Sprintf("%.3f", ch.To), "next beat's first still")
+	// The earlier beat may cite the edge still itself.
+	beatAt(d, 1)["at"] = []any{early, ch.To}
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("the edge still cited by the earlier beat: warnings %+v, want none", ws)
+	}
+}
+
+// An uncertainty entry parking text as not transcribed is warned: small
+// text a cited still shows is read with a look crop and quoted.
+func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	for i, u := range []string{
+		"The small body copy is not transcribed.",
+		"The footer is too small to read.",
+		"The card's second line was not quoted.",
+	} {
+		d["breakdown"].(map[string]any)["uncertainty"] = []any{"The cut at 2.000 s may be a fade.", u}
+		wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.uncertainty[1]"), "look", "--crop", "quote")
+		if ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"); len(ws) != 0 {
+			t.Errorf("%d: an entry parking no text: warnings %+v, want none", i, ws)
+		}
 	}
 }
 

@@ -20,8 +20,8 @@ import (
 
 func init() {
 	register("frames", command{
-		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>]",
-		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to",
+		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>] [--sheet]",
+		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to; --sheet also tiles them into contact sheets with their seconds printed",
 		run:   runFrames,
 	})
 }
@@ -43,10 +43,13 @@ type framesResult struct {
 	Start  float64     `json:"start"`
 	End    float64     `json:"end"`
 	Stills []frameItem `json:"stills"`
+	// Sheets are the contact sheets of the stills (with --sheet): up to 25
+	// stills each, tiled with their seconds printed. Not citable.
+	Sheets []string `json:"sheets,omitempty"`
 }
 
 // print writes the result compactly: the scene on the first line, then one
-// line per still with its seconds and path.
+// line per still with its seconds and path, then the sheets.
 func (r framesResult) print(w io.Writer) error {
 	num := func(x float64) string { return strconv.FormatFloat(x, 'f', -1, 64) }
 	var b strings.Builder
@@ -62,7 +65,15 @@ func (r framesResult) print(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "\n  {\"seconds\": %s, \"path\": %s}%s", num(s.Seconds), path, sep)
 	}
-	b.WriteString("\n]}\n")
+	b.WriteString("\n]")
+	if len(r.Sheets) > 0 {
+		sheets, err := json.Marshal(r.Sheets)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, `, "sheets": %s`, sheets)
+	}
+	b.WriteString("}\n")
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -164,7 +175,7 @@ func seenStill(film store.Film, t float64) (fr store.SeenFrame, requested, ok bo
 }
 
 func runFrames(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, nil)
+	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, []string{"sheet"})
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +245,13 @@ func runFrames(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	c.Note("scene %d: %d stills written, %d reused; they count as seen (cite them by seconds)", sc.Index, made, reused)
+	if _, ok := opts["sheet"]; ok {
+		base := film.Path(filepath.Join(dir, fmt.Sprintf("sheet_%08.3f-%08.3f", from, to)))
+		if res.Sheets, err = writeSheets(res.Stills, base); err != nil {
+			return nil, err
+		}
+		c.Note("scene %d: %s of the stills with their seconds (not citable: cite the stills)", sc.Index, plural(len(res.Sheets), "contact sheet"))
+	}
 	return res, nil
 }
 

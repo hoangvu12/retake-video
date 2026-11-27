@@ -18,7 +18,7 @@ type frameRun struct{ from, to, step float64 }
 func frameRuns(t *testing.T, p prepareOut, film string, scene int) []frameRun {
 	t.Helper()
 	re := regexp.MustCompile(regexp.QuoteMeta(fmt.Sprintf("retake-video frames %s %d", filepath.ToSlash(film), scene)) +
-		`(?: --from (\d+\.\d+) --to (\d+\.\d+))?(?: --step (\d+\.\d+))?(?:,|$| one after)`)
+		`(?: --from (\d+\.\d+) --to (\d+\.\d+))?(?: --step (\d+\.\d+))?(?: --sheet)?(?:,|$| one after)`)
 	var out []frameRun
 	for _, m := range re.FindAllStringSubmatch(strings.Join(p.Next, "\n"), -1) {
 		var r frameRun
@@ -82,7 +82,7 @@ func TestAChangingStretchRunningIntoASceneChangeIsFetchedDensely(t *testing.T) {
 	change := p.Scenes[1].Transition.From
 	var dense []frameRun
 	for _, r := range frameRuns(t, p, film, 1) {
-		if r.step > 0 {
+		if r.step > 1.5*f.Frame() { // not the every-frame run before each change
 			dense = append(dense, r)
 		}
 	}
@@ -110,10 +110,95 @@ func TestAChangingStretchRunningIntoASceneChangeIsFetchedDensely(t *testing.T) {
 	pc := prepare(t, e, cuts)
 	for _, sc := range pc.Scenes {
 		for _, r := range frameRuns(t, pc, cuts, sc.Index) {
-			if r.step > 0 {
+			if r.step > 1.5*testkit.FilmCuts.Frame() {
 				t.Errorf("cuts film: dense run %+v in scene %d", r, sc.Index)
 			}
 		}
+	}
+}
+
+// Short states just before a cut (a bracket flashing on, a ring shrinking)
+// fall between stills: every scene before a scene change gets a run
+// fetching every frame of its last 0.5 s, up to where the change begins.
+func TestTheLastHalfSecondOfEachSceneIsFetchedEveryFrame(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmCuts // cuts at 2 and 4 s, 25 fps
+	film := f.Path(t)
+	p := prepare(t, e, film)
+	for _, sc := range p.Scenes[:len(p.Scenes)-1] {
+		var every []frameRun
+		for _, r := range frameRuns(t, p, film, sc.Index) {
+			if r.step > 0 && r.step < 1.5*f.Frame() {
+				every = append(every, r)
+			}
+		}
+		if len(every) != 1 || !near(every[0].to, sc.End, 0.0005) || !near(every[0].from, sc.End-0.5, 0.0005) || !near(every[0].step, f.Frame(), 0.0005) {
+			t.Errorf("scene %d's every-frame runs %+v, want one over %.3f-%.3f a frame apart:\n%s", sc.Index, every, sc.End-0.5, sc.End, strings.Join(p.Next, "\n"))
+			continue
+		}
+		r := every[0]
+		out := testkit.JSON[framesOut](e, "frames", film, fmt.Sprint(sc.Index), "--from", fmt.Sprintf("%.3f", r.from), "--to", fmt.Sprintf("%.3f", r.to),
+			"--step", strconv.FormatFloat(r.step, 'f', -1, 64))
+		if n := len(out.Frames); n < 12 || n > 14 {
+			t.Errorf("scene %d: %d stills over its last 0.5 s, want every frame (12 or 13)", sc.Index, n)
+		}
+	}
+	// The last scene runs to the film's end, with no cut to miss.
+	for _, r := range frameRuns(t, p, film, len(p.Scenes)) {
+		if r.step > 0 {
+			t.Errorf("last scene: run %+v, want no every-frame run", r)
+		}
+	}
+	if task := readTask(t, p); !strings.Contains(task, "every frame") || !strings.Contains(task, "--sheet") {
+		t.Errorf("the task file should explain the every-frame runs and the contact sheet")
+	}
+}
+
+// frames --sheet tiles the run's stills into contact sheets, each still
+// with its seconds printed on it, so many stills are read at a glance. The
+// sheets are not citable: the stills are.
+func TestFramesSheetTilesTheStillsWithTheirSeconds(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmCuts.Path(t) // scene 2 is solid blue, 2-4 s
+	var out struct {
+		framesOut
+		Sheets []string `json:"sheets"`
+	}
+	e.MustRun("frames", film, "2", "--step", "0.04", "--sheet").Decode(t, &out)
+	n := len(out.Frames)
+	if n < 49 {
+		t.Fatalf("%d stills, want every frame of 2 s", n)
+	}
+	per := 0
+	for _, s := range out.Sheets {
+		img := decodeJPEG(t, s)
+		b := img.Bounds()
+		if b.Dx() < 4*240 || b.Dy() < 135 {
+			t.Errorf("sheet %s is %dx%d, want tiles at least 240 px wide in rows of 4 or more", s, b.Dx(), b.Dy())
+		}
+		// The first tile: blue in its middle, its seconds in white at its top left.
+		if !blueish(img) {
+			t.Errorf("sheet %s should show the blue stills", s)
+		}
+		white := false
+		for y := 0; y < 30 && !white; y++ {
+			for x := 0; x < 120 && !white; x++ {
+				r, g, bl, _ := img.At(x, y).RGBA()
+				white = r>>8 > 220 && g>>8 > 220 && bl>>8 > 220
+			}
+		}
+		if !white {
+			t.Errorf("sheet %s has no white label at its first tile's top left", s)
+		}
+		per++
+	}
+	if per < 2 || per > (n+24)/25+1 {
+		t.Errorf("%d sheets for %d stills, want them split into sheets of about 25", per, n)
+	}
+	if plain := testkit.JSON[struct {
+		Sheets []string `json:"sheets"`
+	}](e, "frames", film, "2"); len(plain.Sheets) != 0 {
+		t.Errorf("without --sheet: sheets %v, want none", plain.Sheets)
 	}
 }
 

@@ -29,7 +29,7 @@ type Claims struct {
 	// measured).
 	Sound   *analyze.Sound
 	Palette *analyze.Palette
-	// Before are the claims of the last claims run (nil: none), to tell
+	// Before are the claims last sent to the checker (nil: none), to tell
 	// which claims are new or changed since.
 	Before []ClaimKey
 }
@@ -64,12 +64,13 @@ type Claim struct {
 	// Refers says where the claim's stills are listed instead (an act's
 	// title stands on the stills of the beats in it).
 	Refers string
-	// Changed is true when the claim is new or changed since the last run.
+	// Changed is true when the claim is new or changed since the list last
+	// sent to the checker (see sameAs).
 	Changed bool
 }
 
-// ClaimKey is what identifies a claim from one claims run to the next: a
-// claim with another heading, field, text or cited times is a changed one.
+// ClaimKey is a claim as sent to the checker, to tell later whether it
+// changed (see Claim.sameAs).
 type ClaimKey struct {
 	Heading string   `json:"heading"`
 	Field   string   `json:"field"`
@@ -85,10 +86,6 @@ func (c Claim) Key() ClaimKey {
 	}
 	slices.Sort(at)
 	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at}
-}
-
-func (k ClaimKey) id() string {
-	return k.Heading + "\x00" + k.Field + "\x00" + k.Text + "\x00" + strings.Join(k.At, ",")
 }
 
 // List returns the draft's claims in the draft's order (see the comment on
@@ -153,18 +150,48 @@ func (c Claims) List(d Draft) []Claim {
 			cl.Refers = "no beat lies in this act"
 		}
 		for _, k := range in {
-			cl.At = append(cl.At, b.Beats[k].At...)
+			for _, t := range b.Beats[k].At {
+				if !slices.Contains(cl.At, t) {
+					cl.At = append(cl.At, t)
+				}
+			}
 		}
+		// Listed in claims-changed.md, where the beats may not be.
+		cl.Stills, cl.Missing = c.resolve(cl.At)
 		out = append(out, cl)
 	}
-	before := map[string]bool{}
-	for _, k := range c.Before {
-		before[k.id()] = true
-	}
 	for i := range out {
-		out[i].Changed = !before[out[i].Key().id()]
+		out[i].Changed = !slices.ContainsFunc(c.Before, out[i].sameAs)
 	}
 	return out
+}
+
+// section is the part of the draft a heading names, without its index or
+// times ("breakdown.beats[2] (4.000–6.000 s)" is "breakdown.beats"): a claim
+// keeps its section when beats are added or retimed around it.
+func section(heading string) string {
+	h, _, _ := strings.Cut(heading, " ")
+	if i := strings.Index(h, "["); i >= 0 {
+		h = h[:i]
+	}
+	return h
+}
+
+// sameAs says whether the claim is one sent before (k) unchanged: the same
+// words in the same field and section, still citing every still it cited
+// then. A claim citing more stills than before is unchanged; one that lost
+// a still is changed.
+func (c Claim) sameAs(k ClaimKey) bool {
+	if k.Text != c.Text || k.Field != c.Field || section(k.Heading) != section(c.Heading) {
+		return false
+	}
+	now := c.Key().At
+	for _, t := range k.At {
+		if !slices.Contains(now, t) {
+			return false
+		}
+	}
+	return true
 }
 
 // resolve gives, for each cited time, the paths of the stills of it still
@@ -270,8 +297,9 @@ func (c Claims) Markdown(d Draft) (string, []Claim) {
 	return c.render(claims, false), claims
 }
 
-// ChangedMarkdown renders the claims that are new or changed since the last
-// run (see Claims.Before), numbered as in claims.md.
+// ChangedMarkdown renders the claims that are new or changed since the list
+// last sent to the checker (see Claims.Before), numbered as in claims.md,
+// each heading with every still its claims need.
 func (c Claims) ChangedMarkdown(claims []Claim) string { return c.render(claims, true) }
 
 // rel is a still's path relative to the film folder, when it lies in it.
@@ -291,7 +319,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("# Claims to check: %s\n\n", c.Title)
 	if changedOnly {
-		p("Written by retake-video claims --changed from %s: only the claims new or changed since the last claims run, numbered as in %s. ", c.Draft, ClaimsFile)
+		p("Written by retake-video claims --changed from %s: only the claims new or changed since the list last sent to the checker (reworded, or citing fewer stills), numbered as in %s. ", c.Draft, ClaimsFile)
 	} else {
 		p("Written by retake-video claims from %s, word for word: one numbered claim per sentence of the draft's judgement. ", c.Draft)
 	}
@@ -313,7 +341,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 			head = cl.Heading
 			p("### %s\n\n", head)
 			switch {
-			case cl.Refers != "":
+			case cl.Refers != "" && !changedOnly:
 				p("- (%s)\n", cl.Refers)
 				last = nil
 			case len(cl.Stills) > 0 && slices.Equal(cl.Stills, last) && len(cl.Missing) == 0:

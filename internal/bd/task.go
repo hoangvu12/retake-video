@@ -135,8 +135,9 @@ const (
 // hook) and last (the end card) scenes whole and, in the others, each unseen
 // or changing stretch cut to the scene, stretches of a scene that overlap or
 // touch in one run. Any film gets a dense run (see RunsInto) before each
-// scene change a changing stretch runs into.
-func CloserLooks(duration float64, scenes []Scene, unseen []Unseen, changing []Changing) []Closer {
+// scene change a changing stretch runs into, and a run of every frame
+// (at fps) over the last EdgeSpan before each scene change (see edgeLooks).
+func CloserLooks(duration, fps float64, scenes []Scene, unseen []Unseen, changing []Changing) []Closer {
 	out := []Closer{}
 	n := len(scenes)
 	if n == 0 {
@@ -146,7 +147,7 @@ func CloserLooks(duration float64, scenes []Scene, unseen []Unseen, changing []C
 		for _, s := range scenes {
 			out = append(out, Closer{Scene: s.Index})
 		}
-		return append(out, denseLooks(scenes, changing)...)
+		return append(append(out, denseLooks(scenes, changing)...), edgeLooks(scenes, fps)...)
 	}
 	stretches := slices.Clone(unseen)
 	for _, c := range changing {
@@ -166,6 +167,7 @@ func CloserLooks(duration float64, scenes []Scene, unseen []Unseen, changing []C
 		out = append(out, Closer{Scene: n})
 	}
 	out = append(out, denseLooks(scenes, changing)...)
+	out = append(out, edgeLooks(scenes, fps)...)
 	slices.SortStableFunc(out, func(a, b Closer) int {
 		switch {
 		case a.Scene != b.Scene:
@@ -230,21 +232,28 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 		if c.Step > 0 {
 			runs[i] += fmt.Sprintf(" --step %g", c.Step)
 		}
+		if edgeRun(c) {
+			runs[i] += " --sheet"
+		}
 	}
 	which := "every scene: the film is under a minute"
 	if duration >= ShortFilm {
 		which = "each unseen or changing stretch, plus the first and last scenes whole for the hook and the end card"
 	}
-	if slices.ContainsFunc(closer, func(c Closer) bool { return c.Step > 0 }) {
+	if slices.ContainsFunc(closer, func(c Closer) bool { return c.Step > 0 && !edgeRun(c) }) {
 		which += fmt.Sprintf("; a run with --step %g fetches a still every 2 or 3 frames over the last %g s before a scene change that cuts off a changing stretch, where its text's last legible state is", DenseStep, DenseSpan)
+	}
+	if slices.ContainsFunc(closer, edgeRun) {
+		which += fmt.Sprintf("; a run with a one-frame --step fetches every frame of a scene's last %g s before its scene change, where short states (a mark flashing on, a ring shrinking) fall between stills: open them all, through its contact sheet", EdgeSpan)
 	}
 	return []string{
 		"Open and look at every frame in the task file's Frames table.",
 		"Before writing, look closer: run " + strings.Join(runs, ", then ") + ", one after another (" + which + "). " +
 			"A run can take over 2 minutes on a one-minute film: allow it a long timeout or run it in the background and wait. Its stdout is pure JSON (progress notes go to stderr): read it directly, without python or jq. " +
 			"Each run lists its `stills`, each an exact frame with its seconds and path; retake-video frames " + q + " <scene> --from <seconds> --to <seconds> does the same for one stretch of a scene. Open the stills inside the unseen and changing stretches, the dense ones and those of the hook and the end card; cite a still by its seconds exactly as printed. " +
+			"--sheet also tiles a run's stills into contact sheets (`sheets`: 25 stills a sheet, each with its seconds printed; not citable), to read many stills at a glance and open the ones you cite. " +
 			"For a move no still shows, retake-video clip " + q + " <scene> writes a silent MP4 (not citable).",
-		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look), and the height of every kind of main text, the first main title always.",
+		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look), and the height of every distinct line of main text, the first main title always.",
 		"Write the draft breakdown to " + draft + ", describing only what the cited stills show: camera moves only as the Camera table allows, every time named in a sentence shown by a cited still, every changing stretch and visible change of state in some beat, and acts at the title cards when there are two or more.",
 		"Blind re-check before validating: run retake-video claims " + q + ", which writes every claim with its cited still paths to " + claimsPath(draft) + ", and have a checker that sees only that list (pasted, or by its path) and the stills answer each claim confirmed, contradicted or not visible (the Blind re-check section has its brief). Rewrite every contradicted or not-visible claim to what the still shows, or move it to uncertainty; a rejected on-screen text is corrected, never dropped.",
 		"retake-video validate " + q + " — fix every error it lists and run it again until it passes; act on any warnings.",
@@ -333,7 +342,7 @@ func (t Task) Markdown() string {
 	p("- Film: `%s`\n- Film folder: `%s`\n- Write your draft to: `%s`\n\n", t.Video, t.Folder, t.Draft)
 
 	p("## Steps\n\n")
-	for i, s := range NextSteps(t.Film, t.Draft, t.Duration, CloserLooks(t.Duration, t.Scenes, t.Unseen, t.Changing)) {
+	for i, s := range NextSteps(t.Film, t.Draft, t.Duration, CloserLooks(t.Duration, t.FPS, t.Scenes, t.Unseen, t.Changing)) {
 		p("%d. %s\n", i+1, s)
 	}
 	p("\n")
@@ -404,7 +413,8 @@ func (t Task) Markdown() string {
 	p("`--ground #rrggbb` names the ground when the thing fills most of the crop (a white window on a near-white ground, a white phone on violet) and the box comes out around the wrong side. ")
 	p("Run it on the seconds of a still you cite. The frame becomes citable at the `seconds` it prints: cite it as printed.\n\n")
 	p("- Every size, extent or position claim (fills, spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers from `content` (\"spans 36–64 %% of the width\" is `x` to `x`+`w`); no size word (fills, small, large) without a measured number. ")
-	p("Type size: measure it for every kind of main text, the first main title always. Crop around one line with a margin on every side, check `clipped`, and `content.h` is its height in %% of the frame: the cap height on capitals; on a mixed-case line whose box takes in ascenders, call it \"ascender to baseline\", not cap height. ")
+	p("Type size: measure it for every distinct line of main text, the first main title always. Crop around one line with a margin on every side, check `clipped`, and `content.h` is its height in %% of the frame: the cap height on capitals; on a mixed-case line whose box takes in ascenders, call it \"ascender to baseline\", not cap height. ")
+	p("`content.lines` lists each line of text in the box (`y`, `h` to its baseline, and `descender`, how far its g, p and y reach below): a line's type size is its `lines[].h`, descenders left out, and a box over several lines (its note says so) is no line's size. ")
 	p("Glow and blur make `content.h` too large: on glowing type, crop a single clean capital, measure it twice, and give the smaller of two readings. A crop through letters that touch or glow comes back clipped at the left and right: its `h` still stands as the cap height.\n")
 	p("- Every hex for one element comes from `look --crop` on that element: its `dominant` on a crop that holds mostly that element (for type, a crop inside a heavy stroke). The measured palette below describes the overall ground and mood, never one element.\n")
 	p("- Every quote of small text comes from a `look` crop on it. Keep every spelling exactly as on screen, unusual ones too (\"Let's goo!\").\n\n")
@@ -482,12 +492,12 @@ func (t Task) Markdown() string {
 	p("Moments inside a beat (a line landing, a zoom, a flash) go in its `shot`, not in beats of their own. ")
 	p("Beats start on the scene changes in the table above. A content change within about 1 s before or after a scene change still starts its beat on the scene change; describe the lead-in in the neighbouring beat's `shot`. ")
 	p("A beat starts elsewhere only for a clear new purpose inside a long scene, and then on the time of a still you cite. ")
-	p("A beat may run across a scene change when the film's action carries across it. A still exactly on the edge between two beats belongs to the beat that starts there, and is never cited in both. ")
+	p("A beat may run across a scene change when the film's action carries across it. A still exactly on the edge between two beats belongs to the beat that starts there; the beat ending there may cite it too, for its on-screen text's last state only. A beat may also cite the nearest still before its start, as the still at a of a \"between a and b s\" claim. ")
 	p("Every changing stretch and every visible change of state (a title's colour flashing, a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills before and after it.\n")
 	p("- `beats[].shot`: framing, subject, motion, and how the scene changes, by the kind the Scenes table gives it: never write \"cut\" unless the table says cut, and give a dissolve or crossfade its from–to seconds and the pictures it leaves and lands on. ")
 	p("A change runs before the new scene's start, so describe it, citing its mid-change still, in the beat that ends there. An uncertain change (kind `change`, or confidence under %.1f) is described by what its mid-change still shows and called uncertain. ", SureKind)
 	p("Camera moves (pan, tilt, push-in, pull-out, hold) come from the Camera table, not from the stills: a `layer` row is described as what moves and what holds, an `unclear` row gets no camera move, and a push-in or pull-out is quoted only when `look` shows its subject's size change.\n")
-	p("- When something happens (appears, turns black, lands, leaves): every time named in a sentence (\"cards at 0, 10.5 and 21 s\") is shown by a cited still. Fetch stills on both sides of it and write \"between a and b s\", with the still at a showing it absent, or write \"by a s\" only when a is the first still of the scene that shows it. ")
+	p("- When something happens (appears, turns black, lands, leaves): every time named in a sentence (\"cards at 0, 10.5 and 21 s\") is shown by a cited still. Fetch stills on both sides of it and write \"between a and b s\", with the still at a showing it absent, or write \"by a s\" only when a is the first still of the scene that shows it and a cited still lies within %g s before it. ", ByWindow)
 	p("Time something fading in at the first still where it is fully there. Never imply it started at the first still you happened to have.\n")
 	p("- `beats[].purpose`: one of %s.\n", codeList(Purposes))
 	p("- `beats[].onScreenText`: every legible main text in that beat (headlines, prompts, card titles, notification lines) as a string, several joined with \"; \", or `null` when there is no text. Every main text on screen appears in some beat's `onScreenText`. ")
@@ -495,7 +505,7 @@ func (t Task) Markdown() string {
 	p("Quote each line complete, from the still where it is complete (for typed text, find it with `frames` on the changing stretch), with its exact spelling. ")
 	p("Text that changes (typing on, counting) is quoted at its last legible state, from the latest still that shows it (the dense `--step` stills before a scene change); a line the film never completes is quoted as far as it gets and marked \"(never completes)\". ")
 	p("When the checker rejects a text, correct it to what the still shows; never drop it. If a spelling stays unsure (a space you can't settle), quote the best reading and add an `uncertainty` entry for it.\n")
-	p("- `typeTreatment.description`: fonts, case, weight, colour, position, and the height in %% of the frame of every kind of main text (title, line, label), the first main title always, each measured with `look` on a cited still (cap height, or \"ascender to baseline\" on mixed case).\n")
+	p("- `typeTreatment.description`: fonts, case, weight, colour, position, and the height in %% of the frame of every distinct line of main text (title, line, label), the first main title always, each measured with `look` on a cited still (cap height, or \"ascender to baseline\" on mixed case).\n")
 	p("- `colourAndGround.description`: the grounds and accents you see and how they change; the overall ground and mood with hex values from the measured palette, any single element's hex from `look` on it.\n")
 	p("- `endCard`: `present: true` when the film closes on a held brand sign-off (a wordmark, a logo alone, or a lockup of logo and line): a held emblem or logo alone, even without words, is `present: true`. The description says which, ")
 	p("and what it lacks (e.g. \"logo only, no line or link\"). `present: false` when the film ends with no held sign-off, a wordmark seen only while the camera still moves included; the description then says what the last shot shows.\n")
@@ -512,11 +522,14 @@ func (t Task) Markdown() string {
 		"`breakdown.summary` starts with exactly: " + t.Opening,
 		"Every claim carries a non-empty `at`: `structure`, `hook`, every beat, `typeTreatment`, `colourAndGround`, `endCard` and every `borrow` item. (`uncertainty` entries have none.)",
 		fmt.Sprintf("Every `at` value is the time of a frame you were given: one listed above, or one fetched with `retake-video frames`, within %g s. Write times with 3 decimals as listed. No `at` list names the same time twice.", AtTolerance),
-		"Every beat's `at` values lie inside its own `[startSeconds, endSeconds]`.",
+		"Every beat's `at` values lie inside its own `[startSeconds, endSeconds]`, or are the nearest still before its start (the still at a of a \"between a and b s\").",
 		fmt.Sprintf("Beats are in time order, each ends after it starts, each starts where the previous ends (no gap, no overlap), the first starts at 0 and the last ends at the film's end, %s s; all within %g s.", secs(t.Duration), EdgeTolerance),
 		"Every beat's `purpose` is one of " + codeList(Purposes) + ".",
 		fmt.Sprintf("There are %d to %d acts, each with a title, in order, contiguous, from 0 to %s s, within %g s.", MinActs, MaxActs, secs(t.Duration), EdgeTolerance),
 		"`model` is a non-empty string.",
+		"With text on screen, `typeTreatment.description` gives at least one height in % of the frame.",
+		fmt.Sprintf("An onset (\"from X s\", \"appears at X s\", \"arrives at X s\", \"by X s\") is dated at a still only when its field cites the still just before X in the same scene (sampled or fetched) or an earlier one of that scene, or the sentence says \"between a and X s\": otherwise the thing may already show there. "+
+			"Open that still: cite the earliest still that shows the thing, or write \"between a and X s\" and cite both. A \"by X s\" also needs a cited still within %g s before X in its scene (unless the scene starts within %g s of X): fetch one with `frames`.", ByWindow, ByWindow),
 	}
 	for i, r := range rules {
 		p("%d. %s\n", i+1, r)
@@ -524,11 +537,11 @@ func (t Task) Markdown() string {
 	p("\n`validate` also prints `warnings`, which don't fail the draft. Act on each, then validate again:\n\n")
 	p("- More than %g beats per scene (over %d here): the beats are finer than scene-level units of purpose; merge them as the warning says.\n",
 		BeatsPerScene, int(BeatsPerScene*float64(len(t.Scenes))))
-	p("- Too few type sizes: give the height, as a %% of the frame's height, of each kind of main text (up to %d), the first main title always, each measured with `look`.\n", TypeSizes)
+	p("- Too few type sizes: give the height, as a %% of the frame's height, of each distinct line of main text (up to %d), the first main title always, each measured with `look` (`content.lines[].h`); lines sharing a style may share a size when the description says so (\"all four title cards 5.4 %%\").\n", TypeSizes)
 	p("- `endCard.present` false while the film's last picture holds still: look at the stills there. A held logo, wordmark or emblem, with or without words, is `present: true`; otherwise say in the description what the held picture is.\n")
 	p("- An uncertain scene change named as a sure kind: say \"uncertain\" in that sentence, or add an `uncertainty` entry naming its time, and describe what the mid-change still shows.\n")
-	p("- An onset (\"from X s\", \"appears at X s\", \"by X s\") dated at the earliest still its field cites while an uncited still earlier in the same scene exists: open that still; cite the earliest still that shows the thing, or write \"between a and X s\" and cite both. A beat may cite the nearest still before its start for this.\n")
-	p("- Text quoted in a changing stretch from a still earlier than the stretch's last: quote the text's last legible state, cited at the still that shows it.\n\n")
+	p("- Text quoted in a changing stretch while a later still of the stretch in its beat (or the next beat's first still) is cited nowhere: open it; quote the text's last legible state and cite the still that shows it, or cite that still in the beat when the text is unchanged or gone.\n")
+	p("- An `uncertainty` entry parking text as \"not transcribed\", \"not quoted\" or \"too small to read\": crop it with `look --crop` on a cited still and quote it in its beat; keep the entry only if the crop can't be read either.\n\n")
 
 	p("## Writing honestly\n\n")
 	p("- Describe only what the cited still shows, and cite it. Write each claim with that still open, not from memory of it. A claim about a moment you did not see is a guess: put it in `uncertainty` or look closer first.\n")
@@ -547,7 +560,7 @@ func (t Task) Markdown() string {
 	p("Without helpers, be the checker yourself in a fresh step: put the draft aside and reread only the claims list and the brief, opening every still it lists.\n")
 	p("3. Each claim comes back confirmed, contradicted or not visible. Rewrite every contradicted or not-visible claim to what the still shows, cite a still that shows it, or move it to `uncertainty`, and fix the draft to match. ")
 	p("A rejected on-screen text stays in `onScreenText`, corrected to what the still shows; if its spelling stays unsure, quote the best reading and add an `uncertainty` entry. ")
-	p("Run `claims --changed` and have only the rewritten claims checked: it also writes `%s` beside claims.md, with the claims new or changed since the last `claims` run, numbered as in claims.md. ", ChangedFile)
+	p("Run `claims --changed` and have only the rewritten claims checked: it also writes `%s` beside claims.md, with the claims reworded or citing fewer stills since the list last sent to the checker (a plain `claims` run keeps that list), numbered as in claims.md, each with every still it needs. ", ChangedFile)
 	p("Repeat until every claim left is confirmed. Then run `validate`.\n\n")
 	p("The checker's brief:\n\n```text\n%s```\n", CheckerBrief)
 	return b.String()

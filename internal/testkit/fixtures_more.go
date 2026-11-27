@@ -49,6 +49,19 @@ func bursts(n, k int, start, gap, step float64) string {
 	return b.String()
 }
 
+// FilmTypeLines: a still dark 640x360 card with two lines of white type
+// in one face and size (48 px Arial): "TYPE" (capitals) from y 60 px and
+// "Typography" (mixed case, with descenders) from y 160 px, both from x 40
+// px. A crop around both holds two lines; the second line's cap height
+// (ascender to baseline) matches the first's, its descenders below.
+var FilmTypeLines = Film{
+	Name: "type-lines", Duration: 4, FPS: 25, HasAudio: true,
+	video: "color=c=0x101418:s=640x360:r=25:d=4" +
+		",drawtext=fontfile=" + fontFile + ":text='TYPE':fontsize=48:fontcolor=white:x=40:y=60" +
+		",drawtext=fontfile=" + fontFile + ":text='Typography':fontsize=48:fontcolor=white:x=40:y=160[v]",
+	audio: steady(4),
+}
+
 // FilmGlowType: a still dark card with a bar of glowing white type: a word
 // whose capitals touch, drawn as one white bar 240 px wide and 40 px tall
 // (22.22 % of the height) at (40, 70), with a soft glow around it (as
