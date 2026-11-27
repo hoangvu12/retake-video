@@ -9,7 +9,8 @@ This project includes work adapted from posts.design's MCP repository
   (skills/remake, skills/rebuild, skills/launch-video-direction), adapted from
   https://github.com/posts-design/mcp/tree/main/skills and changed to call
   retake-video instead of the posts.design MCP server, with playbooks and
-  credit steps removed.
+  credit steps removed. Each of those skill folders also carries this
+  license in its own LICENSE file.
 - The scene detection in internal/analyze, which starts from the hard-cut and
   soft-boundary method of posts.design's breakdown kit
   (https://github.com/posts-design/mcp/tree/main/breakdown, py/analyse.py)
