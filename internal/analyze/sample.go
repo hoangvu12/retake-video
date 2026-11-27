@@ -1,8 +1,10 @@
 package analyze
 
 import (
+	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/hoangvu12/retake-video/internal/ff"
 	"github.com/hoangvu12/retake-video/internal/store"
@@ -19,11 +21,14 @@ import (
 // budget, and short states may go past it by shortOver of it (10%).
 //
 // Every scene start gets a frame first (or a sharper view of the same
-// picture within SampleSnap). Then every short state the frames so far
-// don't show gets one: a picture shown for ShortState seconds or less that
-// rises and falls (a box or brackets flashing up for a few frames just
-// before a cut), which the gap rule would otherwise keep from ever being
-// picked; such a frame may sit ShortGap from another. The rest are picked one
+// picture within SampleSnap), and every transition longer than a few frames
+// one in its middle. Then every short state the frames so far don't show
+// gets one: a picture shown for ShortState seconds or less that rises and
+// falls (a box or brackets flashing up for a few frames just before a cut),
+// which the gap rule would otherwise keep from ever being picked; and so do
+// the most changed states in the last lastSeconds before each scene change
+// (a ring shrinking, a black frame, ended by the cut). Such a frame may sit
+// ShortGap from another. The rest are picked one
 // at a time where the picture differs most (rgb32x18 distance, the mean or
 // the most any one cell moved, so small text appearing counts) from the
 // picked frame before it, and from the one after it when there is one (the
@@ -40,9 +45,9 @@ import (
 // sampled twice.
 //
 // Separately from unseen stretches (over UnseenOver with no frame, whatever
-// happens in them), ChangingStretches marks where the picture kept changing
-// locally between two sampled frames, so something on screen there was
-// never sampled.
+// happens in them), ChangingStretches marks where things kept arriving on
+// screen between two sampled frames, so a state there was never sampled
+// (see edges.go).
 const (
 	SampleRate = 0.9
 	SampleMin  = 8
@@ -67,22 +72,29 @@ const (
 	shortMost = 0.25
 	shortOver = 0.1
 
+	// The last lastSeconds before a scene change (before its transition
+	// begins) get up to lastMost frames of their own, each on the frame
+	// that differs most from the picked frames either side and from the
+	// frame just before those lastSeconds, when that is
+	// lastMin or more (change's scale: a small thing changing on a held
+	// picture reaches 6) and lastOver times how far the whole picture moved
+	// over the lastSeconds before (Dist: a shot that keeps moving up to the
+	// cut has no state of its own there). They share the short states'
+	// allowance.
+	lastSeconds = 0.3
+	lastMost    = 2
+	lastMin     = 4.5
+	lastOver    = 2.0
+
+	// transitionMin: a transition this many frames long or more gets a frame
+	// in its middle.
+	transitionMin = 3
+
 	// A pick on a picture changing locally moves to where the change stops
 	// (the picture then holds settleHold seconds, or the scene ends), if
 	// that is within settleAhead seconds.
 	settleAhead = 1.5
 	settleHold  = 0.3
-
-	// ChangingLong: a local change going on this long (seconds) between two
-	// sampled frames marks the stretch changing even as one step. Steps are
-	// separate when the picture holds changingHold seconds between them. A
-	// change in localShare of the cells or more, or moving the whole
-	// picture's mean by localMove or more in a frame, is not local: a moving
-	// shot moves it by several, UI arriving on a held screen by under one.
-	ChangingLong = 0.5
-	changingHold = 0.1
-	localShare   = 0.25
-	localMove    = 2.0
 
 	// noveltyMin is the least picture distance (0..255, rgb at 32x18) from
 	// the frame before that is worth a frame. Encoder noise on a still
@@ -114,14 +126,25 @@ func Budget(dur float64) int {
 	return max(SampleMin, min(SampleMax, int(math.Round(SampleRate*dur))))
 }
 
-// Sharpness returns, per analysed frame, the variance of the Laplacian of
-// its grey picture: higher is sharper.
-func (m *Measure) Sharpness(f store.Film) ([]float64, error) {
+// Detail returns, per analysed frame, the variance of the Laplacian of its
+// grey picture (higher is sharper), and keeps its edge map (see edges.go)
+// for ChangingStretches. Both come from one decode: the frame at edgeW×edgeH
+// above the same frame at sharpW×sharpH.
+func (m *Measure) Detail(f store.Film) ([]float64, error) {
 	out := make([]float64, m.Frames)
-	err := ff.EachFrameAt(f.Video, m.FPS, sharpW, sharpH, 1, func(i int, g []byte) {
-		if i < len(out) {
-			out[i] = laplacianVariance(g, sharpW, sharpH)
+	m.edges = make([]float32, m.Frames*edgeCells)
+	vf := fmt.Sprintf("fps=%s,split[a][b];[a]scale=%d:%d[e];[b]scale=%d:%d,pad=%d:%d[s];[e][s]vstack",
+		strconv.FormatFloat(m.FPS, 'f', -1, 64), edgeW, edgeH, sharpW, sharpH, edgeW, sharpH)
+	err := ff.EachFrame(f.Video, vf, edgeW, edgeH+sharpH, 1, func(i int, g []byte) {
+		if i >= m.Frames {
+			return
 		}
+		s := make([]byte, sharpW*sharpH)
+		for y := range sharpH {
+			copy(s[y*sharpW:(y+1)*sharpW], g[(edgeH+y)*edgeW:])
+		}
+		out[i] = laplacianVariance(s, sharpW, sharpH)
+		edgeMap(g[:edgeW*edgeH], m.edges[i*edgeCells:(i+1)*edgeCells])
 	})
 	return out, err
 }
@@ -194,18 +217,74 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 		add(0)
 	}
 
-	// A frame inside every short state the frames so far don't show, most
-	// distinct first, up to shortMost of the budget. They may go past the
-	// budget by shortOver of it; past that they take frames from the rest.
 	shortGapF := int(math.Ceil(ShortGap*fps - 1e-9))
+	nearPick := func(i int) bool {
+		return slices.ContainsFunc(picked, func(p int) bool { return abs(i-p) < shortGapF })
+	}
+	// One frame in the middle of every transition longer than a few frames,
+	// so what it passes through (a plain ground, a blur) is seen; then on
+	// the most changed state in the last lastSeconds before each scene
+	// change; then a frame inside every short state the frames so far don't
+	// show, most distinct first. These are short states all, up to shortMost
+	// of the budget together. They may go past the budget by shortOver of
+	// it; past that they take frames from the rest.
 	maxShort := int(math.Ceil(shortMost * float64(budget)))
 	shorts := 0
+	for _, s := range scenes {
+		start := m.clamp(int(math.Round(s.Start * fps)))
+		if s.Kind == "" || s.Kind == KindCut || start-s.first < transitionMin {
+			continue
+		}
+		if mid := (s.first + start) / 2; !nearPick(mid) {
+			add(mid)
+			shorts++
+		}
+	}
+	lastF := int(math.Round(lastSeconds * fps))
+	for _, s := range scenes[min(1, len(scenes)):] {
+		end := s.first // the change begins here
+		if s.Kind == KindCut || s.Kind == "" {
+			end = m.clamp(int(math.Round(s.Start * fps)))
+		}
+		from := max(1, end-lastF)
+		least := max(lastMin, lastOver*m.Dist(from-1-lastF, from-1))
+		for range lastMost {
+			if shorts == maxShort {
+				break
+			}
+			// The frame that differs most from the picked frames either
+			// side of it, and from the picture as the stretch began (so
+			// something changed in it).
+			best, bestD := -1, least
+			for j := from; j < end; j++ {
+				if nearPick(j) {
+					continue
+				}
+				k, _ := slices.BinarySearch(picked, j)
+				d := m.change(from-1, j)
+				if k > 0 {
+					d = min(d, m.change(picked[k-1], j))
+				}
+				if k < len(picked) {
+					d = min(d, m.change(picked[k], j))
+				}
+				if d >= bestD {
+					best, bestD = j, d
+				}
+			}
+			if best < 0 {
+				break
+			}
+			add(best)
+			shorts++
+		}
+	}
 	for _, spike := range m.shortStates() {
 		if shorts == maxShort {
 			break
 		}
 		for _, i := range spike {
-			if !slices.ContainsFunc(picked, func(p int) bool { return abs(i-p) < shortGapF }) && m.novel(picked, i) {
+			if !nearPick(i) && m.novel(picked, i) {
 				add(i)
 				shorts++
 				break
@@ -462,81 +541,6 @@ func (m *Measure) novel(picked []int, i int) bool {
 		return false
 	}
 	return true
-}
-
-// Changing is a stretch between sampled frames where the picture kept
-// changing locally, so it showed something no sampled frame shows: worth a
-// closer look. Its ends are sampled frames or the film's ends (seconds, to
-// the millisecond), with the indexes of the scenes it overlaps.
-type Changing struct {
-	From, To float64
-	Scenes   []int
-}
-
-// ChangingStretches lists the stretches between the picked frames (analysis
-// frame indexes, sorted), and from the film's start and to its end, where the
-// picture changed locally (some 32x18 cell by localMin or more, while under
-// localShare of the cells did and the whole moved under localMove) in two or
-// more separate steps, so at least one state between was never sampled
-// (squares arriving one by one, a countdown, chat bubbles), or in one step
-// lasting ChangingLong or more (text typing on, an element sliding in).
-// Changes across the picture (cuts, moving shots) don't count. Steps are
-// separate when the picture holds for changingHold between them. Stretches
-// that meet are joined.
-func (m *Measure) ChangingStretches(picks []int, scenes []Scene) []Changing {
-	n, fps := m.Frames, m.FPS
-	holdF := max(1, int(math.Round(changingHold*fps)))
-	longF := int(math.Round(ChangingLong * fps))
-	edges := append(append([]int{0}, picks...), n)
-	sec := func(i int) float64 { return math.Round(float64(i)/fps*1000) / 1000 }
-	var out []Changing
-	for k := 1; k < len(edges); k++ {
-		a, b := edges[k-1], min(edges[k], n-1)
-		steps, longest := 0, 0
-		for j := a; j < b; {
-			if m.cellDist(j, j+1) < localMin {
-				j++
-				continue
-			}
-			// One step: changes with holds under holdF between them.
-			from, local, quiet := j, true, 0
-			for ; j < b && quiet < holdF; j++ {
-				if m.cellDist(j, j+1) < localMin {
-					quiet++
-					continue
-				}
-				quiet = 0
-				if m.Dist(j, j+1) >= localMove || m.cellCover(j, j+1) >= localShare {
-					local = false
-				}
-			}
-			if local {
-				steps++
-				longest = max(longest, j-quiet-from)
-			}
-		}
-		if steps < 2 && longest < longF {
-			continue
-		}
-		from, to := sec(a), sec(edges[k])
-		if edges[k] == n {
-			to = math.Round(m.Duration()*1000) / 1000
-		}
-		if len(out) > 0 && out[len(out)-1].To == from {
-			out[len(out)-1].To = to
-		} else {
-			out = append(out, Changing{From: from, To: to})
-		}
-	}
-	for i := range out {
-		out[i].Scenes = []int{}
-		for _, s := range scenes {
-			if s.Start < out[i].To-1e-6 && s.End > out[i].From+1e-6 {
-				out[i].Scenes = append(out[i].Scenes, s.Index)
-			}
-		}
-	}
-	return out
 }
 
 // Unseen is a stretch of film longer than UnseenOver with no sampled frame,

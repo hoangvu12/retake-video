@@ -52,6 +52,7 @@ type Measure struct {
 
 	rgb    []byte    // n frames of 32x18 rgb24, in rgb32x18.bin
 	levels []float64 // burst levels per diff, computed on first use
+	edges  []float32 // per frame, edgeCells edge shares, from Detail (not cached)
 }
 
 const (
@@ -186,6 +187,35 @@ func (m *Measure) Dist(i, j int) float64 {
 }
 
 func (m *Measure) clamp(i int) int { return max(0, min(m.Frames-1, i)) }
+
+// The film's own frame grid. Analysis frames sit on it (the analysis rate
+// is the film's rate divided by a whole number), and every still the CLI
+// writes is one frame of it, labelled with that frame's time.
+
+// SourceFPS is the film's own frame rate.
+func (m *Measure) SourceFPS() float64 {
+	if m.Info.FPS > 0 {
+		return m.Info.FPS
+	}
+	return m.FPS
+}
+
+// SourceFrame is the film's frame nearest t seconds, within the analysed
+// film.
+func (m *Measure) SourceFrame(t float64) int {
+	fps := m.SourceFPS()
+	last := int(math.Floor(float64(m.Frames-1)/m.FPS*fps + 1e-6))
+	return max(0, min(last, int(math.Round(t*fps))))
+}
+
+// FrameSeconds is the time of the film's frame k, to the millisecond: the
+// label of its still.
+func (m *Measure) FrameSeconds(k int) float64 {
+	return math.Round(float64(k)/m.SourceFPS()*1000) / 1000
+}
+
+// SourceFrameOf is the film's frame that analysis frame i shows.
+func (m *Measure) SourceFrameOf(i int) int { return m.SourceFrame(float64(i) / m.FPS) }
 
 // Duration is the length of the decoded film, n/fps.
 func (m *Measure) Duration() float64 { return float64(m.Frames) / m.FPS }

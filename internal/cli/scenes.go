@@ -44,8 +44,26 @@ type sceneItem struct {
 	End       float64 `json:"end"`
 	Seconds   float64 `json:"seconds"`
 	OpensWith string  `json:"opensWith"`
-	Stills    []still `json:"stills"`
-	Beats     []any   `json:"beats"`
+	// Transition is how the scene comes in; null for the first scene.
+	Transition *transition `json:"transition"`
+	Stills     []still     `json:"stills"`
+	Beats      []any       `json:"beats"`
+}
+
+// transition is how a scene comes in: kind is cut, dissolve (through a
+// plain ground), crossfade, whip or push; from is where the change begins,
+// to where the new picture has settled (the scene's start).
+type transition struct {
+	Kind string  `json:"kind"`
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
+}
+
+func transitionOf(s analyze.Scene) *transition {
+	if s.Kind == "" {
+		return nil
+	}
+	return &transition{Kind: s.Kind, From: round(s.From, 3), To: round(s.To, 3)}
 }
 
 type scenesResult struct {
@@ -120,7 +138,7 @@ func sceneItems(scenes []analyze.Scene, frames []bd.Frame) []sceneItem {
 	for _, s := range scenes {
 		item := sceneItem{
 			Index: s.Index, Start: round(s.Start, 3), End: round(s.End, 3), Seconds: round(s.End-s.Start, 2),
-			OpensWith: s.OpensWith, Stills: []still{}, Beats: []any{},
+			OpensWith: s.OpensWith, Transition: transitionOf(s), Stills: []still{}, Beats: []any{},
 		}
 		for _, fr := range frames {
 			if fr.Seconds >= item.Start-0.0005 && fr.Seconds < item.End-0.0005 {

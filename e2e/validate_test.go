@@ -477,12 +477,12 @@ func TestValidateBeforePreparingOrWritingSaysWhatToDo(t *testing.T) {
 
 func TestAFrameFetchedWithFramesBecomesCitable(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
-	// 2.25 s is a quarter second into scene 2: not sampled, but `frames 2`
-	// gives it.
+	// 2.24 s (frame 56 at 25 fps, the frame nearest 2.25) is a quarter
+	// second into scene 2: not sampled, but `frames 2` gives it.
 	b := beatAt(d, 1)
-	b["at"] = append(b["at"].([]any), 2.25)
+	b["at"] = append(b["at"].([]any), 2.24)
 	writeDraft(t, p, d)
-	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[1]", "2.250")
+	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[1]", "2.240")
 
 	fr := testkit.JSON[framesOut](e, "frames", film, "2")
 	v := testkit.JSON[validateOut](e, "validate", film)
@@ -492,12 +492,12 @@ func TestAFrameFetchedWithFramesBecomesCitable(t *testing.T) {
 	}
 	found := false
 	for _, fi := range c.FrameImages {
-		if fi.Seconds == 2.25 {
+		if fi.Seconds == 2.24 {
 			found = slices.ContainsFunc(fr.Frames, func(f frameOut) bool { return f.Path == fi.URL })
 		}
 	}
 	if !found {
-		t.Errorf("frame images %+v should hold the fetched still at 2.250", c.FrameImages)
+		t.Errorf("frame images %+v should hold the fetched still at 2.240", c.FrameImages)
 	}
 }
 
@@ -531,8 +531,11 @@ func evenBeats(d map[string]any, n int, dur float64) {
 
 func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
+	var fetched []float64
 	for _, sc := range []string{"1", "2", "3"} {
-		e.MustRun("frames", film, sc)
+		for _, fr := range testkit.JSON[framesOut](e, "frames", film, sc).Frames {
+			fetched = append(fetched, fr.Seconds)
+		}
 	}
 	// FilmCuts has 3 scenes: 7 beats is within 2.5 per scene, 8 is not.
 	for _, tc := range []struct {
@@ -541,16 +544,12 @@ func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
 	}{{7, false}, {8, true}} {
 		t.Run(strconv.Itoa(tc.beats), func(t *testing.T) {
 			evenBeats(d, tc.beats, p.Video.DurationSeconds)
-			if tc.beats == 7 {
-				// 6/7 s steps don't land on quarter seconds: cite the
-				// nearest fetched still inside each beat instead.
-				for i, b := range beats(d) {
-					s := b.(map[string]any)["startSeconds"].(float64)
-					b.(map[string]any)["at"] = []any{float64(int(s*4)+1) / 4}
-					if i == 0 {
-						b.(map[string]any)["at"] = []any{0.0}
-					}
-				}
+			// 6/7 s and 0.75 s steps don't land on frames of a 25 fps film:
+			// cite the first fetched still inside each beat instead.
+			for _, b := range beats(d) {
+				s := b.(map[string]any)["startSeconds"].(float64)
+				i := slices.IndexFunc(fetched, func(x float64) bool { return x >= s-1e-9 })
+				b.(map[string]any)["at"] = []any{fetched[i]}
 			}
 			writeDraft(t, p, d)
 			var v struct {

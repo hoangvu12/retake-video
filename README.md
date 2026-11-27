@@ -73,22 +73,26 @@ Prints the config file, the work folder, and where the work folder setting comes
 
 ### `retake-video scenes <film>`
 
-Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`. Each scene has `index` (starting at 1), `start`, `end`, `seconds`, `opensWith` (`start`, `cut` or `transition`) and `stills` (once the film has been prepared with `breakdown`, the frames sampled in that scene as `{time, url}`; empty before). Scenes begin at hard cuts and at transitions (whips, light streaks, morphs, push-ins that land on a new picture). Changes closer than 0.75 s are merged, and scenes shorter than 0.5 s are folded into the next, so a title popping on or a two-frame flash never becomes its own scene. The measurements are cached in the film's folder.
+Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`. Each scene has `index` (starting at 1), `start`, `end`, `seconds`, `opensWith` (`start`, `cut` or `transition`), `transition` (null for the first scene, else `{kind, from, to}`: `kind` is `cut`, `dissolve` (through a plain ground), `crossfade`, `whip` or `push`, and `from`..`to` is the change from where it begins to where the new picture settles) and `stills` (once the film has been prepared with `breakdown`, the frames sampled in that scene as `{time, url}`; empty before). Scenes begin at hard cuts and at transitions (whips, light streaks, morphs, push-ins that land on a new picture). Changes closer than 0.75 s are merged, and scenes shorter than 0.5 s are folded into the next, so a title popping on or a two-frame flash never becomes its own scene. The measurements are cached in the film's folder.
 
-### `retake-video frames <film> <scene>`
+### `retake-video frames <film> <scene> [--from <seconds>] [--to <seconds>]`
 
-Writes 960 px stills a quarter second apart across one scene and lists them as `{seconds, path, width, height}`. These stills count as frames the agent has seen, so a breakdown may cite them.
+Writes 960 px stills a quarter second apart across one scene, or only across `--from`..`--to` within it (both ends included), and prints `{scene, start, end, stills: [{seconds, path}]}` with full paths. Each still is the exact film frame its `seconds` names (the frame's own time, to the millisecond). Where a sampled frame already shows that frame, its path is given instead of writing a copy. These stills count as frames the agent has seen, so a breakdown may cite them.
+
+### `retake-video look <film> <seconds> [--crop x,y,w,h] [--grid]`
+
+Writes one full-resolution still of the film frame nearest `<seconds>` into the film's `look/` folder and prints `{seconds, path, width, height, crop, content, mean, dominant}`. `seconds` is that frame's exact time: cite it. `--crop` keeps only a box given in % of the frame (`x,y,w,h`, so `0,80,50,20` is the bottom-left strip), at the film's full resolution: use it to read small text. `--grid` draws a labelled line at every 10% of the frame. `content` is the box (in % of the frame) around everything that stands out from the dominant colour, so its `h` gives the cap height of a line of text alone in a crop; `mean` and `dominant` are hex colours of the still (or crop). The frame counts as seen, so a breakdown may cite it.
 
 ### `retake-video clip <film> <scene>`
 
 Writes a silent MP4 of one scene and prints its path. Use it to study a move that stills can't show.
 
-### `retake-video breakdown <film>`
+### `retake-video breakdown <film> [--full]`
 
 Returns the film's direction breakdown, like posts.design's `get_video_breakdown`. The `state` field tells you which case you got:
 
 - **`ready`:** a checked breakdown exists, and this is it: the contents of `breakdown.json` in the film's folder (see `validate`). If `draft.json` was changed after the last pass (or the film was sampled again), the checked file no longer stands: it is removed, a note says to run `validate` again, and you get `needs-writing`.
-- **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the measured colour palette (up to 8 dominant colours as hex with their share of the picture, and up to 4 per scene; also in the output as `palette` and kept in the checked breakdown), the format and the rules. The output gives the paths to the task file, the frames and the draft to write, along with the next steps.
+- **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the measured colour palette (up to 8 dominant colours as hex with their share of the picture, and up to 4 per scene; also in the output as `palette` and kept in the checked breakdown), the format and the rules. The output is a compact summary: the paths to the task file, `sampled.json` and the draft to write, the number of frames sampled, each scene with its transition and the number of frames in it, the unseen and changing stretches, the palette, the sound in brief, and the next steps. The frame list itself is in the task file. `--full` prints everything instead (every frame with its full path, the scenes with their stills, the whole sound measurement). A stretch is `changing` when something arrived on screen (text typing on, things appearing one by one, a countdown) at more than one moment between two sampled frames, so a state between them was never sampled; look closer with `frames --from --to`. Each still is the exact frame its time names, and every scene change that is not a cut has a frame sampled inside it.
 
 The agent writes only the judgement parts (`breakdown`, `acts` and its model name) into the draft. The CLI fills in every measured part.
 
@@ -96,7 +100,7 @@ The agent writes only the judgement parts (`breakdown`, `acts` and its model nam
 
 Checks the agent's draft (`draft.json` in the film's folder, written after `breakdown` prepared the film) against posts.design's rules, in code, and lists every problem at once. The draft fails when:
 
-- an `at` time doesn't match a frame the agent was given (sampled, or fetched with `frames`), within 0.01 s
+- an `at` time doesn't match a frame the agent was given (sampled, or fetched with `frames` or `look`), within 0.01 s
 - a beat cites a frame outside its own time range
 - beats leave a gap, overlap, or don't run from 0 to the film's end (within 0.05 s)
 - the summary doesn't open with the measured line (length, aspect, scene count, change rate)

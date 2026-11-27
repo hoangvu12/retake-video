@@ -14,13 +14,20 @@ import (
 )
 
 type sceneOut struct {
-	Index     int        `json:"index"`
-	Start     float64    `json:"start"`
-	End       float64    `json:"end"`
-	Seconds   float64    `json:"seconds"`
-	OpensWith string     `json:"opensWith"`
-	Stills    []stillOut `json:"stills"`
-	Beats     []any      `json:"beats"`
+	Index      int            `json:"index"`
+	Start      float64        `json:"start"`
+	End        float64        `json:"end"`
+	Seconds    float64        `json:"seconds"`
+	OpensWith  string         `json:"opensWith"`
+	Transition *transitionOut `json:"transition"`
+	Stills     []stillOut     `json:"stills"`
+	Beats      []any          `json:"beats"`
+}
+
+type transitionOut struct {
+	Kind string  `json:"kind"`
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
 }
 
 type stillOut struct {
@@ -91,7 +98,7 @@ func TestEveryFixtureSplitsExactlyAtItsSceneChanges(t *testing.T) {
 			for _, c := range append(append([]float64(nil), f.Cuts...), f.Blackouts...) {
 				want = append(want, start{c, "cut"})
 			}
-			for _, s := range append(append([]testkit.Span(nil), f.Fades...), f.Whips...) {
+			for _, s := range slices.Concat(f.Fades, f.Whips, f.Pushes) {
 				want = append(want, start{s.To, "transition"})
 			}
 			slices.SortFunc(want, func(a, b start) int { return cmp.Compare(a.t, b.t) })
@@ -102,6 +109,59 @@ func TestEveryFixtureSplitsExactlyAtItsSceneChanges(t *testing.T) {
 			for i, sc := range s.Scenes {
 				if !near(sc.Start, want[i].t, f.Frame()) || sc.OpensWith != want[i].opens {
 					t.Errorf("scene %d starts %.3f (%s), want %.2f (%s)", sc.Index, sc.Start, sc.OpensWith, want[i].t, want[i].opens)
+				}
+			}
+		})
+	}
+}
+
+// Every scene after the first says how it comes in (the kind of
+// transition) and over what span: from where the change begins to where
+// the new picture settles, the scene's start.
+func TestEachSceneNamesItsTransitionKindAndSpan(t *testing.T) {
+	for _, tc := range []struct {
+		f     testkit.Film
+		scene int
+		want  transitionOut
+	}{
+		{testkit.FilmCuts, 2, transitionOut{"cut", 2, 2}},
+		{testkit.FilmFade, 2, transitionOut{"crossfade", 2.5, 3.5}},
+		{testkit.FilmDip, 2, transitionOut{"dissolve", 2, 3.2}},
+		{testkit.FilmWhip, 2, transitionOut{"whip", 3, 3.3}},
+		{testkit.FilmPush, 2, transitionOut{"push", 3, 3.5}},
+		{testkit.FilmToBlack, 3, transitionOut{"cut", 4, 4}},
+	} {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			t.Parallel()
+			s := scenesOf(t, testkit.New(t), tc.f.Path(t))
+			if s.Scenes[0].Transition != nil {
+				t.Errorf("the first scene has a transition %+v, want null", s.Scenes[0].Transition)
+			}
+			if len(s.Scenes) < tc.scene {
+				t.Fatalf("scenes %+v, want scene %d", s.Scenes, tc.scene)
+			}
+			sc := s.Scenes[tc.scene-1]
+			got := sc.Transition
+			fr := tc.f.Frame()
+			if got == nil || got.Kind != tc.want.Kind || !near(got.From, tc.want.From, 0.2) || !near(got.To, tc.want.To, fr) || got.To != sc.Start {
+				t.Errorf("scene %d (start %.3f) transition %+v, want %+v (from within 0.2 s, to at the start)", sc.Index, sc.Start, got, tc.want)
+			}
+		})
+	}
+}
+
+// A still always falls inside every transition longer than a few frames, so
+// what it passes through (a plain ground, a blur) is seen.
+func TestAStillIsSampledInsideEveryTransition(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmFade, testkit.FilmDip, testkit.FilmWhip, testkit.FilmPush} {
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			e := testkit.New(t)
+			p := prepare(t, e, f.Path(t))
+			for _, sc := range p.Scenes[1:] {
+				tr := sc.Transition
+				if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return fr.Seconds > tr.From && fr.Seconds < tr.To }) {
+					t.Errorf("no sampled frame inside the %s %.3f-%.3f; frames %v", tr.Kind, tr.From, tr.To, p.Frames)
 				}
 			}
 		})

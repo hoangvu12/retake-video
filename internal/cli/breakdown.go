@@ -64,11 +64,79 @@ type prepareResult struct {
 	Next    []string        `json:"next"`
 }
 
+// compactResult is `breakdown` on a film with no checked breakdown, without
+// --full: what to do next and the measured overview. The frame list stays
+// in the task file and sampled.json.
+type compactResult struct {
+	Key            filmKey          `json:"key"`
+	Title          string           `json:"title"`
+	State          string           `json:"state"` // "needs-writing"
+	Video          videoFacts       `json:"video"`
+	Folder         string           `json:"folder"`
+	Task           string           `json:"task"`
+	Draft          string           `json:"draft"`
+	Sampled        string           `json:"sampled"`
+	SummaryOpening string           `json:"summaryOpening"`
+	SampledFrames  int              `json:"sampledFrames"`
+	SceneCount     int              `json:"sceneCount"`
+	Scenes         []compactScene   `json:"scenes"`
+	Unseen         []bd.Unseen      `json:"unseen"`
+	Changing       []bd.Changing    `json:"changing"`
+	Palette        []analyze.Colour `json:"palette"` // the film's colours; per scene in the task file
+	Sound          soundSummary     `json:"sound"`
+	Next           []string         `json:"next"`
+}
+
+// compactScene is a scene with the number of frames sampled in it.
+type compactScene struct {
+	Index      int         `json:"index"`
+	Start      float64     `json:"start"`
+	End        float64     `json:"end"`
+	OpensWith  string      `json:"opensWith"`
+	Transition *transition `json:"transition"`
+	Frames     int         `json:"frames"`
+}
+
+// soundSummary is the measured sound without the hit list and method.
+type soundSummary struct {
+	HasAudio               bool              `json:"hasAudio"`
+	Note                   string            `json:"note,omitempty"`
+	IntegratedLoudnessLUFS *float64          `json:"integratedLoudnessLufs"`
+	TruePeakDBTP           *float64          `json:"truePeakDbtp"`
+	HitsDetected           int               `json:"hitsDetected"`
+	Silences               []analyze.Silence `json:"silences"`
+	Tempo                  analyze.Tempo     `json:"tempo"`
+	SceneChangesOnHits     int               `json:"sceneChangesOnHits"`
+}
+
+func (p prepareResult) compact() compactResult {
+	out := compactResult{
+		Key: p.Key, Title: p.Title, State: p.State, Video: p.Video, Folder: p.Folder, Task: p.Task, Draft: p.Draft,
+		Sampled: p.Sampled, SummaryOpening: p.SummaryOpening, SampledFrames: p.SampledFrames, SceneCount: p.SceneCount,
+		Scenes: []compactScene{}, Unseen: p.Unseen, Changing: p.Changing, Palette: p.Palette.Colours, Next: p.Next,
+	}
+	for _, s := range p.Scenes {
+		out.Scenes = append(out.Scenes, compactScene{Index: s.Index, Start: s.Start, End: s.End,
+			OpensWith: s.OpensWith, Transition: s.Transition, Frames: len(s.Stills)})
+	}
+	if s := p.Sound; s != nil {
+		out.Sound = soundSummary{HasAudio: s.HasAudio, Note: s.Note, IntegratedLoudnessLUFS: s.IntegratedLoudnessLUFS,
+			TruePeakDBTP: s.TruePeakDBTP, HitsDetected: s.HitsDetected, Silences: s.Silences, Tempo: s.Tempo,
+			SceneChangesOnHits: s.SceneChangesOnHits.Count}
+	}
+	return out
+}
+
 func runBreakdown(c *Ctx, args []string) (any, error) {
-	if len(args) != 1 {
+	words, opts, err := parseFlags(args, nil, []string{"full"})
+	if err != nil {
+		return nil, err
+	}
+	if len(words) != 1 {
 		return nil, usagef("breakdown takes one film")
 	}
-	film, err := store.OpenFilm(args[0])
+	_, full := opts["full"]
+	film, err := store.OpenFilm(words[0])
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +155,17 @@ func runBreakdown(c *Ctx, args []string) (any, error) {
 		}
 		c.Note("the checked breakdown was older than %s or the frames it cites; it was removed: run retake-video validate again", film.Path(bd.DraftFile))
 	}
-	return prepare(c, film)
+	res, err := prepare(c, film)
+	switch {
+	case err != nil:
+		return nil, err
+	case full:
+		return res, nil
+	}
+	return res.compact(), nil
 }
 
-func prepare(c *Ctx, film store.Film) (any, error) {
+func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 	m, cached, err := analyze.Load(film)
 	if err != nil {
 		return nil, err
@@ -152,7 +227,7 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		return nil, err
 	}
 	c.Note("%s: %d frames sampled, %d unseen stretches; task written to %s", film.Title, len(res.Frames), len(res.Unseen), res.Task)
-	return res, nil
+	return &res, nil
 }
 
 // filmArg is how later commands should name the film.
@@ -186,7 +261,7 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 	if err != nil {
 		return bd.Sampled{}, err
 	}
-	sharp, err := m.Sharpness(film)
+	sharp, err := m.Detail(film)
 	if err != nil {
 		return bd.Sampled{}, err
 	}
@@ -201,7 +276,7 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 	rec = bd.Sampled{Stamp: stamp, Frames: make([]store.SeenFrame, len(picks))}
 	times := make([]float64, len(picks))
 	for k, i := range picks {
-		t := round(float64(i)/m.FPS, 3)
+		t := m.FrameSeconds(m.SourceFrameOf(i))
 		times[k] = t
 		rec.Frames[k] = store.SeenFrame{Seconds: t, Path: fmt.Sprintf("%s/%08.3f.jpg", bd.SampledDir, t)}
 	}
@@ -233,11 +308,9 @@ func writeStills(film store.Film, m *analyze.Measure, picks []int, frames []stor
 		go func() {
 			defer wg.Done()
 			for k := range jobs {
-				// Seek a quarter frame early: ffmpeg returns the first
-				// frame at or after the seek time, which is frame i.
-				t := max(0, (float64(picks[k])-0.25)/m.FPS)
+				src := m.SourceFrameOf(picks[k])
 				errs[k] = store.WriteVia(film.Path(filepath.FromSlash(frames[k].Path)), func(tmp string) error {
-					return ff.Still(film.Video, t, bd.FrameWidth, tmp)
+					return ff.Still(film.Video, m.SourceFPS(), src, bd.FrameWidth, tmp)
 				})
 			}
 		}()

@@ -77,7 +77,7 @@ func (m measured) hardChanges() []int {
 	var out []int
 	for i, d := range m.diff {
 		inWhip := false
-		for _, s := range append(append([]Span(nil), m.film.Whips...), m.film.Moves...) {
+		for _, s := range slices.Concat(m.film.Whips, m.film.Pushes, m.film.Moves) {
 			inWhip = inWhip || i > m.frame(s.From) && i <= m.frame(s.To)
 		}
 		if d > cutLevel && !inWhip {

@@ -31,6 +31,11 @@ type requestedRecord struct {
 
 const requestedFile = "requested.json"
 
+// requestedVersion changes whenever stills may have shown another frame
+// than their seconds name, so such records are dropped. Version 1: every
+// still is the exact frame its seconds name.
+const requestedVersion = 1
+
 // sameTime is how close two times must be to count as the same frame.
 const sameTime = 0.0005
 
@@ -93,7 +98,7 @@ func (f Film) AddRequestedFrames(add []SeenFrame) error {
 // readRequested reads the record, empty (stamped with the current source)
 // when it is missing or was made from another version of the source.
 func (f Film) readRequested() (requestedRecord, error) {
-	want, err := f.StampFor(0)
+	want, err := f.StampFor(requestedVersion)
 	if err != nil {
 		return requestedRecord{}, err
 	}
