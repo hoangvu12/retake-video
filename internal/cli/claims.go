@@ -60,7 +60,7 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	stills := append(append(append([]bd.Frame{}, ms.parts.Sampled...), ms.parts.Requested...), absFrames(film, looks)...)
 	in := bd.Claims{Title: film.Title, Draft: draftPath, Opening: ms.rules.Opening, Stills: stills}
 	for _, s := range sceneItems(ms.m, ms.scenes, nil) {
-		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith}
+		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
 		if tr := s.Transition; tr != nil {
 			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence}
 		}

@@ -139,6 +139,20 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 			t.Errorf("measured block lacks scene %d's row %q:\n%s", sc.Index, row, md[i:])
 		}
 	}
+	// So is the camera's measured motion, which a claim may take from the
+	// task file's camera table.
+	rows := 0
+	for _, sc := range p.Scenes {
+		for _, c := range sc.Camera {
+			rows++
+			if row := fmt.Sprintf("| %d | %.3f | %.3f | %s | %.1f |", sc.Index, c.From, c.To, c.Move, c.Amount); !strings.Contains(md[i:], row) {
+				t.Errorf("measured block lacks the camera row %q:\n%s", row, md[i:])
+			}
+		}
+	}
+	if rows == 0 {
+		t.Fatalf("the cuts film's scenes list no camera motion: %+v", p.Scenes)
+	}
 }
 
 // A cited time no still shows is listed as unresolved, and claims.md says so

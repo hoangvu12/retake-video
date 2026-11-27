@@ -152,6 +152,19 @@ func (c Claims) Markdown(d Draft) (string, []Claim) {
 		tr := s.Transition
 		p("| %d | %s | %s | %s | %s | %.2f | %s |\n", s.Index, secs(s.Start), tr.Kind, secs(tr.From), secs(tr.To), tr.Confidence, tr.Evidence)
 	}
+	// Camera moves are measured too: a claim taken from this table can't be
+	// confirmed from stills, so the checker judges it against the table.
+	var moves strings.Builder
+	for _, s := range c.Scenes {
+		for _, m := range s.Camera {
+			fmt.Fprintf(&moves, "| %d | %s | %s | %s | %.1f |\n", s.Index, secs(m.From), secs(m.To), m.Move, m.Amount)
+		}
+	}
+	if moves.Len() > 0 {
+		p("\nCamera (measured from a fit of the whole frame; a move of only part of the frame shows smaller, or as drift):\n\n")
+		p("| scene | from | to | camera | amount |\n|---|---|---|---|---|\n")
+		b.WriteString(moves.String())
+	}
 	return b.String(), claims
 }
 
