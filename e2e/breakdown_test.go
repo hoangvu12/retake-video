@@ -59,9 +59,16 @@ func readTask(t *testing.T, p prepareOut) string {
 	return string(b)
 }
 
+// inBlip says whether a frame at s seconds shows one of the film's short
+// states.
+func inBlip(f testkit.Film, s float64) bool {
+	return slices.ContainsFunc(f.Blips, func(b testkit.Span) bool { return s >= b.From-f.Frame()/2 && s < b.To-f.Frame()/2 })
+}
+
 // checkSampling asserts the sampling rules that hold on every film: frames in
-// time order, at least 0.4 s apart, one at every scene start, 960 px JPEGs
-// in the film folder.
+// time order, at least 0.4 s apart (a frame on a short state may sit closer,
+// but not under 0.1 s), one at every scene start, 960 px JPEGs in the film
+// folder.
 func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 	t.Helper()
 	if p.State != "needs-writing" {
@@ -71,8 +78,15 @@ func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 		t.Fatalf("sampledFrames %d, frames %d", p.SampledFrames, len(p.Frames))
 	}
 	for i, fr := range p.Frames {
-		if i > 0 && fr.Seconds-p.Frames[i-1].Seconds < 0.4-1e-9 {
-			t.Errorf("frames at %.3f and %.3f are closer than 0.4 s", p.Frames[i-1].Seconds, fr.Seconds)
+		if i > 0 {
+			prev := p.Frames[i-1].Seconds
+			least := 0.4
+			if inBlip(f, prev) || inBlip(f, fr.Seconds) {
+				least = 0.1
+			}
+			if fr.Seconds-prev < least-1e-9 {
+				t.Errorf("frames at %.3f and %.3f are closer than %.1f s", prev, fr.Seconds, least)
+			}
 		}
 		if fr.Seconds < 0 || fr.Seconds > f.Duration {
 			t.Errorf("frame at %.3f is outside the film", fr.Seconds)
@@ -192,7 +206,7 @@ func TestAStaticStretchIsUnseenWithItsScene(t *testing.T) {
 }
 
 func TestSmallTextAppearingOnAStillGroundIsSampled(t *testing.T) {
-	for _, f := range []testkit.Film{testkit.FilmTitleCard, testkit.FilmEndCard} {
+	for _, f := range []testkit.Film{testkit.FilmTitleCard, testkit.FilmEndCard, testkit.FilmTyping} {
 		t.Run(f.Name, func(t *testing.T) {
 			e := testkit.New(t)
 			p := prepare(t, e, f.Path(t))
@@ -219,6 +233,30 @@ func TestSmallTextAppearingOnAStillGroundIsSampled(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestATypedTitleIsSampledOnceItIsAllInNotMidWord(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmTyping
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	r := f.Reveals[0]
+	for _, fr := range p.Frames {
+		if fr.Seconds > r.From+f.Frame()/2 && fr.Seconds < r.To-f.Frame()/2 {
+			t.Errorf("frame at %.3f shows the title half typed (%.2f-%.2f s); frames %v", fr.Seconds, r.From, r.To, p.Frames)
+		}
+	}
+}
+
+func TestAStateShownForTwoFramesBeforeACutIsSampled(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmBlip
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	b := f.Blips[0]
+	if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return inBlip(f, fr.Seconds) }) {
+		t.Errorf("no sampled frame shows the box flashing up at %.2f-%.2f s; frames %v", b.From, b.To, p.Frames)
 	}
 }
 

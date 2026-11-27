@@ -275,6 +275,67 @@ func TestRevealsAreSmallTextOnAStillGround(t *testing.T) {
 	}
 }
 
+// changesAt lists the frames in [from, to) that differ from the frame before.
+func (m measured) changesAt(from, to int) []int {
+	var out []int
+	for i := from; i < to; i++ {
+		if m.diff[i] > stillDiff/4 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func TestBlipShowsOnlyForItsFrames(t *testing.T) {
+	m := measure(t, FilmBlip)
+	s := FilmBlip.Blips[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	if s.To-s.From >= 0.2 {
+		t.Fatalf("blip lasts %.2f s, want under 0.2 s", s.To-s.From)
+	}
+	if d := meanAbs(m.frames[from-1], m.frames[to]); d > stillDiff {
+		t.Errorf("the picture before the blip and after it differ by %.4f", d)
+	}
+	if d := meanAbs(m.frames[from-1], m.frames[from]); d < stillDiff*2 {
+		t.Errorf("the blip changes the picture by only %.4f", d)
+	}
+	if got, want := m.changesAt(m.frame(1), m.frame(3.99)), []int{from, to}; !slices.Equal(got, want) {
+		t.Errorf("the card changes at frames %v, want only %v as the blip comes and goes", got, want)
+	}
+}
+
+func TestTypingAddsALetterAtATimeThenHolds(t *testing.T) {
+	m := measure(t, FilmTyping)
+	s := FilmTyping.Reveals[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	// "Control your computer": 19 letters and two spaces, a letter every
+	// other frame. At this size a thin letter can fall under the still level,
+	// so count most of them.
+	got := m.changesAt(m.frame(FilmTyping.Cuts[0])+1, m.frame(FilmTyping.Cuts[1]-0.01))
+	if len(got) < 15 || got[0] != from || got[len(got)-1] > to {
+		t.Errorf("the card changes at frames %v, want a letter every other frame from %d to %d", got, from, to)
+	}
+	most := 0
+	for i := range m.frames[to] {
+		most = max(most, abs(int(m.frames[to][i])-int(m.frames[to-1][i])))
+	}
+	if most < 30 {
+		t.Errorf("the last letter changes no pixel by more than %d", most)
+	}
+}
+
+func TestBuildAddsOneSquareAtATime(t *testing.T) {
+	m := measure(t, FilmBuild)
+	s := FilmBuild.Builds[0]
+	var want []int
+	for k := 0; k < 6; k++ {
+		want = append(want, m.frame(s.From+float64(k)*0.2))
+	}
+	if got := m.changesAt(1, len(m.diff)); !slices.Equal(got, want) || want[5] != m.frame(s.To) {
+		t.Errorf("the card changes at frames %v, want %v", got, want)
+	}
+}
+
 func abs(x int) int {
 	if x < 0 {
 		return -x
