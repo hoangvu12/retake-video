@@ -81,11 +81,23 @@ func rate(r string) float64 {
 
 // Frames decodes every frame of the first video stream at w×h, as gray (ch=1) or rgb24 (ch=3).
 func Frames(src string, w, h, ch int) ([][]byte, error) {
+	return frames(src, fmt.Sprintf("scale=%d:%d", w, h), w, h, ch)
+}
+
+// FramesAt decodes the first video stream at a constant fps, so frame i
+// shows the film at i/fps even when the source has a variable frame rate
+// (screen recordings). On a constant-rate source at the same fps it gives
+// the same frames as Frames.
+func FramesAt(src string, fps float64, w, h, ch int) ([][]byte, error) {
+	return frames(src, fmt.Sprintf("fps=%s,scale=%d:%d", strconv.FormatFloat(fps, 'f', -1, 64), w, h), w, h, ch)
+}
+
+func frames(src, vf string, w, h, ch int) ([][]byte, error) {
 	pix := "gray"
 	if ch == 3 {
 		pix = "rgb24"
 	}
-	out, err := run("ffmpeg", "-v", "error", "-i", src, "-map", "0:v:0", "-vf", fmt.Sprintf("scale=%d:%d", w, h),
+	out, err := run("ffmpeg", "-v", "error", "-i", src, "-map", "0:v:0", "-vf", vf,
 		"-pix_fmt", pix, "-f", "rawvideo", "-")
 	if err != nil {
 		return nil, err

@@ -3,13 +3,20 @@
 // Every film has one folder under the work folder, named by its id:
 //
 //	<work>/<film id>/
-//	  film.json   who the film is: id, kind, title, the video analysed, links
+//	  film.json      who the film is: id, kind, title, the video analysed, links
+//	  measure.json   cached measurements (probe, per-frame change signals),
+//	                 stamped with the source's fingerprint
+//	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
+//	                 while measure.json is
+//
+// Later commands add their own files beside these (sampled frames, requested
+// frames, clips, the task file, drafts, the checked breakdown, the report).
 //
 // A local file is analysed in place, never copied: its id is its file name
-// plus a short hash of its absolute path. A posts.design post's id is its
-// slug; its video is downloaded once into the folder (see post.go).
-//
-// This is a minimal version written for #9; ticket #3 owns the layout.
+// plus a short hash of its absolute path, so the same file always maps to the
+// same folder. A posts.design post's id is its slug; its video is downloaded
+// once into the folder beside post.json (see post.go). Cached measurements carry the source's size and modification
+// time and are thrown away when either changes.
 
 package store
 
@@ -43,7 +50,8 @@ const KindLocal = "local-file"
 
 // OpenFilm resolves a command's film argument (a local video file, or a
 // posts.design link or slug) to a Film and creates its folder. Every video
-// command resolves its film here, and only here.
+// command resolves its film here, and only here. An existing file always wins
+// over a slug of the same name.
 func OpenFilm(arg string) (Film, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -132,6 +140,16 @@ func slug(s string) string {
 
 // Path is a file in the film folder.
 func (f Film) Path(name string) string { return filepath.Join(f.Dir, name) }
+
+// Fingerprint identifies the current content of the analysed video by size
+// and modification time. Cached measurements are valid only while it holds.
+func (f Film) Fingerprint() (string, error) {
+	st, err := os.Stat(f.Video)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano()), nil
+}
 
 // WriteJSON writes v as indented JSON, through a temporary file so a reader
 // never sees half a file.

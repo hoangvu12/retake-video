@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -138,6 +139,49 @@ func TestFetchDownloadsTheDetailVideoOnce(t *testing.T) {
 	}
 	if n := len(site.Requests()) - before; n != 0 {
 		t.Errorf("second fetch made %d requests, want none", n)
+	}
+}
+
+func TestScenesOnAPostLinkDownloadsOnceAndCreditsThePost(t *testing.T) {
+	site := testkit.NewFakePostsDesign(t)
+	e := testkit.New(t)
+	site.Use(e)
+	type scenesOut struct {
+		Key struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"key"`
+		Title     string  `json:"title"`
+		URL       *string `json:"url"`
+		SourceURL *string `json:"sourceUrl"`
+		Scenes    []struct {
+			Start     float64 `json:"start"`
+			OpensWith string  `json:"opensWith"`
+		} `json:"scenes"`
+	}
+	link := "https://posts.design/" + testkit.PostReflect
+	for run := 1; run <= 2; run++ {
+		got := testkit.JSON[scenesOut](e, "scenes", link)
+		if got.Key.ID != testkit.PostReflect || got.Key.Kind != "gallery-item" || got.Title != "Create is live" {
+			t.Errorf("run %d: key %+v, title %q", run, got.Key, got.Title)
+		}
+		if got.URL == nil || *got.URL != site.URL+"/"+testkit.PostReflect ||
+			got.SourceURL == nil || *got.SourceURL != "https://x.com/reflectmoney/status/2113332492505927746" {
+			t.Errorf("run %d: url %v, sourceUrl %v", run, got.URL, got.SourceURL)
+		}
+		// The served video is FilmCuts: scenes at 0, 2 and 4 s.
+		f := testkit.FilmCuts
+		if len(got.Scenes) != len(f.Cuts)+1 {
+			t.Fatalf("run %d: %d scenes, want %d: %+v", run, len(got.Scenes), len(f.Cuts)+1, got.Scenes)
+		}
+		for i, cut := range f.Cuts {
+			if s := got.Scenes[i+1]; math.Abs(s.Start-cut) > f.Frame() || s.OpensWith != "cut" {
+				t.Errorf("run %d: scene %d %+v, want a cut at %g", run, i+2, s, cut)
+			}
+		}
+	}
+	if n := site.Count(testkit.PostReflectVideo); n != 1 {
+		t.Errorf("video downloaded %d times, want once", n)
 	}
 }
 

@@ -71,11 +71,16 @@ func brightness(f []byte) float64 {
 
 func (m measured) frame(t float64) int { return int(math.Round(t * m.film.FPS)) }
 
-// hardChanges are the frame indexes where the picture changes like a cut.
+// hardChanges are the frame indexes where the picture changes like a cut,
+// outside whips (whose every frame changes that much).
 func (m measured) hardChanges() []int {
 	var out []int
 	for i, d := range m.diff {
-		if d > cutLevel {
+		inWhip := false
+		for _, s := range m.film.Whips {
+			inWhip = inWhip || i > m.frame(s.From) && i <= m.frame(s.To)
+		}
+		if d > cutLevel && !inWhip {
 			out = append(out, i)
 		}
 	}
@@ -124,6 +129,25 @@ func TestFadeBlendsBetweenItsEnds(t *testing.T) {
 	for i := m.frame(s.To) + 1; i < len(m.diff); i++ {
 		if m.diff[i] > cutLevel/2 {
 			t.Fatalf("change %.3f at frame %d after the fade", m.diff[i], i)
+		}
+	}
+}
+
+func TestWhipMovesFastOnlyWithinItsSpan(t *testing.T) {
+	m := measure(t, FilmWhip)
+	s := FilmWhip.Whips[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
+		t.Fatalf("pictures before and after the whip differ by only %.3f", d)
+	}
+	slowest := 1.0
+	for i := from + 1; i <= to; i++ {
+		slowest = min(slowest, m.diff[i])
+	}
+	// The shots either side keep panning, but far slower than the whip.
+	for i := 1; i < len(m.diff); i++ {
+		if (i <= from || i > to) && (m.diff[i] < stillDiff || m.diff[i] > slowest/3) {
+			t.Errorf("frame %d outside the whip moves %.3f; whip frames move at least %.3f", i, m.diff[i], slowest)
 		}
 	}
 }
