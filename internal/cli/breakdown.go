@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
 	"github.com/hoangvu12/retake-video/internal/bd"
@@ -21,19 +22,9 @@ func init() {
 	})
 }
 
-// sampledVersion changes whenever sampling changes, so old samples are
-// redone.
-const sampledVersion = 2
-
-// sampledRecord is <film>/sampled.json: the frames picked at prepare time
-// and the stretches they leave unseen. Paths are relative to the film
-// folder, with forward slashes, as in requested.json.
-type sampledRecord struct {
-	Version int               `json:"version"`
-	Source  string            `json:"source"` // the film's fingerprint when sampled
-	Frames  []store.SeenFrame `json:"frames"`
-	Unseen  []bd.Unseen       `json:"unseen"`
-}
+// sampleWait is how long `breakdown` waits for another process sampling the
+// same film; sampling a long film takes a while.
+const sampleWait = 15 * time.Minute
 
 type videoFacts struct {
 	URL             string  `json:"url"`
@@ -128,32 +119,21 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		Sampled:        film.Path(bd.SampledFile),
 		SummaryOpening: bd.Opening(dur, m.Info.Width, m.Info.Height, len(scenes)),
 		SampledFrames:  len(rec.Frames),
-		Frames:         make([]bd.Frame, len(rec.Frames)),
+		Frames:         absFrames(film, rec.Frames),
 		Unseen:         rec.Unseen,
 		SceneCount:     len(scenes),
-		Scenes:         []sceneItem{},
 		Sound:          sound,
 		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile)),
 	}
-	for i, fr := range rec.Frames {
-		res.Frames[i] = bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))}
-	}
+	res.Scenes = sceneItems(scenes, res.Frames)
 	task := bd.Task{
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
 		Frames: res.Frames, Unseen: res.Unseen, Sound: res.Sound,
 	}
-	for _, s := range scenes {
-		item := sceneItem{Index: s.Index, Start: round(s.Start, 3), End: round(s.End, 3), Seconds: round(s.End-s.Start, 2),
-			OpensWith: s.OpensWith, Stills: []still{}, Beats: []any{}}
-		for _, fr := range res.Frames {
-			if fr.Seconds >= item.Start-0.0005 && fr.Seconds < item.End-0.0005 {
-				item.Stills = append(item.Stills, still{Time: fr.Seconds, URL: fr.Path})
-			}
-		}
-		res.Scenes = append(res.Scenes, item)
-		task.Scenes = append(task.Scenes, bd.Scene{Index: s.Index, Start: item.Start, End: item.End, OpensWith: s.OpensWith})
+	for _, s := range res.Scenes {
+		task.Scenes = append(task.Scenes, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith})
 	}
 	if err := store.WriteFile(res.Task, []byte(task.Markdown())); err != nil {
 		return nil, err
@@ -172,40 +152,40 @@ func filmArg(f store.Film) string {
 
 // sample returns the film's sampled frames, from sampled.json while the
 // source, the sampling and every still are unchanged, else by sampling and
-// writing the stills afresh.
-func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene) (sampledRecord, error) {
-	fp, err := film.Fingerprint()
+// writing the stills afresh. The film's sampling is locked, so a process
+// never removes or rewrites stills another is writing or about to hand out.
+func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene) (bd.Sampled, error) {
+	unlock, err := store.Lock(film.Path(bd.SampledFile), sampleWait)
 	if err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
-	var rec sampledRecord
-	if store.ReadJSON(film.Path(bd.SampledFile), &rec) == nil && rec.Version == sampledVersion && rec.Source == fp && len(rec.Frames) > 0 {
-		ok := true
-		for _, fr := range rec.Frames {
-			if _, err := os.Stat(film.Path(filepath.FromSlash(fr.Path))); err != nil {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			c.Note("using the frames sampled before in %s", film.Path(bd.SampledDir))
-			return rec, nil
-		}
+	defer unlock()
+	rec, ok, err := bd.ReadSampled(film)
+	if err != nil {
+		return bd.Sampled{}, err
+	}
+	if ok && rec.StillsThere(film) {
+		c.Note("using the frames sampled before in %s", film.Path(bd.SampledDir))
+		return rec, nil
 	}
 
+	stamp, err := film.StampFor(bd.SampledVersion)
+	if err != nil {
+		return bd.Sampled{}, err
+	}
 	sharp, err := m.Sharpness(film)
 	if err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
 	picks := m.Sample(scenes, sharp)
 	dir := film.Path(bd.SampledDir)
 	if err := os.RemoveAll(dir); err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
-	rec = sampledRecord{Version: sampledVersion, Source: fp, Frames: make([]store.SeenFrame, len(picks))}
+	rec = bd.Sampled{Stamp: stamp, Frames: make([]store.SeenFrame, len(picks))}
 	times := make([]float64, len(picks))
 	for k, i := range picks {
 		t := round(float64(i)/m.FPS, 3)
@@ -213,14 +193,14 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 		rec.Frames[k] = store.SeenFrame{Seconds: t, Path: fmt.Sprintf("%s/%08.3f.jpg", bd.SampledDir, t)}
 	}
 	if err := writeStills(film, m, picks, rec.Frames); err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
 	rec.Unseen = []bd.Unseen{}
 	for _, u := range analyze.UnseenStretches(times, round(m.Duration(), 3), scenes) {
 		rec.Unseen = append(rec.Unseen, bd.Unseen{From: u.From, To: u.To, Scenes: u.Scenes})
 	}
 	if err := store.WriteJSON(film.Path(bd.SampledFile), rec); err != nil {
-		return sampledRecord{}, err
+		return bd.Sampled{}, err
 	}
 	return rec, nil
 }
@@ -239,7 +219,9 @@ func writeStills(film store.Film, m *analyze.Measure, picks []int, frames []stor
 				// Seek a quarter frame early: ffmpeg returns the first
 				// frame at or after the seek time, which is frame i.
 				t := max(0, (float64(picks[k])-0.25)/m.FPS)
-				errs[k] = ff.Still(film.Video, t, bd.FrameWidth, film.Path(filepath.FromSlash(frames[k].Path)))
+				errs[k] = store.WriteVia(film.Path(filepath.FromSlash(frames[k].Path)), func(tmp string) error {
+					return ff.Still(film.Video, t, bd.FrameWidth, tmp)
+				})
 			}
 		}()
 	}

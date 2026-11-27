@@ -209,6 +209,41 @@ func TestALockLeftByADeadFramesRunIsTakenOver(t *testing.T) {
 	}
 }
 
+func TestASlowLiveHolderKeepsItsLockHoweverOld(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmCuts.Path(t)
+	first := testkit.JSON[framesOut](e, "frames", path, "1")
+	// Another process holds the lock, and has for a minute: it is slow,
+	// not dead, as long as it keeps the lock file open.
+	lock := filepath.Join(first.Folder, "requested.json.lock")
+	held, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan testkit.Result, 1)
+	go func() { done <- e.Run("frames", path, "2") }()
+	select {
+	case r := <-done:
+		t.Fatalf("frames finished while another process held the lock: exit %d\nstderr: %s", r.Code, r.Stderr)
+	case <-time.After(2 * time.Second):
+	}
+	held.Close()
+	r := <-done
+	if r.Code != 0 {
+		t.Fatalf("frames after the lock was let go: exit %d\nstdout: %s\nstderr: %s", r.Code, r.Stdout, r.Stderr)
+	}
+	var second framesOut
+	r.Decode(t, &second)
+	if rec := readRequested(t, first.Folder); len(rec.Frames) != len(first.Frames)+len(second.Frames) {
+		t.Errorf("record holds %d frames, want %d", len(rec.Frames), len(first.Frames)+len(second.Frames))
+	}
+}
+
 func TestFramesAreQuarterSecondStillsAcrossTheScene(t *testing.T) {
 	e := testkit.New(t)
 	f := testkit.FilmCuts // scene 2 is solid blue from 2 s to 4 s

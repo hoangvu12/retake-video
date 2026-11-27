@@ -88,6 +88,9 @@ func OpenFilm(arg string) (Film, error) {
 	if err != nil {
 		return Film{}, err
 	}
+	if err := makeWork(work); err != nil {
+		return Film{}, err
+	}
 	var f Film
 	if _, statErr := os.Stat(arg); statErr != nil {
 		client, err := Posts(cfg)
@@ -113,6 +116,20 @@ func OpenFilm(arg string) (Film, error) {
 		return Film{}, err
 	}
 	return f, nil
+}
+
+// makeWork creates the work folder if it isn't there yet, with a .gitignore
+// of `*` in it: the work folder often sits in a repo (by default at its
+// root), and its films and frames must never be staged there. A folder that
+// already exists is left as it is.
+func makeWork(work string) error {
+	if _, err := os.Stat(work); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return err
+	}
+	return WriteFile(filepath.Join(work, ".gitignore"), []byte("# made by retake-video: films and frames never go into git\n*\n"))
 }
 
 func localFilm(arg string) (Film, error) {

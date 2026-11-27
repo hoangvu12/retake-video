@@ -22,9 +22,9 @@ const maxClipWidth = 1920
 
 // clipStamp sits beside each clip (clips/scene-<n>.json).
 type clipStamp struct {
-	Source string  `json:"source"`
-	Start  float64 `json:"start"`
-	End    float64 `json:"end"`
+	store.Stamp
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
 }
 
 type clipResult struct {
@@ -48,19 +48,24 @@ func runClip(c *Ctx, args []string) (any, error) {
 	}
 	name := filepath.Join("clips", fmt.Sprintf("scene-%d", sc.Index))
 	dst := film.Path(name + ".mp4")
-	fp, err := film.Fingerprint()
+	stamp, err := film.StampFor(0)
 	if err != nil {
 		return nil, err
 	}
 	// The stamp says which source and range the clip was cut from.
-	want := clipStamp{Source: fp, Start: start, End: end}
+	want := clipStamp{Stamp: stamp, Start: start, End: end}
 	var have clipStamp
+	ok, err := store.ReadStamped(film.Path(name+".json"), stamp, &have)
+	if err != nil {
+		return nil, err
+	}
 	_, statErr := os.Stat(dst)
-	if store.ReadJSON(film.Path(name+".json"), &have) == nil && have == want && statErr == nil {
+	if ok && have == want && statErr == nil {
 		c.Note("reusing %s", dst)
 	} else {
 		w := min(m.Info.Width, maxClipWidth) &^ 1
-		if err := ff.Clip(film.Video, start, end, w, dst); err != nil {
+		err := store.WriteVia(dst, func(tmp string) error { return ff.Clip(film.Video, start, end, w, tmp) })
+		if err != nil {
 			return nil, err
 		}
 		if err := store.WriteJSON(film.Path(name+".json"), want); err != nil {

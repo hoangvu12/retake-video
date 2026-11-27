@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +49,45 @@ func TestConfigDefaultsToWorkFolderBesideTheUser(t *testing.T) {
 	got := testkit.JSON[configOut](e, "config")
 	if want := filepath.Join(e.Dir, "work"); got.Work != want || got.WorkSource != "default" {
 		t.Fatalf("got %+v, want default work %q", got, want)
+	}
+}
+
+func TestAWorkFolderTheCLIMakesInARepoIsNeverStaged(t *testing.T) {
+	e := testkit.Fresh(t)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = e.Dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init", "-q")
+	r := e.MustRun("scenes", testkit.FilmCuts.Path(t))
+	var s scenesOut
+	r.Decode(t, &s)
+	if !strings.HasPrefix(s.Folder, filepath.Join(e.Dir, "work")) {
+		t.Fatalf("film folder %s is not in the repo's work folder", s.Folder)
+	}
+	if st := git("status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("the work folder shows in git status:\n%s", st)
+	}
+	git("add", "--all")
+	if staged := git("diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("git add --all staged:\n%s", staged)
+	}
+}
+
+func TestAWorkFolderThatAlreadyExistsIsLeftAlone(t *testing.T) {
+	e := testkit.New(t)
+	if err := os.MkdirAll(e.Work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRun("scenes", testkit.FilmCuts.Path(t))
+	if _, err := os.Stat(filepath.Join(e.Work, ".gitignore")); err == nil {
+		t.Errorf("a .gitignore was added to a work folder the CLI did not make")
 	}
 }
 

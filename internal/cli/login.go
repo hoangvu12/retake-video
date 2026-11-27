@@ -8,9 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 
-	"github.com/hoangvu12/retake-video/internal/creds"
 	"github.com/hoangvu12/retake-video/internal/pd"
-	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 // clipboardEnv set to "off" stops the CLI from reading the clipboard (tests
@@ -58,14 +56,11 @@ func runLogin(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := store.LoadConfig()
+	s, err := openSite()
 	if err != nil {
 		return nil, err
 	}
-	client, err := store.Posts(cfg)
-	if err != nil {
-		return nil, err
-	}
+	client := s.client
 	client.SetCookie(cookie)
 	if err := client.CheckLogin(); err != nil {
 		if errors.Is(err, pd.ErrLoginRefused) {
@@ -73,11 +68,7 @@ func runLogin(c *Ctx, args []string) (any, error) {
 		}
 		return nil, fmt.Errorf("checking the login failed, so the cookie was not stored: %w", err)
 	}
-	dir, err := store.ConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	where, err := creds.Open(dir).Save(cookie)
+	where, err := s.login.Save(cookie)
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +85,11 @@ func runLogout(c *Ctx, args []string) (any, error) {
 	if len(args) > 0 {
 		return nil, usagef("logout takes no arguments")
 	}
-	dir, err := store.ConfigDir()
+	login, err := loginStore()
 	if err != nil {
 		return nil, err
 	}
-	removed, err := creds.Open(dir).Delete()
+	removed, err := login.Delete()
 	if err != nil {
 		return nil, err
 	}
@@ -121,27 +112,4 @@ func readClipboard() (string, error) {
 		return "", errors.New("reading the clipboard with PowerShell failed; pipe the cookie in with --stdin instead")
 	}
 	return string(out), nil
-}
-
-// listClient is a posts.design client for the configured base, signed in
-// when a login is stored. A store that can't be read is noted and the client
-// stays signed out.
-func listClient(c *Ctx, cfg store.Config) (*pd.Client, error) {
-	client, err := store.Posts(cfg)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := store.ConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	cookie, _, ok, err := creds.Open(dir).Load()
-	if err != nil {
-		c.Note("%v; continuing signed out", err)
-		return client, nil
-	}
-	if ok {
-		client.SetCookie(cookie)
-	}
-	return client, nil
 }
