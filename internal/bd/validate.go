@@ -24,6 +24,23 @@ type Rules struct {
 	Duration float64   // the film's length, seconds (3 decimals)
 	Opening  string    // the summary's measured first sentence
 	Frames   []float64 // every citable frame time: sampled and requested
+	Scenes   int       // the measured scene count
+}
+
+// BeatsPerScene is how many beats per measured scene a draft may have before
+// validate warns that its beats are finer than scene-level units of purpose.
+const BeatsPerScene = 2.5
+
+// Warnings are what is likely wrong with a draft without failing it.
+func Warnings(d Draft, r Rules) []Problem {
+	ws := []Problem{}
+	if n := len(d.Breakdown.Beats); r.Scenes > 0 && float64(n) > BeatsPerScene*float64(r.Scenes) {
+		ws = append(ws, Problem{Path: "breakdown.beats", Message: fmt.Sprintf(
+			"%d beats for %d scenes is more than %g per scene: a beat is a scene-level unit of purpose, usually 1 to 3 per scene. "+
+				"Merge neighbouring beats that serve the same purpose and describe their sub-moments in the merged beat's shot.",
+			n, r.Scenes, BeatsPerScene)})
+	}
+	return ws
 }
 
 // measuredKeys are the parts the CLI fills in; a draft must leave them out.
@@ -166,6 +183,7 @@ func (c *checker) at(path string, v any) []float64 {
 		c.add(path, "is empty; cite at least one frame time")
 	}
 	out := []float64{}
+	first := map[string]int{} // a time, as written to 3 decimals → its first index
 	for i, x := range xs {
 		p := index(path, i)
 		t, ok := x.(float64)
@@ -173,6 +191,11 @@ func (c *checker) at(path string, v any) []float64 {
 			c.add(p, "must be a frame time in seconds, not %s", kind(x))
 			continue
 		}
+		if j, dup := first[secs(t)]; dup {
+			c.add(p, "%s is cited twice in this list (also at[%d]); cite each frame once", secs(t), j)
+			continue
+		}
+		first[secs(t)] = i
 		out = append(out, t)
 		c.shown(p, t)
 	}

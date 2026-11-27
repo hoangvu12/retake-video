@@ -14,7 +14,7 @@ import (
 type Span struct{ From, To float64 }
 
 // Film is a fixture film generated with ffmpeg, with the times of everything
-// in it known exactly. All films are 320x180 at 25 fps, so one frame is 0.04 s;
+// in it known exactly. All films but FilmSquare are 320x180 at 25 fps, so one frame is 0.04 s;
 // assert with a one-frame tolerance (Film.Frame).
 type Film struct {
 	Name     string
@@ -350,6 +350,13 @@ var (
 		video: alternating(7, 20),
 		audio: steady(140),
 	}
+	// FilmSquare: 4 s of the moving pattern in a 240x240 frame, for stills of
+	// a square film.
+	FilmSquare = Film{
+		Name: "square", Duration: 4, FPS: 25, HasAudio: true,
+		video: "testsrc2=s=240x240:r=25:d=4[v]",
+		audio: steady(4),
+	}
 )
 
 // beats are the times from, from+step, ... up to to.
@@ -423,7 +430,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmTyping, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmTyping, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext

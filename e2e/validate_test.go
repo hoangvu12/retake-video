@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -496,6 +498,88 @@ func TestAFrameFetchedWithFramesBecomesCitable(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("frame images %+v should hold the fetched still at 2.250", c.FrameImages)
+	}
+}
+
+func TestTheSameFrameCitedTwiceInOneAtListFails(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	b := beatAt(d, 1)
+	at := b["at"].([]any)
+	b["at"] = append(at, at[0])
+	writeDraft(t, p, d)
+	ps := invalid(t, e, film)
+	wantProblem(t, ps, fmt.Sprintf("breakdown.beats[1].at[%d]", len(at)), fmt.Sprintf("%.3f", at[0]), "twice", "at[0]")
+	if len(ps) != 1 {
+		t.Errorf("want only that problem, got %+v", ps)
+	}
+}
+
+// evenBeats replaces d's beats with n beats of equal length over FilmCuts,
+// each citing the quarter-second still at its start (fetched with frames).
+func evenBeats(d map[string]any, n int, dur float64) {
+	var bs []any
+	step := dur / float64(n)
+	for i := range n {
+		start := float64(i) * step
+		bs = append(bs, map[string]any{
+			"startSeconds": start, "endSeconds": float64(i+1) * step, "purpose": "proof",
+			"shot": "a test picture", "onScreenText": nil, "at": []any{start},
+		})
+	}
+	d["breakdown"].(map[string]any)["beats"] = bs
+}
+
+func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	for _, sc := range []string{"1", "2", "3"} {
+		e.MustRun("frames", film, sc)
+	}
+	// FilmCuts has 3 scenes: 7 beats is within 2.5 per scene, 8 is not.
+	for _, tc := range []struct {
+		beats int
+		warn  bool
+	}{{7, false}, {8, true}} {
+		t.Run(strconv.Itoa(tc.beats), func(t *testing.T) {
+			evenBeats(d, tc.beats, p.Video.DurationSeconds)
+			if tc.beats == 7 {
+				// 6/7 s steps don't land on quarter seconds: cite the
+				// nearest fetched still inside each beat instead.
+				for i, b := range beats(d) {
+					s := b.(map[string]any)["startSeconds"].(float64)
+					b.(map[string]any)["at"] = []any{float64(int(s*4)+1) / 4}
+					if i == 0 {
+						b.(map[string]any)["at"] = []any{0.0}
+					}
+				}
+			}
+			writeDraft(t, p, d)
+			var v struct {
+				validateOut
+				Warnings []problemOut `json:"warnings"`
+			}
+			e.MustRun("validate", film).Decode(t, &v)
+			if !v.Valid {
+				t.Fatalf("validate %+v: want a pass", v)
+			}
+			if v.Warnings == nil {
+				t.Fatalf("warnings should always be a list")
+			}
+			if !tc.warn {
+				if len(v.Warnings) != 0 {
+					t.Errorf("warnings %+v, want none", v.Warnings)
+				}
+				return
+			}
+			if len(v.Warnings) != 1 {
+				t.Fatalf("warnings %+v, want one", v.Warnings)
+			}
+			w := v.Warnings[0]
+			for _, word := range []string{"8 beats", "3 scenes", "merge", "shot"} {
+				if w.Path != "breakdown.beats" || !strings.Contains(w.Message, word) {
+					t.Errorf("warning %+v should sit at breakdown.beats and mention %q", w, word)
+				}
+			}
+		})
 	}
 }
 

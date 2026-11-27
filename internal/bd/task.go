@@ -11,20 +11,26 @@ import (
 // Task is everything an agent needs to write a film's draft breakdown with
 // no other context.
 type Task struct {
-	Title    string
-	Film     string // the film argument for later commands
-	Video    string // the analysed file
-	Folder   string
-	Draft    string // where the agent writes the draft
-	Width    int
-	Height   int
-	FPS      float64
-	HasAudio bool
-	Duration float64 // measured, seconds
-	Opening  string
-	Scenes   []Scene
-	Frames   []Frame
-	Unseen   []Unseen
+	Title  string
+	Film   string // the film argument for later commands
+	Video  string // the analysed file
+	Folder string
+	Draft  string // where the agent writes the draft
+	Width  int
+	Height int
+	// StillWidth and StillHeight are the size of the stills the agent opens.
+	StillWidth  int
+	StillHeight int
+	FPS         float64
+	HasAudio    bool
+	Duration    float64 // measured, seconds
+	Opening     string
+	Scenes      []Scene
+	Frames      []Frame
+	Unseen      []Unseen
+	// Changing are stretches where the picture keeps changing locally
+	// between two sampled frames (text typing on, small things arriving).
+	Changing []Changing
 	// Sound is the measured sound section (ticket #8). nil: not measured yet.
 	Sound any
 	// Palette is the measured colour palette. nil: not measured.
@@ -53,14 +59,49 @@ type Unseen struct {
 	Scenes []int   `json:"scenes"`
 }
 
-// NextSteps are the commands that follow preparing, in order.
-func NextSteps(film, draft string) []string {
+// CloserScenes are the scenes to run `frames` on before writing: every scene
+// with an unseen or a changing stretch, plus the first (the hook) and the
+// last (the end card), in order.
+func CloserScenes(scenes int, unseen []Unseen, changing []Changing) []int {
+	if scenes < 1 {
+		return []int{}
+	}
+	want := map[int]bool{1: true, scenes: true}
+	for _, u := range unseen {
+		for _, s := range u.Scenes {
+			want[s] = true
+		}
+	}
+	for _, c := range changing {
+		for _, s := range c.Scenes {
+			want[s] = true
+		}
+	}
+	out := []int{}
+	for s := 1; s <= scenes; s++ {
+		if want[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// NextSteps are the steps that follow preparing, in order; closer are the
+// scenes to run `frames` on (CloserScenes).
+func NextSteps(film, draft string, closer []int) []string {
 	q := quote(film)
+	runs := make([]string, len(closer))
+	for i, s := range closer {
+		runs[i] = fmt.Sprintf("retake-video frames %s %d", q, s)
+	}
 	return []string{
-		"Open and look at every frame listed in the task file.",
-		"Optional, for a closer look: retake-video frames " + q + " <scene> (stills a quarter second apart, citable) or retake-video clip " + q + " <scene> (a silent MP4).",
-		"Write the draft breakdown to " + draft + ".",
-		"retake-video validate " + q + " — fix every error it lists and run it again until it passes.",
+		"Open and look at every frame in the task file's Frames table.",
+		"Before writing, look closer: run " + strings.Join(runs, ", then ") + ", one after another (every scene with an unseen or changing stretch, plus the first and last scenes for the hook and the end card). " +
+			"Each run prints every still's seconds and path. Open the stills inside the unseen and changing stretches and those of the hook and the end card; cite a still by its seconds. " +
+			"For a move no still shows, retake-video clip " + q + " <scene> writes a silent MP4 (not citable).",
+		"Write the draft breakdown to " + draft + ", describing only what the cited stills show.",
+		"Verify before validating: for every text, position, size and colour claim, reopen the still each of its `at` times names and check the claim against it. Fix the claim, cite the still that does show it, or move it to `uncertainty`.",
+		"retake-video validate " + q + " — fix every error it lists and run it again until it passes; act on any warnings.",
 		"retake-video breakdown " + q + " then returns the checked breakdown (state: ready).",
 	}
 }
@@ -97,7 +138,7 @@ func (t Task) Markdown() string {
 	p("- Film: `%s`\n- Film folder: `%s`\n- Write your draft to: `%s`\n\n", t.Video, t.Folder, t.Draft)
 
 	p("## Steps\n\n")
-	for i, s := range NextSteps(t.Film, t.Draft) {
+	for i, s := range NextSteps(t.Film, t.Draft, CloserScenes(len(t.Scenes), t.Unseen, t.Changing)) {
 		p("%d. %s\n", i+1, s)
 	}
 	p("\n")
@@ -107,8 +148,13 @@ func (t Task) Markdown() string {
 	if !t.HasAudio {
 		audio = "no audio stream"
 	}
-	p("- Length: %s s\n- Frame: %d×%d, %s fps\n- Sound: %s\n- Scenes: %d\n- Sampled frames: %d\n\n",
-		secs(t.Duration), t.Width, t.Height, trim(t.FPS), audio, len(t.Scenes), len(t.Frames))
+	p("- Length: %s s\n- Frame: %d×%d, %s fps\n", secs(t.Duration), t.Width, t.Height, trim(t.FPS))
+	if t.StillWidth > 0 {
+		p("- Stills: %d×%d px, every still you open (sampled or fetched), scaled from the %d×%d source. "+
+			"Measure type on the still you cite: cap height as a share of the still's height, e.g. a capital 54 px tall in a %d px still is %.1f %%.\n",
+			t.StillWidth, t.StillHeight, t.Width, t.Height, t.StillHeight, 5400/float64(t.StillHeight))
+	}
+	p("- Sound: %s\n- Scenes: %d\n- Sampled frames: %d\n\n", audio, len(t.Scenes), len(t.Frames))
 	p("The summary must open with exactly this sentence, then one or two sentences of your own:\n\n")
 	p("    %s\n\n", t.Opening)
 
@@ -119,21 +165,16 @@ func (t Task) Markdown() string {
 	p("\n")
 
 	p("## Frames\n\nThese are the frames you may cite (plus any you fetch with `retake-video frames`). ")
-	p("Look at every one. Cite a frame by its seconds, exactly as written here.\n\n")
+	p("Look at every one. Cite a frame by its seconds, exactly as written here; `retake-video frames` prints the seconds and path of each still it writes.\n\n")
 	p("| seconds | scene | file |\n|---|---|---|\n")
 	for _, f := range t.Frames {
 		p("| %s | %d | %s |\n", secs(f.Seconds), t.sceneOf(f.Seconds), f.Path)
 	}
 	p("\n")
 
-	p("## Unseen stretches\n\n")
-	if len(t.Unseen) == 0 {
-		p("None: no stretch longer than 2 s lacks a sampled frame.\n\n")
-	} else {
-		p("No sampled frame falls inside these stretches. Don't describe what happens in them unless you fetch frames there ")
-		p("with `retake-video frames <film> <scene>`; otherwise say in `uncertainty` that they were not seen.\n\n")
+	stretches := func(us []Unseen) {
 		p("| from | to | scenes |\n|---|---|---|\n")
-		for _, u := range t.Unseen {
+		for _, u := range us {
 			sc := make([]string, len(u.Scenes))
 			for i, s := range u.Scenes {
 				sc[i] = fmt.Sprint(s)
@@ -141,6 +182,26 @@ func (t Task) Markdown() string {
 			p("| %s | %s | %s |\n", secs(u.From), secs(u.To), strings.Join(sc, ", "))
 		}
 		p("\n")
+	}
+	p("## Unseen stretches\n\n")
+	if len(t.Unseen) == 0 {
+		p("None: no stretch longer than 2 s lacks a sampled frame.\n\n")
+	} else {
+		p("No sampled frame falls inside these stretches. Run `retake-video frames` on their scenes (step 2) and open the stills inside them; ")
+		p("what you still haven't seen goes in `uncertainty`, never in a claim.\n\n")
+		stretches(t.Unseen)
+	}
+	p("## Changing stretches\n\n")
+	if len(t.Changing) == 0 {
+		p("None measured: no stretch where the picture keeps changing locally between two sampled frames.\n\n")
+	} else {
+		p("Between two sampled frames the picture keeps changing locally here: text typing on, a line or a small element arriving, a state that lasts a few frames. ")
+		p("The sampled frames may show it half done. Run `retake-video frames` on their scenes (step 2) and open the stills inside them.\n\n")
+		cs := make([]Unseen, len(t.Changing))
+		for i, c := range t.Changing {
+			cs[i] = Unseen{From: c.From, To: c.To, Scenes: c.Scenes}
+		}
+		stretches(cs)
 	}
 
 	p("## Sound (measured)\n\n")
@@ -178,11 +239,21 @@ func (t Task) Markdown() string {
 	p("Everything else (video facts, frameImages, unseen, speechState, method, sound, palette) the CLI fills in when the draft passes.\n\n")
 	p("```json\n%s\n```\n\n", t.example())
 	p("- `structure.type`: a short kebab-case name for the film's shape, e.g. `product-reveal`, `problem-solution`, `feature-tour`.\n")
+	p("- `beats`: a beat is a scene-level unit of purpose, usually 1 to 3 per scene and rarely more than about twice the scene count (%d scenes here). ", len(t.Scenes))
+	p("Moments inside a beat (a line landing, a zoom, a flash) go in its `shot`, not in beats of their own. ")
+	p("Put each beat edge on a scene change or on the time of a still you cite, never on a guess between two stills. ")
+	p("A beat may cross a scene edge in the table above when the film's action carries across it. A still exactly on the edge between two beats belongs to the beat that starts there.\n")
 	p("- `beats[].purpose`: one of %s.\n", codeList(Purposes))
-	p("- `beats[].onScreenText`: the words on screen in that beat as a string, several joined with \"; \", or `null` when there is no text.\n")
-	p("- `typeTreatment.description`: fonts, case, weight, colour, position, and cap height as a percentage of frame height.\n")
+	p("- `beats[].onScreenText`: the words on screen in that beat as a string, several joined with \"; \", or `null` when there is no text. ")
+	p("Quote each line complete, from the still where it is complete (for typed text, find it with `frames` on the changing stretch). ")
+	p("Quote a partial line only when the film never completes it, and say so in `shot` or `uncertainty`.\n")
+	p("- `typeTreatment.description`: fonts, case, weight, colour, position, and cap height as a share of the still's height, measured on a cited still.\n")
+	p("- `colourAndGround.description`: ground it in the measured colours below: name the grounds and accents you see in the frames, with hex values from the measured palette, not estimates by eye.\n")
+	p("- `endCard`: `present: true` when the film closes on a held brand sign-off (a wordmark, a logo alone, or a lockup of logo and line); the description says which, ")
+	p("and what it lacks (e.g. \"logo only, no line or link\"). `present: false` when the film ends mid-action with no held sign-off; the description then says what the last shot shows.\n")
 	p("- `borrow[].idea`: concrete and numeric, e.g. \"swap the wireframe for the render within about 0.6 s\".\n")
-	p("- `uncertainty`: plain strings, no `at`. Name every unseen stretch you did not look at, and anything you could not tell from the frames.\n")
+	p("- `uncertainty`: plain strings, no `at`. Name every unseen stretch you did not look at, and anything you could not tell from the frames. ")
+	p("A local file has no brand, author or post to credit; that is not an uncertainty.\n")
 	p("- `acts`: 1 to 4 titled acts.\n")
 	p("- `model`: your model id, e.g. `claude-opus-5-5`.\n\n")
 
@@ -192,7 +263,7 @@ func (t Task) Markdown() string {
 		"The file is one JSON object with `breakdown`, `acts` and `model`, every field shown in the format above is present and no other: strings non-empty, `endCard.present` a boolean, `onScreenText` a string or null, `beats` and `borrow` with at least one item. Leave out the parts the CLI fills in.",
 		"`breakdown.summary` starts with exactly: " + t.Opening,
 		"Every claim carries a non-empty `at`: `structure`, `hook`, every beat, `typeTreatment`, `colourAndGround`, `endCard` and every `borrow` item. (`uncertainty` entries have none.)",
-		fmt.Sprintf("Every `at` value is the time of a frame you were given: one listed above, or one fetched with `retake-video frames`, within %g s. Write times with 3 decimals as listed.", AtTolerance),
+		fmt.Sprintf("Every `at` value is the time of a frame you were given: one listed above, or one fetched with `retake-video frames`, within %g s. Write times with 3 decimals as listed. No `at` list names the same time twice.", AtTolerance),
 		"Every beat's `at` values lie inside its own `[startSeconds, endSeconds]`.",
 		fmt.Sprintf("Beats are in time order, each ends after it starts, each starts where the previous ends (no gap, no overlap), the first starts at 0 and the last ends at the film's end, %s s; all within %g s.", secs(t.Duration), EdgeTolerance),
 		"Every beat's `purpose` is one of " + codeList(Purposes) + ".",
@@ -202,12 +273,14 @@ func (t Task) Markdown() string {
 	for i, r := range rules {
 		p("%d. %s\n", i+1, r)
 	}
-	p("\n")
+	p("\n`validate` also prints `warnings`, which don't fail the draft: more than %g beats per scene (over %d here) means the beats are finer than scene-level units of purpose; merge them as the warning says.\n\n",
+		BeatsPerScene, int(BeatsPerScene*float64(len(t.Scenes))))
 
 	p("## Writing honestly\n\n")
-	p("- Describe only what a frame shows, and cite it. A claim about a moment you did not see is a guess: put it in `uncertainty` or look closer first.\n")
+	p("- Describe only what the cited still shows, and cite it. Write each claim with that still open, not from memory of it. A claim about a moment you did not see is a guess: put it in `uncertainty` or look closer first.\n")
+	p("- Before `validate`, verify: reopen the cited still for every text, position, size and colour claim and check the claim against it.\n")
 	p("- Don't describe sound or music from the frames, and don't quote speech (speech is out of scope; `speechState` stays \"pending\").\n")
-	p("- Quote on-screen text exactly, with its case.\n")
+	p("- Quote on-screen text exactly, with its case and punctuation.\n")
 	return b.String()
 }
 
@@ -231,7 +304,7 @@ func (t Task) example() string {
 				"shot": "<the shot: framing, subject, motion>", "onScreenText": "<TEXT ON SCREEN; ANOTHER TEXT> or null",
 				"at": []float64{first},
 			}},
-			"typeTreatment":   map[string]any{"description": "<fonts, case, colour, position, cap height about N% of frame height>", "at": []float64{first}},
+			"typeTreatment":   map[string]any{"description": "<fonts, case, colour, position, cap height about N% of the still's height>", "at": []float64{first}},
 			"colourAndGround": map[string]any{"description": "<palette and backgrounds>", "at": []float64{first}},
 			"endCard":         map[string]any{"present": true, "description": "<the closing frame>", "at": []float64{last}},
 			"borrow":          []any{map[string]any{"idea": "<a concrete, numeric idea to reuse>", "at": []float64{first}}},

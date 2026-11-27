@@ -130,14 +130,20 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		SceneCount:     len(scenes),
 		Sound:          sound,
 		Palette:        m.Palette(scenes),
-		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile)),
+		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile), bd.CloserScenes(len(scenes), rec.Unseen, rec.Changing)),
 	}
 	res.Scenes = sceneItems(scenes, res.Frames)
 	task := bd.Task{
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
-		Frames: res.Frames, Unseen: res.Unseen, Sound: res.Sound, Palette: &res.Palette,
+		Frames: res.Frames, Unseen: res.Unseen, Changing: rec.Changing, Sound: res.Sound, Palette: &res.Palette,
+	}
+	if len(res.Frames) > 0 {
+		// Every still is scaled the same way: the first one gives their size.
+		if task.StillWidth, task.StillHeight, err = jpegSize(res.Frames[0].Path); err != nil {
+			return nil, err
+		}
 	}
 	for _, s := range res.Scenes {
 		task.Scenes = append(task.Scenes, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith})

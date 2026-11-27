@@ -32,6 +32,8 @@ type prepareOut struct {
 	State string `json:"state"`
 	Video struct {
 		DurationSeconds float64 `json:"durationSeconds"`
+		Width           int     `json:"width"`
+		Height          int     `json:"height"`
 	} `json:"video"`
 	Folder         string         `json:"folder"`
 	Task           string         `json:"task"`
@@ -169,6 +171,99 @@ func TestBreakdownOfAnUnwrittenFilmPreparesIt(t *testing.T) {
 	r.Decode(t, &sampled)
 	if len(sampled.Frames) != len(p.Frames) {
 		t.Errorf("sampled.json lists %d frames, output %d", len(sampled.Frames), len(p.Frames))
+	}
+}
+
+// Type sizes are measured on the stills, so the task file says how big they
+// are, next to the source's size.
+func TestTheTaskFileStatesTheStillSizeAndTheSourceSize(t *testing.T) {
+	e := testkit.New(t)
+	for _, f := range []testkit.Film{testkit.FilmCuts, testkit.FilmSquare} {
+		t.Run(f.Name, func(t *testing.T) {
+			p := prepare(t, e, f.Path(t))
+			file, err := os.Open(p.Frames[0].Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := jpeg.DecodeConfig(file)
+			file.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Width != 960 {
+				t.Fatalf("still is %d px wide, want 960", cfg.Width)
+			}
+			task := readTask(t, p)
+			still := fmt.Sprintf("%d×%d", cfg.Width, cfg.Height)
+			source := fmt.Sprintf("%d×%d", p.Video.Width, p.Video.Height)
+			for _, s := range []string{"Stills: " + still, "Frame: " + source, "share of the still's height"} {
+				if !strings.Contains(task, s) {
+					t.Errorf("task file lacks %q", s)
+				}
+			}
+		})
+	}
+}
+
+// The next steps name the scenes to look closer at before writing: every
+// scene with an unseen stretch, plus the first and last, in the prepare
+// output and the task file alike.
+func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
+	e := testkit.New(t)
+	for _, tc := range []struct {
+		f         testkit.Film
+		want, not []int
+	}{
+		{testkit.FilmCuts, []int{1, 3}, []int{2}},     // no unseen stretch
+		{testkit.FilmStatic, []int{1, 2, 3}, []int{}}, // unseen in scene 2
+	} {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			film := tc.f.Path(t)
+			p := prepare(t, e, film)
+			if n := len(p.Scenes); tc.want[len(tc.want)-1] != n {
+				t.Fatalf("%d scenes %+v; the test expects the last to be %d", n, p.Scenes, tc.want[len(tc.want)-1])
+			}
+			next := strings.Join(p.Next, "\n")
+			task := readTask(t, p)
+			for _, s := range tc.want {
+				cmd := fmt.Sprintf("retake-video frames %s %d", film, s)
+				if !strings.Contains(next, cmd) || !strings.Contains(task, cmd) {
+					t.Errorf("next steps and task file should both say %q:\n%s", cmd, next)
+				}
+			}
+			for _, s := range tc.not {
+				if cmd := fmt.Sprintf("retake-video frames %s %d,", film, s); strings.Contains(next, cmd) {
+					t.Errorf("next steps should not say %q:\n%s", cmd, next)
+				}
+			}
+			if !strings.Contains(next, "Verify") {
+				t.Errorf("next steps should hold the verify step before validate:\n%s", next)
+			}
+		})
+	}
+}
+
+func TestTheTaskFileListsTheChangingStretchesAndTheirScenesToLookCloserAt(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmBuild.Path(t)
+	p := prepare(t, e, film)
+	if len(p.Changing) == 0 {
+		t.Fatalf("no changing stretch measured on %s; frames %v", testkit.FilmBuild.Name, p.Frames)
+	}
+	task := readTask(t, p)
+	next := strings.Join(p.Next, "\n")
+	for _, c := range p.Changing {
+		row := fmt.Sprintf("| %.3f | %.3f | %d |", c.From, c.To, c.Scenes[0])
+		if !strings.Contains(task, row) {
+			t.Errorf("task file should list the changing stretch %s:\n%s", row, task)
+		}
+		cmd := fmt.Sprintf("retake-video frames %s %d", film, c.Scenes[0])
+		if !strings.Contains(next, cmd) {
+			t.Errorf("next steps should say %q:\n%s", cmd, next)
+		}
+	}
+	if strings.Contains(task, "None measured") {
+		t.Errorf("task file says no changing stretch was measured")
 	}
 }
 
