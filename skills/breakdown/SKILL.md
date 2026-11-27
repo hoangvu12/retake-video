@@ -67,8 +67,8 @@ Stills are scaled down, and the eye misjudges size and place on them. **Measure,
 `retake-video look <film> <seconds> [--crop x,y,w,h] [--grid]` writes the frame at `<seconds>` at full resolution
 and prints its path, the content's bounding box in % of the frame, and its mean and dominant hex. `--crop` takes
 the left, top, width and height of a region in % of the frame (`--crop 30,40,40,20`) and measures inside it.
-`--grid` draws a labelled 10 % grid on the image. Run it on the seconds of a still you cite; its image is citable
-at those seconds.
+`--grid` draws a labelled 10 % grid on the image. Run it on the seconds of a still you cite. It prints the exact
+frame's `seconds`; that frame becomes citable at those seconds, so cite it as printed.
 
 - **Size, extent and position:** every claim that something fills, spans, sits above centre, moved down or is
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured

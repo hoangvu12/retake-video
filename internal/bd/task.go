@@ -216,7 +216,7 @@ func (t Task) Markdown() string {
 	p("Stills are scaled down and the eye misjudges size and place on them: measure, don't guess. ")
 	p("`%s` writes the frame at `<seconds>` at full resolution and prints its path, the content's bounding box in %% of the frame, and its mean and dominant hex. ", lookCmd(quote(t.Film)))
 	p("`--crop` takes the left, top, width and height of a region in %% of the frame (`--crop 30,40,40,20`) and measures inside it; `--grid` draws a labelled 10 %% grid. ")
-	p("Run it on the seconds of a still you cite; its image is citable at those seconds.\n\n")
+	p("Run it on the seconds of a still you cite. It prints the exact frame's `seconds`; that frame becomes citable at those seconds, so cite it as printed.\n\n")
 	p("- Every size, extent or position claim (fills, spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers. ")
 	p("Cap height: crop to a line of capitals; the bounding box's height is the cap height in %% of the frame.\n")
 	p("- Every hex for one element comes from `look --crop` on that element. The measured palette below describes the overall ground and mood, never one element.\n")
