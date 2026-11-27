@@ -100,6 +100,8 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 	bd["hook"].(map[string]any)["whyItHolds"] = "It moves from the first frame. Nothing else does."
 	bd["typeTreatment"] = map[string]any{"description": "There is no type at all.", "at": []any{first}}
 	beatAt(d, 1)["onScreenText"] = "BLUE; NOW"
+	// A full stop inside a quote ends no sentence.
+	bd["colourAndGround"].(map[string]any)["description"] = "Saturated test colours. The words 'Get access. Now.' sit under it. It reads \"timeless. A studio\" at the top."
 	writeDraft(t, p, d)
 
 	out := testkit.JSON[claimsOut](e, "claims", film)
@@ -142,7 +144,9 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 		{`"NOW"`, nil},
 		{"feature-tour", []string{stillOf(first), stillOf(last)}},
 		{"three held pictures", nil},
-		{"saturated test colours", nil},
+		{"Saturated test colours.", nil},
+		{"The words 'Get access. Now.' sit under it.", nil},
+		{"It reads \"timeless. A studio\" at the top.", nil},
 		{"the film ends on bars", []string{stillOf(last)}},
 		{"hold each picture for 2 s", []string{stillOf(first)}},
 		{"Pattern", nil},
@@ -398,60 +402,94 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 	if !strings.Contains(string(b), "Measured, don't check") {
 		t.Errorf("the changed claims should carry the measured block too:\n%s", b)
 	}
+	// Not yet marked as sent: a second run lists them again.
 	again, _ := claimsMD(t, e, film, "--changed")
-	if again.Changed != 0 {
-		t.Errorf("nothing changed since: changed %d, want 0", again.Changed)
+	if again.Changed != 2 {
+		t.Errorf("run again before --sent: changed %d, want the same 2", again.Changed)
+	}
+	e.MustRun("claims", film, "--sent")
+	if after, _ := claimsMD(t, e, film, "--changed"); after.Changed != 0 {
+		t.Errorf("nothing changed since the list was sent: changed %d, want 0", after.Changed)
 	}
 }
 
-// claims --changed compares against the list last sent to the checker: a
-// plain claims run in between keeps it. A claim is changed only when its
-// words changed or it lost a still it cited: a beat retimed, or citing one
-// more still, re-flags nothing. An act title's stills are listed in the
-// changed file, where its beats may not be.
+// claims --changed compares against the list last sent to the checker
+// (the first claims run, then each list marked with claims --sent): a plain
+// run in between keeps it, and so does a --changed run, so claims changed
+// before a list was sent are listed again until it is. A claim is changed
+// when its words changed or its cited stills changed at all (a still added
+// or lost); a beat retimed re-flags nothing. An act title's stills are
+// listed in the changed file, where its beats may not be.
 func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
 	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
 	writeDraft(t, p, d)
 	first, _ := claimsMD(t, e, film) // sent whole to the checker
 
-	// A new still on beat 1 and its end moved: nothing reworded.
+	// Beat 1 retimed: nothing changed.
 	b1 := beatAt(d, 1)
+	b1["endSeconds"], beatAt(d, 2)["startSeconds"] = 3.96, 3.96
+	d["acts"].([]any)[1].(map[string]any)["startSeconds"] = 2.0
+	writeDraft(t, p, d)
+	if out, _ := claimsMD(t, e, film); out.Changed != 0 {
+		t.Errorf("a beat retimed: changed %d, want 0", out.Changed)
+	}
+	// A still added to beat 1 (as for a "not visible" answer): its claims
+	// come back.
 	extra := fetched(t, e, film, 2)[1]
 	b1["at"] = append(b1["at"].([]any), extra)
 	writeDraft(t, p, d)
-	if out, _ := claimsMD(t, e, film); out.Changed != 0 {
-		t.Errorf("a still added: changed %d, want 0", out.Changed)
-	}
-	// Reworded: one claim changes, and a plain run doesn't reset the list.
-	b1["shot"] = "The blue fills the frame. The blue holds still."
-	writeDraft(t, p, d)
-	if out, _ := claimsMD(t, e, film); out.Changed != 1 {
-		t.Errorf("one sentence reworded: changed %d, want 1", out.Changed)
-	}
 	out, _ := claimsMD(t, e, film, "--changed")
-	if out.Changed != 1 {
-		t.Fatalf("--changed after a plain run: changed %d, want the reworded sentence", out.Changed)
-	}
 	b, err := os.ReadFile(out.ChangedClaims)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := numbered(string(b)); len(n) != 1 {
-		t.Errorf("changed claims %v, want 1:\n%s", n, b)
+	changed := numbered(string(b))
+	if out.Changed < 2 || out.Changed >= first.Count || !hasLine(changed, "The blue fills the frame.") || !hasLine(changed, "The blue holds.") {
+		t.Errorf("a still added: changed %d %v, want beat 1's claims (and its act's title) only", out.Changed, changed)
 	}
-	// Losing a still re-flags the claims citing it.
-	b1["at"] = []any{extra}
-	writeDraft(t, p, d)
-	out, _ = claimsMD(t, e, film, "--changed")
-	if out.Changed < 3 || out.Changed >= first.Count {
-		t.Errorf("beat 1 lost stills: changed %d, want its claims (and its act's title) only", out.Changed)
-	}
-	b, _ = os.ReadFile(out.ChangedClaims)
-	md := string(b)
 	// The act holding beat 1 is listed with its stills, not pointed above.
+	md := string(b)
 	act := md[strings.Index(md, "### acts["):]
 	if strings.Contains(act, "listed above") || !strings.Contains(act, filepath.Base(fmt.Sprintf("%08.3f.jpg", extra))) {
 		t.Errorf("an act title in the changed claims should list its own stills:\n%s", act)
 	}
+	// Reworded before that list was sent: a second --changed run keeps the
+	// earlier claims and adds the reworded one; a plain run keeps them too.
+	b1["shot"] = "The blue fills the frame. The blue holds still."
+	writeDraft(t, p, d)
+	if plain, _ := claimsMD(t, e, film); plain.Changed != out.Changed {
+		t.Errorf("a plain run: changed %d, want %d", plain.Changed, out.Changed)
+	}
+	second, _ := claimsMD(t, e, film, "--changed")
+	b, _ = os.ReadFile(second.ChangedClaims)
+	if changed := numbered(string(b)); !hasLine(changed, "The blue fills the frame.") || !hasLine(changed, "The blue holds still.") {
+		t.Errorf("second --changed before --sent: %v, want the earlier claims and the reworded one", changed)
+	}
+	// Marked as sent: only what changes after.
+	var sent struct {
+		Sent int `json:"sent"`
+	}
+	e.MustRun("claims", film, "--sent").Decode(t, &sent)
+	if sent.Sent != second.Count {
+		t.Errorf("--sent marked %d claims, want the %d of the list", sent.Sent, second.Count)
+	}
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed != 0 {
+		t.Errorf("after --sent: changed %d, want 0", out.Changed)
+	}
+	b1["at"] = []any{extra}
+	writeDraft(t, p, d)
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed < 3 || out.Changed >= first.Count {
+		t.Errorf("beat 1 lost stills: changed %d, want its claims (and its act's title) only", out.Changed)
+	}
+}
+
+// hasLine says whether a claim line (number dropped) holds text.
+func hasLine(lines map[string]string, text string) bool {
+	for l := range lines {
+		if strings.Contains(l, text) {
+			return true
+		}
+	}
+	return false
 }

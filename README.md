@@ -77,7 +77,9 @@ Lists the film's scenes, in the same shape as posts.design's `get_video_scenes`.
 
 ### `retake-video frames <film> <scene> [--from <seconds>] [--to <seconds>]`
 
-Writes 960 px stills a quarter second apart across one scene, or only across `--from`..`--to` within it (both ends included), and prints `{scene, start, end, stills: [{seconds, path}]}` with full paths. Each still is the exact film frame its `seconds` names (the frame's own time, to the millisecond). Where a sampled frame already shows that frame, its path is given instead of writing a copy. These stills count as frames the agent has seen, so a breakdown may cite them.
+Writes 960 px stills a quarter second apart across one scene, or only across `--from`..`--to` within it (both ends included), and prints `{scene, start, end, stills: [{seconds, path}]}` with full paths. Each still is the exact film frame its `seconds` names (the frame's own time, to the millisecond). Where a sampled frame already shows that frame, its path is given instead of writing a copy. These stills count as frames the agent has seen, so a breakdown may cite them. `--step <seconds>` sets the spacing and `--sheet` also tiles the stills into contact sheets (`sheets`, not citable).
+
+`retake-video frames <film> --index` lists every still a draft may cite, sampled or fetched, once each in time order: `{stills: [{seconds, scene, path}]}`, one still a line.
 
 ### `retake-video look <film> <seconds> [--crop x,y,w,h] [--grid]`
 
@@ -125,11 +127,11 @@ Each problem names its place as a path into the draft, for example:
 
 A failing draft exits 1 (and removes any earlier checked breakdown). When the draft passes, it exits 0 with `{"valid": true, "draft", "checked", "errors": [], "next"}`, and writes `breakdown.json` in the film's folder: the draft completed with `key`, `title`, `url`, `sourceUrl`, `state: "ready"`, `video`, `frameImages` (one `{seconds, url}` per cited second, the url being the still's local path), `unseen`, `speechState: "pending"`, `method` (`rubric: "video-direction-v1-r2"`, `model`, `sampledFrames`, `createdAt`, `note`) and the measured `sound`. From then on `breakdown` returns it with `state: ready`, and `scenes` lists under each scene the checked beats that overlap it.
 
-`validate` also lists `warnings`, which don't fail the draft: more beats than 2.5 per scene; a `typeTreatment` with no size in % or fewer sizes than distinct lines of on-screen text (up to 3); and a beat calling a scene change of uncertain kind (confidence under 0.6) by a kind of transition without saying it is uncertain or naming its time in `uncertainty`.
+`validate` also lists `warnings`, which don't fail the draft: more beats than 2.5 per scene; a `typeTreatment` giving no size for a kind of text the film shows (title or headline; interface, chat or typed text; poster or card titles; wordmark), named in a sentence with its height; text parked as not transcribed, left out or treated as texture; a size by eye ("fills the left half") with no measured %; and a beat calling a scene change of uncertain kind (confidence under 0.6) by a kind of transition without saying it is uncertain or naming its time in `uncertainty`.
 
-### `retake-video claims <film>`
+### `retake-video claims <film> [--changed | --sent]`
 
-Writes `claims.md` in the film's folder from `draft.json`, for the blind re-check: one numbered claim per sentence of every judgement field (the summary after its measured opening, the structure, the hook, each beat's purpose, shot and on-screen text, the type treatment, colour and ground, the end card including `present`, the borrow ideas and the act titles), word for word, each followed by the full path of every still its `at` cites (sampled, fetched with `frames`, or written by `look`). A closing "Measured, don't check" block lists the scene changes with their kinds. Prints `{claims, count, unresolved, next}`, `unresolved` being the cited times no still on disk shows.
+Writes `claims.md` in the film's folder from `draft.json`, for the blind re-check: one numbered claim per sentence of every judgement field (the summary after its measured opening, the structure, the hook, each beat's purpose, shot and on-screen text, the type treatment, colour and ground, the end card including `present`, the borrow ideas and the act titles), word for word, each followed by the full path of every still its `at` cites (sampled, fetched with `frames`, or written by `look`). A closing "Measured, don't check" block lists the scene changes with their kinds. Prints `{claims, count, changed, unresolved, next}`, `unresolved` being the cited times no still on disk shows and `changed` the claims new, reworded or citing other stills since the list last sent to the checker. `--changed` also writes `claims-changed.md` with only those claims (and prints its path as `changedClaims`). `--sent` marks the list last written as given to the checker (the first `claims` run marks itself); until then each `--changed` run lists the same claims again, with any changed since.
 
 ### `retake-video report <film>`
 

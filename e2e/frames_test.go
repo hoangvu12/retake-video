@@ -350,3 +350,43 @@ func TestFramesFromToFetchesOnlyThatStretch(t *testing.T) {
 		t.Errorf("a stretch before scene 2: exit %d, want 1", r.Code)
 	}
 }
+
+// frames <film> --index lists every citable still once, in time order: the
+// sampled frames and every still fetched since, each with its scene and
+// full path, so a run reads one list instead of every frames output.
+func TestFramesIndexListsEveryCitableStill(t *testing.T) {
+	e, film, p, _ := preparedCuts(t)
+	got := fetched(t, e, film, 2, "--from", "2.000", "--to", "3.000")
+	var idx struct {
+		Stills []struct {
+			Seconds float64 `json:"seconds"`
+			Scene   int     `json:"scene"`
+			Path    string  `json:"path"`
+		} `json:"stills"`
+	}
+	e.MustRun("frames", film, "--index").Decode(t, &idx)
+	want := map[string]bool{}
+	for _, fr := range p.Frames {
+		want[fmt.Sprintf("%.3f", fr.Seconds)] = true
+	}
+	for _, s := range got {
+		want[fmt.Sprintf("%.3f", s)] = true
+	}
+	if len(idx.Stills) != len(want) {
+		t.Fatalf("index holds %d stills, want %d (sampled and fetched, each once): %+v", len(idx.Stills), len(want), idx.Stills)
+	}
+	for i, s := range idx.Stills {
+		if !want[fmt.Sprintf("%.3f", s.Seconds)] {
+			t.Errorf("index lists %.3f, which is no citable still", s.Seconds)
+		}
+		if i > 0 && s.Seconds <= idx.Stills[i-1].Seconds {
+			t.Errorf("index not in time order at %.3f", s.Seconds)
+		}
+		if _, err := os.Stat(s.Path); err != nil || !filepath.IsAbs(s.Path) {
+			t.Errorf("still %.3f: path %q should be a full path on disk", s.Seconds, s.Path)
+		}
+		if want := 1 + int(s.Seconds/2); s.Scene != want {
+			t.Errorf("still %.3f is in scene %d, want %d", s.Seconds, s.Scene, want)
+		}
+	}
+}

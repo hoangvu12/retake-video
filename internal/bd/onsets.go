@@ -1,6 +1,7 @@
 package bd
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"regexp"
@@ -14,9 +15,10 @@ import (
 
 // onsetPhrase is a time written as when something starts: "from X s",
 // "by X s" or "appears at X s" (and arrives, lands, enters, shows, comes
-// in, is on screen at), with a word between allowed ("appears earlier,
-// at X s"). "from X s to Y s" is a span, not an onset.
-var onsetPhrase = regexp.MustCompile(`(?i)\b(from|by|(?:appears?|arrives?|lands?|enters?|shows?|comes in|is on screen|on screen)(?:\s+\w+)?,?\s+at)\s+(\d+(?:\.\d+)?)\s*s\b(\s*(?:(?:to|until|and|–|-)\s*\d|(?:to|until) the end))?`)
+// in, is on screen, is complete or finished at), with a word between
+// allowed ("appears earlier, at X s"). "from X s to Y s" is a span, not an
+// onset.
+var onsetPhrase = regexp.MustCompile(`(?i)\b(from|by|(?:appears?|arrives?|lands?|enters?|shows?|comes in|is on screen|on screen|completes?|completed|finished|finishes)(?:\s+\w+)?,?\s+at)\s+(\d+(?:\.\d+)?)\s*s\b(\s*(?:(?:to|until|and|–|-)\s*\d|(?:to|until) the end))?`)
 
 // absence words in the clause before an onset phrase make it an absence
 // ("no label is on screen at"), not an onset.
@@ -67,16 +69,24 @@ func fields(d Draft) []field {
 // sceneSpan is the measured scene holding t: from its start to the next
 // scene's start.
 func (r Rules) sceneSpan(t float64) (float64, float64) {
-	from, to := 0.0, r.Duration
+	_, from, to := r.sceneAt(t)
+	return from, to
+}
+
+// sceneAt is the measured scene holding t, its index and span. A time
+// written to 3 decimals (2.333) holds the scene starting a hair after it
+// (2.3333).
+func (r Rules) sceneAt(t float64) (int, float64, float64) {
+	n, from, to := 1, 0.0, r.Duration
 	for _, s := range r.SceneChanges {
-		if s.Start <= t+1e-6 {
-			from = s.Start
+		if s.Start <= t+0.0005 {
+			n, from = s.Index, s.Start
 		} else {
 			to = s.Start
 			break
 		}
 	}
-	return from, to
+	return n, from, to
 }
 
 // between is "between a and b" (or "a–b") naming the time b: the sentence
@@ -126,8 +136,13 @@ func onsetChecks(d Draft, r Rules) (ps, ws []Problem) {
 				if err != nil || m[3] != "" || between(s, x) || absence.MatchString(clauseBefore(s, ix[0])) {
 					continue
 				}
-				from, _ := r.sceneSpan(x)
-				from -= AtTolerance // a scene's first still may sit a hair before its measured start
+				scene, start, _ := r.sceneAt(x)
+				if x <= start+r.Frame+0.0005 {
+					continue // it begins with its scene: no earlier still of the scene
+				}
+				// The scene's first still, written to 3 decimals, may sit a hair
+				// before its measured start; the scene before's last still never.
+				from := start - 0.0005
 				// The field shows how the thing came only when it cites a still
 				// of the scene before x.
 				earlier := slices.ContainsFunc(f.at, func(t float64) bool { return t >= from && t < x-AtTolerance })
@@ -139,17 +154,17 @@ func onsetChecks(d Draft, r Rules) (ps, ws []Problem) {
 				}
 				if a >= 0 && !earlier {
 					ps = append(ps, Problem{Path: f.path, Message: fmt.Sprintf(
-						"dates an onset (%q) at %s s, but the still at %s s, just before it in the same scene, isn't cited here: the thing may already show there. "+
+						"dates an onset (%q) at %s s, but the still at %s s, just before it in scene %d, isn't cited here: the thing may already show there. "+
 							"Open it: if it shows the thing, date the onset at the earliest still that does and cite it; if not, write \"between %s and %s s\" and cite both.",
-						m[0], secs(x), secs(a), secs(a), secs(x))})
+						m[0], secs(x), secs(a), scene, secs(a), secs(x))})
 					continue sentences
 				}
-				if strings.EqualFold(m[1], "by") && from < x-ByWindow &&
+				if strings.HasSuffix(strings.ToLower(m[1]), "by") && from < x-ByWindow &&
 					!slices.ContainsFunc(f.at, func(t float64) bool { return t >= x-ByWindow-AtTolerance && t < x-AtTolerance && t >= from }) {
 					ws = append(ws, Problem{Path: f.path, Message: fmt.Sprintf(
 						"says %q, but cites no still in the %g s before %s s: the thing may have come well before. "+
 							"Fetch a still just before it (retake-video frames <film> <scene> --from %s --to %s), find the first that shows the thing, and date it there, or write \"between a and %s s\" citing the still without it.",
-						m[0], ByWindow, secs(x), secs(max(from, x-ByWindow)), secs(x), secs(x))})
+						m[0], ByWindow, secs(x), secs(max(start, x-ByWindow)), secs(x), secs(x))})
 					continue sentences
 				}
 			}
@@ -249,23 +264,58 @@ func (c *checker) beforeStart(t, start float64) bool {
 	return nearest >= 0 && math.Abs(t-nearest) <= AtTolerance+1e-9
 }
 
-// parkedPhrases are how an uncertainty entry parks text a run could read
-// with a look crop.
-var parkedPhrases = regexp.MustCompile(`(?i)\b(not (?:transcribed|quoted|read)|untranscribed|unquoted|too (?:small|soft|fine|tiny) (?:to (?:read|quote|transcribe))|was not quoted|were not quoted|left unquoted)\b`)
+// parkedPhrases are how a draft parks text a run could read with a look
+// crop, instead of quoting it.
+var parkedPhrases = regexp.MustCompile(`(?i)\b(not (?:transcribed|quoted|read|included)|untranscribed|unquoted|left (?:out|unquoted)|leaves? out|leaving out|omit(?:s|ted)?|(?:treated|read|kept) as texture|too (?:small|soft|fine|tiny|faint) to(?: \w+){0,2})\b`)
 
-// parkedText warns on uncertainty entries that park text as not
-// transcribed: small text is read with a look crop at full resolution and
-// quoted.
+// textWords say a sentence is about text, so a parked phrase in it parks
+// text (not a camera move left out).
+var textWords = regexp.MustCompile(`(?i)\b(texts?|copy|strings?|labels?|lines?|words?|captions?|titles?|headings?|quoted?|quotes|spellings?|paragraphs?|lettering|footers?|body|interface|ui|names?)\b`)
+
+// illegible says text really can't be read; with a cited still named, the
+// text may stay unquoted.
+var illegible = regexp.MustCompile(`(?i)\b(illegible|unreadable|blurred|can(?:'|’|no)t be read|cannot be read)\b`)
+
+// parkedText warns on text parked as left out, not quoted or too small (in
+// an uncertainty entry, a beat or the type treatment): small text is read
+// with a look crop at full resolution and quoted. Text called illegible or
+// blurred may stay out only naming a still the draft cites.
 func parkedText(d Draft) []Problem {
 	ws := []Problem{}
-	for i, u := range d.Breakdown.Uncertainty {
-		m := parkedPhrases.FindString(u)
-		if m == "" {
-			continue
+	b := d.Breakdown
+	type part struct{ path, text string }
+	var parts []part
+	for i, u := range b.Uncertainty {
+		parts = append(parts, part{fmt.Sprintf("breakdown.uncertainty[%d]", i), u})
+	}
+	for i, bt := range b.Beats {
+		parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].shot", i), bt.Shot})
+		if bt.OnScreenText != nil {
+			parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].onScreenText", i), *bt.OnScreenText})
 		}
-		ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.uncertainty[%d]", i), Message: fmt.Sprintf(
-			"parks text as %q: text a cited still shows is quoted, not parked. Crop it with retake-video look <film> <seconds> --crop x,y,w,h (full resolution) on that still and quote it in its beat's onScreenText; "+
-				"keep it here only if the look crop can't be read either, and then name that crop.", m)})
+	}
+	parts = append(parts, part{"breakdown.typeTreatment.description", b.TypeTreatment.Description})
+	cited := citedAnywhere(d)
+	namesCited := func(s string) bool {
+		for _, n := range decimal.FindAllString(s, -1) {
+			if v, err := strconv.ParseFloat(n, 64); err == nil && cites(cited, v) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range parts {
+		for _, s := range Sentences(p.text) {
+			bare := unquoted(s)
+			m := cmp.Or(parkedPhrases.FindString(bare), illegible.FindString(bare))
+			if m == "" || !textWords.MatchString(bare) || illegible.MatchString(bare) && namesCited(s) {
+				continue
+			}
+			ws = append(ws, Problem{Path: p.path, Message: fmt.Sprintf(
+				"parks text as %q: text a cited still shows is quoted, not parked. Crop it with retake-video look <film> <seconds> --crop x,y,w,h (full resolution) on that still and quote it in its beat's onScreenText; "+
+					"leave it out only if the look crop can't be read either, and then say it is illegible and name that crop's still.", m)})
+			break
+		}
 	}
 	return ws
 }

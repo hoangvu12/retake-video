@@ -11,16 +11,30 @@ import (
 	"github.com/hoangvu12/retake-video/internal/testkit"
 )
 
+// frameCommands are the `frames` commands the next steps list, one per
+// line, each as "- `retake-video frames …`".
+func frameCommands(p prepareOut) []string {
+	var out []string
+	for _, m := range regexp.MustCompile("(?m)^\\s*- `(retake-video frames [^`]+)`").FindAllStringSubmatch(strings.Join(p.Next, "\n"), -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
 // frameRuns are the `frames` runs the next steps list for one scene: each
 // run's --from and --to (0, 0 for the whole scene) and --step (0: none).
 type frameRun struct{ from, to, step float64 }
 
 func frameRuns(t *testing.T, p prepareOut, film string, scene int) []frameRun {
 	t.Helper()
-	re := regexp.MustCompile(regexp.QuoteMeta(fmt.Sprintf("retake-video frames %s %d", filepath.ToSlash(film), scene)) +
-		`(?: --from (\d+\.\d+) --to (\d+\.\d+))?(?: --step (\d+\.\d+))?(?: --sheet)?(?:,|$| one after)`)
+	re := regexp.MustCompile("^" + regexp.QuoteMeta(fmt.Sprintf("retake-video frames %s %d", filepath.ToSlash(film), scene)) +
+		`(?: --from (\d+\.\d+) --to (\d+\.\d+))?(?: --step (\d+\.\d+))?(?: --sheet)?$`)
 	var out []frameRun
-	for _, m := range re.FindAllStringSubmatch(strings.Join(p.Next, "\n"), -1) {
+	for _, cmd := range frameCommands(p) {
+		m := re.FindStringSubmatch(cmd)
+		if m == nil {
+			continue
+		}
 		var r frameRun
 		for i, v := range []*float64{&r.from, &r.to, &r.step} {
 			if m[i+1] != "" {
@@ -63,7 +77,7 @@ func TestTheNextStepsFetchOverlappingStretchesOfASceneOnce(t *testing.T) {
 			t.Errorf("the run %.3f-%.3f leaves the stretch %+v out", plain[0].from, plain[0].to, s)
 		}
 	}
-	if task := readTask(t, p); !strings.Contains(task, fmt.Sprintf("frames %s 2 --from %.3f --to %.3f,", filepath.ToSlash(film), plain[0].from, plain[0].to)) {
+	if task := readTask(t, p); !strings.Contains(task, fmt.Sprintf("frames %s 2 --from %.3f --to %.3f`", filepath.ToSlash(film), plain[0].from, plain[0].to)) {
 		t.Errorf("the task file should list the merged run")
 	}
 }

@@ -17,8 +17,8 @@ import (
 
 func init() {
 	register("claims", command{
-		usage: "<film> [--changed]",
-		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also lists only the claims reworded or citing fewer stills since the list last sent to the checker (the first claims run, then each --changed run)",
+		usage: "<film> [--changed | --sent]",
+		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded or citing other stills since the list last sent to the checker; --sent marks the list last written as given to the checker (the first claims run is marked by itself)",
 		run:   runClaims,
 	})
 }
@@ -37,7 +37,7 @@ type claimsResult struct {
 }
 
 func runClaims(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, nil, []string{"changed"})
+	words, opts, err := parseFlags(args, nil, []string{"changed", "sent"})
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +45,12 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		return nil, usagef("claims takes one film")
 	}
 	_, onlyChanged := opts["changed"]
+	if _, sent := opts["sent"]; sent {
+		if onlyChanged {
+			return nil, usagef("claims takes --changed or --sent, not both")
+		}
+		return claimsSent(c, words[0])
+	}
 	film, err := store.OpenFilm(words[0])
 	if err != nil {
 		return nil, err
@@ -114,10 +120,14 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		}
 		res.ChangedClaims = changedPath
 	}
-	// The list sent to the checker: the whole claims.md the first time, then
-	// each claims-changed.md, which leaves every claim checked. A plain run
-	// after the first sends nothing new, so it keeps the list.
-	if _, err := os.Stat(listPath); onlyChanged || errors.Is(err, os.ErrNotExist) {
+	// The claims as they stand in the list just written: claims --sent makes
+	// them the list sent to the checker. The first run's whole claims.md is
+	// sent by itself. Until a list is marked sent, --changed keeps listing
+	// every claim changed since the last one, so none goes unchecked.
+	if err := store.WriteJSON(film.Path(bd.WrittenFile), keys); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(listPath); errors.Is(err, os.ErrNotExist) {
 		if err := store.WriteJSON(listPath, keys); err != nil {
 			return nil, err
 		}
@@ -128,11 +138,45 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		give = changedPath
 	}
 	res.Next = []string{fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task)}
+	if onlyChanged {
+		res.Next = append(res.Next, fmt.Sprintf("Once the checker has it, run retake-video claims %s --sent; until then each claims --changed lists these claims again with any changed since.", quoteArg(filmArg(film))))
+	}
 	if len(res.Unresolved) > 0 {
 		res.Next = append([]string{"Fetch a still for every unresolved time (frames or look) or cite another, then run claims again."}, res.Next...)
 	}
 	c.Note("%d claims written to %s, %d new or changed since the list last sent to the checker", len(claims), path, res.Changed)
 	return res, nil
+}
+
+type claimsSentResult struct {
+	// Sent is how many claims the list marked sent holds; the next claims
+	// --changed lists only claims changed since.
+	Sent int      `json:"sent"`
+	List string   `json:"list"`
+	Next []string `json:"next"`
+}
+
+// claimsSent marks the list last written (claims.md or claims-changed.md) as
+// given to the checker: the claims as they stood then become the list
+// --changed compares against.
+func claimsSent(c *Ctx, arg string) (any, error) {
+	film, err := store.OpenFilm(arg)
+	if err != nil {
+		return nil, err
+	}
+	var keys []bd.ClaimKey
+	if err := store.ReadJSON(film.Path(bd.WrittenFile), &keys); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no claims list written yet: run retake-video claims %s first", quoteArg(filmArg(film)))
+	} else if err != nil {
+		return nil, err
+	}
+	list := film.Path(bd.ClaimsListFile)
+	if err := store.WriteJSON(list, keys); err != nil {
+		return nil, err
+	}
+	c.Note("%d claims marked as sent to the checker", len(keys))
+	return claimsSentResult{Sent: len(keys), List: list, Next: []string{fmt.Sprintf(
+		"Fix the draft from the checker's answers, then run retake-video claims %s --changed for the claims to check next.", quoteArg(filmArg(film)))}}, nil
 }
 
 // claimStills are every still of the film on disk a claim may cite:

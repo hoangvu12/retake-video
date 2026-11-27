@@ -18,10 +18,13 @@ const (
 )
 
 // ClaimsListFile keeps the claims last sent to the checker, for claims
-// --changed; ChangedFile lists only the claims new or changed since.
+// --changed; ChangedFile lists only the claims new or changed since;
+// WrittenFile keeps the claims as they stood when the last list was written,
+// which claims --sent makes the list sent.
 const (
 	ClaimsListFile = "claims.json"
 	ChangedFile    = "claims-changed.md"
+	WrittenFile    = "claims-written.json"
 )
 
 // Rules validate enforces. The task file states them with these values.

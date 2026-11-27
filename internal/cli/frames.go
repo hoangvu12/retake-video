@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,8 +22,8 @@ import (
 
 func init() {
 	register("frames", command{
-		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>] [--sheet]",
-		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to; --sheet also tiles them into contact sheets with their seconds printed",
+		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>] [--sheet] | <film> --index",
+		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to; --sheet also tiles them into contact sheets with their seconds printed; --index lists every still you may cite (sampled or fetched) with its seconds, scene and path",
 		run:   runFrames,
 	})
 }
@@ -175,9 +177,15 @@ func seenStill(film store.Film, t float64) (fr store.SeenFrame, requested, ok bo
 }
 
 func runFrames(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, []string{"sheet"})
+	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, []string{"sheet", "index"})
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := opts["index"]; ok {
+		if len(words) != 1 || len(opts) > 1 {
+			return nil, usagef("frames --index takes one film and nothing else")
+		}
+		return framesIndex(words[0])
 	}
 	step := frameStep
 	if v, ok := opts["step"]; ok {
@@ -266,4 +274,66 @@ func jpegSize(path string) (int, int, error) {
 		return 0, 0, err
 	}
 	return cfg.Width, cfg.Height, nil
+}
+
+// indexItem is one citable still in the index: the exact time of its frame,
+// its scene and its full path.
+type indexItem struct {
+	Seconds float64
+	Scene   int
+	Path    string
+}
+
+type indexResult struct{ Stills []indexItem }
+
+// print writes the index one still a line, as {"stills": [...]}.
+func (r indexResult) print(w io.Writer) error {
+	var b strings.Builder
+	b.WriteString(`{"stills": [`)
+	for i, s := range r.Stills {
+		path, err := json.Marshal(s.Path)
+		if err != nil {
+			return err
+		}
+		sep := ","
+		if i == len(r.Stills)-1 {
+			sep = ""
+		}
+		fmt.Fprintf(&b, "\n  {\"seconds\": %s, \"scene\": %d, \"path\": %s}%s", strconv.FormatFloat(s.Seconds, 'f', -1, 64), s.Scene, path, sep)
+	}
+	b.WriteString("\n]}\n")
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// framesIndex lists every still of the film a draft may cite: the sampled
+// frames and every still fetched since (with frames or look), each once, in
+// time order.
+func framesIndex(arg string) (any, error) {
+	film, err := store.OpenFilm(arg)
+	if err != nil {
+		return nil, err
+	}
+	ms, err := measured(film)
+	if err != nil {
+		return nil, err
+	}
+	res := indexResult{Stills: []indexItem{}}
+	seen := map[string]bool{}
+	for _, f := range append(append([]bd.Frame{}, ms.parts.Sampled...), ms.parts.Requested...) {
+		key := fmt.Sprintf("%.3f", f.Seconds)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		scene := 1
+		for _, sc := range ms.scenes {
+			if sc.Start <= f.Seconds+0.0005 {
+				scene = sc.Index
+			}
+		}
+		res.Stills = append(res.Stills, indexItem{Seconds: f.Seconds, Scene: scene, Path: f.Path})
+	}
+	slices.SortStableFunc(res.Stills, func(a, b indexItem) int { return cmp.Compare(a.Seconds, b.Seconds) })
+	return res, nil
 }

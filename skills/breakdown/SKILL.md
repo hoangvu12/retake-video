@@ -38,7 +38,7 @@ the cookie in the chat.
 ## 2. Look closer first
 
 Before you write anything, and before any helper starts, run the `retake-video frames` commands the task file's
-step 2 lists, one after another: every scene of a film under a minute; for a longer one the first (hook) and last
+step 2 lists, one command a line, one after another: every scene of a film under a minute; for a longer one the first (hook) and last
 (end card) scenes and each `unseen` stretch (no sampled frame inside) and `changing` stretch (things arrived at more
 than one moment, so the sampled frames may show them half arrived); and for any film a dense `--step` run before
 each scene change that cuts off a changing stretch, and a run of every frame over the last 0.5 s before each scene
@@ -46,7 +46,9 @@ change, where short states (a mark flashing on, a ring shrinking) fall between s
 a quarter second apart (or every `--step` s) and lists them under `stills`, each with its `seconds` and `path`;
 `--from <seconds> --to <seconds>` limits it to a stretch of the scene, and `--sheet` also writes contact sheets
 (`sheets`: 25 stills each with their seconds printed, not citable) to read many stills at a glance. Those stills
-join the frames you may cite. Cite every still by its seconds exactly as printed, never rounded.
+join the frames you may cite. Then run `retake-video frames <film> --index` once: it lists every still you may
+cite (sampled or fetched) with its seconds, scene and path, so you read one list instead of every run's output.
+Cite every still by its seconds exactly as printed, never rounded.
 
 ## 3. Look
 
@@ -88,7 +90,8 @@ near-white ground, a white phone on violet) the box comes out around the wrong s
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured
   numbers: "the rocket spans 36–64 % of the width" is `content.x` to `content.x + content.w`. No size word
   ("fills", "small", "large") without a measured number.
-- **Type size** is measured for every distinct line of main text, the film's first main title always: crop the line
+- **Type size** is measured for the main line of each kind of text (the title or headline, interface, chat or
+  typed text, poster or card titles, the wordmark), the film's first main title always, not every string: crop the line
   with a margin on every side and check `clipped`. `content.lines` gives each line in the box, its `h` running to
   the baseline with descenders (g, p, y) left out: that `h` is the line's size in % of the frame. On capitals it is
   the cap height; on a mixed-case line whose box takes in ascenders (b, d, h, l), call it "ascender to baseline". A
@@ -147,8 +150,9 @@ it. Aim for posts.design's standard:
   thing absent and one at b that shows it; write "by b s" only when b is the first still of the scene that shows
   it, citing a still within 0.5 s before it. Something fading in is timed at the first still where it is fully
   there. Never date it at the first still you happened to have: open the stills before it. `validate` fails an
-  onset ("from", "appears at", "arrives at", "by") whose field cites no still of its scene before it while one
-  exists, and warns on a "by" with no cited still in the 0.5 s before it.
+  onset ("from", "appears at", "arrives at", "complete at", "by") whose field cites no still of its scene before
+  it while one exists, and warns on a "by" with no cited still in the 0.5 s before it. A state that begins at its
+  scene's start needs no earlier still.
 - **Exact on-screen text:** every main text on screen (headlines, prompts, card titles, notification lines) goes
   in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
   first still where it can be read; when that is after the beat starts, the `shot` says when it lands. Quote each
@@ -157,12 +161,14 @@ it. Aim for posts.design's standard:
     latest `frames` still that shows it: open the dense `--step` stills before the scene change, not just the
     stretch's first stills. A line that never completes is quoted as far as it gets and marked "(never completes)":
     `Everyone deserv (never completes)`.
-  - Small text a cited still shows is read with a `look` crop and quoted, never parked as "not transcribed";
-    only text the crop can't read either goes in `uncertainty`, naming the crop. When the spelling stays unsure (a
+  - Small text a cited still shows is read with a `look` crop and quoted, never parked as "not transcribed",
+    "left out", "omitted" or "texture"; only text the crop can't read either goes in `uncertainty`, called
+    illegible and naming the crop's still. When the spelling stays unsure (a
     space you can't settle), quote the best reading and add an `uncertainty` entry for it.
 - **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the measured height in %
-  of the frame of every distinct line of main text (title, line, label), the first main title included (see
-  Measure with `look`); lines sharing a style may share one size when you say so ("all four title cards 5.4 %").
+  of the frame of the main line of each kind of text the film shows, the first main title included (see Measure
+  with `look`), each in a sentence naming its kind ("In the phone, the chat bubble 'Hey' is 2.1 %"); lines sharing
+  a style may share one size when you say so ("all four title cards 5.4 %").
 - **Colour:** `colourAndGround` names the grounds and accents you see and how they change across the film. The
   overall ground and mood take their hex values from the measured `palette`; any single element's hex comes from
   `look` on it.
@@ -217,10 +223,11 @@ and the stills, catches that.
    lists.
 3. **Act on every answer.** Rewrite each claim answered contradicted or not visible to what the still shows, cite
    a still that does show it, or move it to `uncertainty`. A rejected on-screen text is corrected and stays in
-   `onScreenText` (an unsure spelling: see Exact on-screen text). Run `claims --changed` and send only its
-   `changedClaims` file (numbered as in `claims.md`, with every still its claims need) through the checker, until
-   every claim left is confirmed. It lists the claims reworded or citing fewer stills since the list last sent to
-   the checker; a plain `claims` run in between doesn't reset that list.
+   `onScreenText` (an unsure spelling: see Exact on-screen text). Run `claims --changed`, give the checker only
+   its `changedClaims` file (numbered as in `claims.md`, with every still its claims need), then run
+   `claims --sent`. Repeat until every claim left is confirmed. `--changed` lists every claim new, reworded or
+   citing other stills since the list last marked sent (the first `claims` run marks itself), so two runs before
+   `--sent` lose nothing.
 4. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix every one in `draft.json`, then run `validate` again. Fix the cause: a time
    that isn't a frame you were shown becomes the listed frame that shows the claim, or a still you fetch with
@@ -229,7 +236,7 @@ and the stills, catches that.
    beat may cite the nearest still before its start to write "between a and X s".
 5. Read its `warnings`. They don't fail the draft, but act on each by its rule in section 4 (beats, type sizes,
    uncertain scene changes, changing text, a "by X s" with no still just before X, text parked as not
-   transcribed), then validate again.
+   transcribed or left out, a size word such as "fills the left half" with no measured %), then validate again.
 
 ### The checker's brief
 

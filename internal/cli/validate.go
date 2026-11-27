@@ -140,6 +140,7 @@ func measured(film store.Film) (filmMeasures, error) {
 		},
 	}
 	fm.rules.Changing = rec.Changing
+	fm.rules.Frame = 1 / m.SourceFPS()
 	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}

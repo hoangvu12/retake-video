@@ -3,6 +3,7 @@ package e2e
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,25 +103,36 @@ func TestValidateWarnsWhenTheTypeTreatmentGivesNoSizeForTheText(t *testing.T) {
 		t.Errorf("one size for one line of text: warnings %+v, want none", ws)
 	}
 
-	// A size for each line, not each kind.
-	beatAt(d, 2)["onScreenText"] = "BARS; acme.dev; TEST CARD"
-	wantWarning(t, warningsAt(t, e, film, p, d, path), "1 height", "4 distinct", `"BARS"`, `"acme.dev"`)
+	// A size for the main text of each kind, not each string: many interface
+	// strings need one interface size.
+	beatAt(d, 1)["shot"] = "A title card: the headline BLUE on a plain ground."
+	beatAt(d, 2)["shot"] = "A phone mock-up shows a chat: the 'Hey' bubble arrives, then a typed reply."
+	beatAt(d, 2)["onScreenText"] = "Hey; Want to meet?; Send; Search; Settings; Done; Inbox; 9:41"
+	tt["description"] = "The headline BLUE is heavy white capitals, cap height 12 %."
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "interface", `"Hey"`, "look")
+	tt["description"] = "The headline BLUE is heavy white capitals, cap height 12 %. Interface text in the phone is a small sans."
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "interface", `"Hey"`)
 
-	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %, spanning 10–90 % of the width. The URL in lower case at 3 %, 40 % wide."
-	wantWarning(t, warningsAt(t, e, film, p, d, path), "3 heights", "4 distinct")
-
-	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %. The URL in lower case at 3 %. TEST CARD at 5 %."
-	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-		t.Errorf("four sizes for four lines: warnings %+v, want none", ws)
+	// A size in a sentence naming the kind clears it; so does one whose
+	// sentence carries on from the sentence naming it.
+	for _, desc := range []string{
+		"The headline BLUE is heavy white capitals, cap height 12 %. In the phone, the chat bubble 'Hey' is 2.1 % from ascender to baseline.",
+		"The headline BLUE is heavy white capitals, cap height 12 %. Text in the phone is a small grey sans. Its 'Hey' bubble measures 2.1 %, ascender to baseline.",
+	} {
+		tt["description"] = desc
+		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+			t.Errorf("%q: warnings %+v, want none", desc, ws)
+		}
 	}
-	// Lines sharing a style may share a size when the description says so.
-	tt["description"] = "BLUE and BARS in capitals at 12 % and 8 %. The URL and TEST CARD are both set at 3 %."
+	// A size for a line of one kind doesn't size another kind, and a kind
+	// word inside a quote names no kind.
+	beatAt(d, 1)["onScreenText"] = "BLUE; ARCHETYPE"
+	beatAt(d, 1)["shot"] = "A title card: the headline BLUE. The poster 'ARCHETYPE' is pinned beside it."
+	tt["description"] = "The headline BLUE is heavy white capitals, cap height 12 %. In the phone, the chat bubble 'Hey' is 2.1 %. The word 'poster' there is a serif 8.1 % tall."
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "poster", `"ARCHETYPE"`)
+	tt["description"] = "The headline BLUE is heavy white capitals, cap height 12 %. In the phone, the chat bubble 'Hey' is 2.1 %. The poster title 'ARCHETYPE' is a serif 8.1 % tall."
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-		t.Errorf("a size both lines share: warnings %+v, want none", ws)
-	}
-	tt["description"] = "All four lines are white capitals at 12 %."
-	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-		t.Errorf("a size all four lines share: warnings %+v, want none", ws)
+		t.Errorf("every kind sized: warnings %+v, want none", ws)
 	}
 
 	// A film with no text needs no sizes.
@@ -191,6 +203,8 @@ func TestValidateFailsAnOnsetDatedAfterAnUncitedEarlierStill(t *testing.T) {
 		"The blue arrives at 3.000 s.",
 		"The blue appears again, at 3.000 s.",
 		"By 3.000 s the frame is blue.",
+		"The blue is complete at 3.000 s.",
+		"The bars are finished at 3.000 s.",
 	} {
 		beatAt(d, 1)["shot"] = shot
 		beatAt(d, 1)["at"] = []any{stills[4], stills[6]}
@@ -378,6 +392,12 @@ func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
 		"The small body copy is not transcribed.",
 		"The footer is too small to read.",
 		"The card's second line was not quoted.",
+		"Small interface text in the windows is left out of the quoted texts; only the main texts are quoted.",
+		"The spelling of the third row is unsettled, so the row is left out of the quoted text.",
+		"Paragraph copy inside the mockups is treated as texture.",
+		"The sidebar labels were not read.",
+		"The legal line under the logo is omitted.",
+		"The labels are too small to make out at this size.",
 	} {
 		d["breakdown"].(map[string]any)["uncertainty"] = []any{"The cut at 2.000 s may be a fade.", u}
 		wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.uncertainty[1]"), "look", "--crop", "quote")
@@ -385,6 +405,28 @@ func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
 			t.Errorf("%d: an entry parking no text: warnings %+v, want none", i, ws)
 		}
 	}
+	// Text that really can't be read, named with a cited still, stays; and
+	// "left out" about something other than text is no parked text.
+	cited := fmt.Sprintf("%.3f", p.Frames[0].Seconds)
+	for _, u := range []string{
+		"The footer is illegible on the look crop at " + cited + " s.",
+		"The caption is too blurred to read at " + cited + " s, even cropped.",
+		"The push-in the camera table lists is left out of the draft: look could not size the subject.",
+	} {
+		d["breakdown"].(map[string]any)["uncertainty"] = []any{u}
+		if ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"); len(ws) != 0 {
+			t.Errorf("%q: warnings %+v, want none", u, ws)
+		}
+	}
+	d["breakdown"].(map[string]any)["uncertainty"] = []any{"The footer is illegible."}
+	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"), "look")
+	d["breakdown"].(map[string]any)["uncertainty"] = []any{}
+	// In a beat or the type treatment too.
+	beatAt(d, 1)["shot"] = "A blue field; its small label text is left out."
+	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.beats[1].shot"), "left out", "look")
+	beatAt(d, 1)["shot"] = "A blue field."
+	d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)["description"] = "White capitals, cap height 12 % of the frame's height. Smaller label text is not quoted."
+	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.typeTreatment.description"), "not quoted", "look")
 }
 
 // A beat may cite the nearest still before its start: the still at a of a
@@ -412,4 +454,68 @@ func TestABeatMayCiteTheNearestStillBeforeItsStart(t *testing.T) {
 	beatAt(d, 1)["at"] = []any{0.0, 2.0}
 	writeDraft(t, p, d)
 	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[0]", "outside this beat")
+}
+
+// A state that begins at its scene's start (within a frame) needs no earlier
+// still, even where the start, written to 3 decimals, falls a hair before
+// the measured one (2.333 for 2.3333); a later onset is bracketed by a still
+// of its own scene, which the message names.
+func TestAnOnsetAtASceneStartNeedsNoEarlierStill(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmEdgeCut // 24 fps, cut to blue at 2.3333 s
+	film := f.Path(t)
+	p := prepare(t, e, film)
+	if len(p.Scenes) != 2 || !near(p.Scenes[1].Start, 56.0/24, 0.001) {
+		t.Fatalf("scenes %+v, want a cut at 2.333", p.Scenes)
+	}
+	every := fetched(t, e, film, 2, "--from", "2.333", "--to", "2.700", "--step", strconv.FormatFloat(f.Frame(), 'f', -1, 64))
+	if len(every) < 6 {
+		t.Fatalf("scene 2's first stills %v, want every frame", every)
+	}
+	d := sceneDraft(t, p, nil, nil)
+	const path = "breakdown.beats[1].shot"
+	for _, x := range every[:2] { // the scene's first frame, and one frame on
+		for _, shot := range []string{"The frame is blue from %.3f s.", "The blue is complete at %.3f s."} {
+			s := fmt.Sprintf(shot, x)
+			beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = s, []any{x}
+			writeDraft(t, p, d)
+			if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
+				t.Errorf("%q: errors %+v, want none at %s", s, v.Errors, path)
+			}
+		}
+	}
+	x := every[5]
+	beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = fmt.Sprintf("The blue is complete at %.3f s.", x), []any{x}
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), path, fmt.Sprintf("%.3f", every[4]), "scene 2")
+}
+
+// "fills", "covers", "takes up" or "spans" with a share of the frame ("the
+// left half", "most of the frame") and no measured % is an unmeasured size:
+// a warning to measure it with look or soften the word.
+func TestValidateWarnsOnAnUnmeasuredSizeWord(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	const path = "breakdown.beats[1].shot"
+	for _, shot := range []string{
+		"The blue fills the left half of the frame.",
+		"The blue card covers most of the frame.",
+		"It takes up two thirds of the height.",
+		"The bars span most of the width.",
+	} {
+		beatAt(d, 1)["shot"] = shot
+		wantWarning(t, warningsAt(t, e, film, p, d, path), "look", "%")
+	}
+	for _, shot := range []string{
+		"The blue fills the left half of the frame, 0–50 % of the width.",
+		"The blue fills the frame.",
+		"The rocket fills the whole frame.",
+		"Three magazine covers slide in.",
+		"The blue holds for half a second.",
+		"A white flash fills the frame for half a second.",
+	} {
+		beatAt(d, 1)["shot"] = shot
+		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+			t.Errorf("%q: warnings %+v, want none", shot, ws)
+		}
+	}
 }

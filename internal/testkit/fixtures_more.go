@@ -73,3 +73,15 @@ var FilmGlowType = Film{
 		"[b]gblur=sigma=3[g];[a][g]blend=all_mode=lighten[v]",
 	audio: steady(4),
 }
+
+// FilmEdgeCut: 4 s at 24 fps, still bars cut at frame 56 (2.333333 s,
+// written 2.333: a scene start whose 3-decimal time falls a hair before
+// it, as Stampede's 25.333) to solid blue.
+var FilmEdgeCut = Film{
+	Name: "edge-cut", Duration: 4, FPS: 24, HasAudio: true,
+	Cuts: []float64{56.0 / 24},
+	video: "smptebars=s=320x180:r=24,trim=end_frame=56,setpts=PTS-STARTPTS[c0];" +
+		"color=c=0x2050c0:s=320x180:r=24,trim=end_frame=40,setpts=PTS-STARTPTS[c1];" +
+		"[c0][c1]concat=n=2:v=1:a=0[v]",
+	audio: steady(4),
+}
