@@ -17,6 +17,13 @@ const (
 	FrameWidth  = 960
 )
 
+// ClaimsListFile keeps the last claims run's claims, for claims --changed;
+// ChangedFile lists only the claims new or changed since.
+const (
+	ClaimsListFile = "claims.json"
+	ChangedFile    = "claims-changed.md"
+)
+
 // Rules validate enforces. The task file states them with these values.
 const (
 	// AtTolerance: an `at` value cites a frame if it is this close to one.

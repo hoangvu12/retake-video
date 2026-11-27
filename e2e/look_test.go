@@ -26,21 +26,24 @@ type lookOut struct {
 	Content  *contentOut `json:"content"`
 	Mean     string      `json:"mean"`
 	Dominant string      `json:"dominant"`
+	Ground   string      `json:"ground"`
 }
 
-// contentOut is look's content box; w and h are null when it is clipped.
+// contentOut is look's content box; w is null when it is clipped at the
+// left or right, h when at the top or bottom.
 type contentOut struct {
 	X       float64  `json:"x"`
 	Y       float64  `json:"y"`
 	W       *float64 `json:"w"`
 	H       *float64 `json:"h"`
-	Clipped bool     `json:"clipped"`
+	Clipped []string `json:"clipped"`
 	Note    string   `json:"note"`
+	Ink     string   `json:"ink"`
 }
 
 // box is the content box when it is whole (not clipped, with its size).
 func (c *contentOut) box() *boxOut {
-	if c == nil || c.Clipped || c.W == nil || c.H == nil {
+	if c == nil || len(c.Clipped) > 0 || c.W == nil || c.H == nil {
 		return nil
 	}
 	return &boxOut{c.X, c.Y, *c.W, *c.H}
@@ -143,9 +146,9 @@ func TestLookMeasuresTheContentBoxAndTheColours(t *testing.T) {
 	// A crop cutting through the box: the content runs into the crop's top
 	// and left edges, so its size is unknown and the crop should be wider.
 	cut := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "25,25,50,50")
-	if c := cut.Content; c == nil || !c.Clipped || c.W != nil || c.H != nil || !strings.Contains(c.Note, "widen") ||
+	if c := cut.Content; c == nil || !slices.Equal(c.Clipped, []string{"left", "top"}) || c.W != nil || c.H != nil || !strings.Contains(c.Note, "widen") ||
 		!strings.Contains(c.Note, "left") || !strings.Contains(c.Note, "top") || strings.Contains(c.Note, "right") {
-		t.Errorf("content %+v, want clipped with null w and h and a note to widen the crop at its left and top", c)
+		t.Errorf("content %+v, want clipped [left top] with null w and h and a note to widen the crop at its left and top", c)
 	}
 	if c := cut.Content; c != nil && (!near(c.X, 25, 1.5) || !near(c.Y, 25, 1.5)) {
 		t.Errorf("clipped content at %.2f,%.2f, want the crop's corner 25,25", c.X, c.Y)
@@ -154,6 +157,81 @@ func TestLookMeasuresTheContentBoxAndTheColours(t *testing.T) {
 	plain := testkit.JSON[lookOut](e, "look", path, "3.5", "--crop", "60,60,20,20")
 	if plain.Content != nil || !hexNear(t, plain.Dominant, blue, 8) {
 		t.Errorf("a plain blue crop: content %+v, dominant %s; want none and blue", plain.Content, plain.Dominant)
+	}
+	if whole.Content == nil || len(whole.Content.Clipped) != 0 || whole.Content.Clipped == nil {
+		t.Errorf("a whole box: content %+v, want clipped an empty list", whole.Content)
+	}
+}
+
+// A crop through one capital of touching or glowing letters runs into its
+// left and right edges, but not its top or bottom: the height (the cap
+// height) still stands, only the width is unknown. Likewise a crop clipped
+// only at the top or bottom keeps its width.
+func TestLookKeepsTheHeightOfABoxClippedOnlyAtTheSides(t *testing.T) {
+	e := testkit.New(t)
+	// Glowing type 40 px of 180 tall (22.22 %) from y 70 px (38.89 %),
+	// 12.5-87.5 % of the width.
+	path := testkit.FilmGlowType.Path(t)
+	whole := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "5,20,90,60")
+	if !boxNear(whole.Content.box(), boxOut{12.5, 38.89, 75, 22.22}, 1.5) {
+		t.Fatalf("whole word: content %+v, want 12.5,38.89 75x22.22 %%", whole.Content)
+	}
+	sides := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "30,20,20,60")
+	c := sides.Content
+	if c == nil || !slices.Equal(c.Clipped, []string{"left", "right"}) || c.W != nil || c.H == nil ||
+		!near(*c.H, *whole.Content.H, 0.6) || !near(c.Y, whole.Content.Y, 0.6) {
+		t.Fatalf("content %+v, want clipped [left right] with w null and the whole word's h %.2f %%", c, *whole.Content.H)
+	}
+	if !strings.Contains(c.Note, "width is unknown") || strings.Contains(c.Note, "height is unknown") {
+		t.Errorf("note %q should say only the width is unknown", c.Note)
+	}
+	// Clipped at the top and bottom only: the width stands. (The type fills
+	// most of this crop, so the card is named as the ground.)
+	ends := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "5,45,90,5", "--ground", "#101418")
+	c = ends.Content
+	if c == nil || !slices.Equal(c.Clipped, []string{"top", "bottom"}) || c.H != nil || c.W == nil || !near(*c.W, *whole.Content.W, 0.6) {
+		t.Fatalf("content %+v, want clipped [top bottom] with h null and the whole word's w %.2f %%", c, *whole.Content.W)
+	}
+}
+
+// The content's ink is its main colour that differs from the ground: white
+// type on blue is white, whatever the crop's mean.
+func TestLookReportsTheInkOfTheContent(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmColours.Path(t)
+	out := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "25,25,50,50")
+	if out.Content == nil || !hexNear(t, out.Content.Ink, [3]float64{255, 255, 255}, 8) || !hexNear(t, out.Dominant, [3]float64{0x20, 0x50, 0xc0}, 8) {
+		t.Errorf("content %+v, dominant %s: want white ink on the blue ground", out.Content, out.Dominant)
+	}
+	if out.Ground != out.Dominant {
+		t.Errorf("ground %s, want the dominant colour %s when none is named", out.Ground, out.Dominant)
+	}
+}
+
+// When the content covers most of the crop (a white window on a near-white
+// ground, a white phone on violet), the dominant colour is the content's,
+// not the ground's. --ground names the ground, and the box is measured
+// against it.
+func TestLookMeasuresAgainstANamedGround(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmColours.Path(t)
+	// The white box fills 25 of the crop's 36 parts: white dominates.
+	wrong := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "0,0,60,60")
+	if !hexNear(t, wrong.Dominant, [3]float64{255, 255, 255}, 8) {
+		t.Fatalf("dominant %s, want the box's white (the test needs the wrong side to win)", wrong.Dominant)
+	}
+	if wrong.Content.box() != nil && boxNear(wrong.Content.box(), boxOut{0, 0, 50, 50}, 1.5) {
+		t.Fatalf("without --ground the box was found anyway: %+v", wrong.Content)
+	}
+	right := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "0,0,60,60", "--ground", "#2050c0")
+	if !boxNear(right.Content.box(), boxOut{0, 0, 50, 50}, 1.5) || !hexNear(t, right.Content.Ink, [3]float64{255, 255, 255}, 8) {
+		t.Errorf("content %+v, want the white box at 0,0 50x50 %% in white ink", right.Content)
+	}
+	if right.Ground != "#2050c0" || !hexNear(t, right.Dominant, [3]float64{255, 255, 255}, 8) {
+		t.Errorf("ground %s, dominant %s: want the named ground and the measured dominant", right.Ground, right.Dominant)
+	}
+	if r := e.Run("look", path, "4", "--ground", "blue"); r.Code != 1 {
+		t.Errorf("--ground blue: exit %d, want 1 (a hex colour)", r.Code)
 	}
 }
 

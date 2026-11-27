@@ -1,0 +1,62 @@
+package testkit
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Fixture films for the closer looks the task file lists: changing text cut
+// off by a transition, and stretches of one scene that overlap or touch.
+var (
+	// FilmTypingDissolve: a still dark card where the line "Everyone
+	// deserves beautiful type, everywhere" types on, a letter every 0.1 s
+	// from 0.3 s, and is cut off unfinished by a cross-fade into the moving
+	// pattern over 3.0-3.6 s (as Timeless's typed line, cut off by a
+	// dissolve at 4.3 s). Reveals holds the typing up to the fade.
+	FilmTypingDissolve = Film{
+		Name: "typing-dissolve", Duration: 6, FPS: 25, HasAudio: true,
+		Fades:   []Span{{3, 3.6}},
+		Reveals: []Span{{0.3, 3}},
+		video: src(card, 3.6) + typedAt("Everyone deserves beautiful type, everywhere", 0.3, 0.1, 20, 80, 14, "white") +
+			"[x];" + src(moving, 3) + "[y];[x][y]xfade=transition=fade:duration=0.6:offset=3[v]",
+		audio: steady(6),
+	}
+	// FilmLongBuild: 64 s, over a minute: the moving pattern, cut at 20 s to
+	// a still dark card where small squares arrive one at a time, every
+	// 1.5 s from 24 s to 37.5 s, held to a cut at 42 s back to the moving
+	// pattern. Things keep arriving in the card scene slower than its frames
+	// are sampled, so its changing and unseen stretches overlap or touch.
+	FilmLongBuild = Film{
+		Name: "long-build", Duration: 64, FPS: 25, HasAudio: true,
+		Cuts:   []float64{20, 42},
+		Builds: []Span{{24, 37.5}},
+		video:  concat(src(moving, 20), src(card, 22)+bursts(4, 3, 4, 4, 0.2), src(moving, 22)),
+		audio:  steady(64),
+	}
+)
+
+// bursts draws n bursts of k small white squares on a row each, the bursts
+// every gap seconds from start (of its own source), the squares of a burst
+// step seconds apart; every square stays.
+func bursts(n, k int, start, gap, step float64) string {
+	var b strings.Builder
+	for i := range n {
+		for j := range k {
+			fmt.Fprintf(&b, ",drawbox=x=%d:y=%d:w=14:h=14:color=white:t=fill:enable='gte(t,%g)'",
+				30+40*j, 20+40*i, start+float64(i)*gap+float64(j)*step-0.01)
+		}
+	}
+	return b.String()
+}
+
+// FilmGlowType: a still dark card with a bar of glowing white type: a word
+// whose capitals touch, drawn as one white bar 240 px wide and 40 px tall
+// (22.22 % of the height) at (40, 70), with a soft glow around it (as
+// Stampede's glowing STAMPEDE, or Timeless's serif T touching its i). A
+// crop through it at the sides runs into its left and right edges.
+var FilmGlowType = Film{
+	Name: "glow-type", Duration: 4, FPS: 25, HasAudio: true,
+	video: src(card, 4) + ",drawbox=x=40:y=70:w=240:h=40:color=white:t=fill,split[a][b];" +
+		"[b]gblur=sigma=3[g];[a][g]blend=all_mode=lighten[v]",
+	audio: steady(4),
+}

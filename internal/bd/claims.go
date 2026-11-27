@@ -3,33 +3,92 @@ package bd
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/hoangvu12/retake-video/internal/analyze"
 )
 
 // Claims is claims.md: every sentence of a draft's judgement as a numbered
-// claim with the stills it cites, for the blind re-check, and the measured
-// context the checker does not judge.
+// claim under the part of the draft it comes from, with the stills that
+// part cites listed once, for the blind re-check, and the measured context
+// the checker does not judge.
 type Claims struct {
 	Title   string
 	Draft   string // the draft's path
+	Folder  string // the film folder: still paths are listed relative to it
 	Opening string // the summary's measured first sentence
 	Scenes  []Scene
 	// Stills are every still of the film on disk: sampled, fetched with
 	// frames, and look images. Paths are absolute.
-	Stills []Frame
+	Stills []Still
+	// Sound and Palette are the measured sound and colours (nil: not
+	// measured).
+	Sound   *analyze.Sound
+	Palette *analyze.Palette
+	// Before are the claims of the last claims run (nil: none), to tell
+	// which claims are new or changed since.
+	Before []ClaimKey
 }
 
-// Claim is one numbered claim: its place in the draft, its text word for
-// word, and the full paths of the stills it cites.
+// Still is one still of the film on disk. A look image (Look) has its crop
+// in % of the frame (nil: the whole frame), says whether it carries a grid
+// and whether its content box was clipped both across and down (Sizeless:
+// no size stands on it), and Order ranks look images by when they were
+// written (higher is later).
+type Still struct {
+	Seconds  float64
+	Path     string
+	Look     bool
+	Crop     *[4]float64
+	Grid     bool
+	Sizeless bool
+	Order    int
+}
+
+// Claim is one numbered claim: the part of the draft it comes from
+// (Heading, e.g. "breakdown.beats[2] (4.000–6.000 s)") and its field there,
+// its text word for word, the times it cites and the full paths of the
+// stills that show them.
 type Claim struct {
-	Place  string
-	Text   string
-	Stills []string
+	Heading string
+	Field   string
+	Text    string
+	At      []float64
+	Stills  []string
 	// Missing are the cited times no still shows.
 	Missing []float64
+	// Refers says where the claim's stills are listed instead (an act's
+	// title stands on the stills of the beats in it).
+	Refers string
+	// Changed is true when the claim is new or changed since the last run.
+	Changed bool
+}
+
+// ClaimKey is what identifies a claim from one claims run to the next: a
+// claim with another heading, field, text or cited times is a changed one.
+type ClaimKey struct {
+	Heading string   `json:"heading"`
+	Field   string   `json:"field"`
+	Text    string   `json:"text"`
+	At      []string `json:"at"`
+}
+
+// Key is the claim's ClaimKey.
+func (c Claim) Key() ClaimKey {
+	at := make([]string, len(c.At))
+	for i, t := range c.At {
+		at[i] = secs(t)
+	}
+	slices.Sort(at)
+	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at}
+}
+
+func (k ClaimKey) id() string {
+	return k.Heading + "\x00" + k.Field + "\x00" + k.Text + "\x00" + strings.Join(k.At, ",")
 }
 
 // List returns the draft's claims in the draft's order (see the comment on
@@ -37,63 +96,80 @@ type Claim struct {
 func (c Claims) List(d Draft) []Claim {
 	b := d.Breakdown
 	var out []Claim
-	add := func(place, text string, at []float64) {
+	add := func(heading, field, text string, at []float64) {
 		stills, missing := c.resolve(at)
-		out = append(out, Claim{Place: place, Text: text, Stills: stills, Missing: missing})
+		out = append(out, Claim{Heading: heading, Field: field, Text: text, At: at, Stills: stills, Missing: missing})
 	}
-	sentences := func(place, text string, at []float64) {
+	sentences := func(heading, field, text string, at []float64) {
 		for _, s := range Sentences(text) {
-			add(place, s, at)
+			add(heading, field, s, at)
 		}
 	}
 	// The summary cites no frames of its own: it stands on the structure's.
 	summary := strings.TrimSpace(strings.TrimPrefix(b.Summary, c.Opening))
-	sentences("breakdown.summary (with the structure's stills)", summary, b.Structure.At)
-	add("breakdown.structure.type", b.Structure.Type, b.Structure.At)
-	sentences("breakdown.structure.note", b.Structure.Note, b.Structure.At)
-	sentences("breakdown.hook.onScreen", b.Hook.OnScreen, b.Hook.At)
-	sentences("breakdown.hook.whyItHolds", b.Hook.WhyItHolds, b.Hook.At)
+	sentences("breakdown.summary (with the structure's stills)", "summary", summary, b.Structure.At)
+	add("breakdown.structure", "type", b.Structure.Type, b.Structure.At)
+	sentences("breakdown.structure", "note", b.Structure.Note, b.Structure.At)
+	sentences("breakdown.hook", "onScreen", b.Hook.OnScreen, b.Hook.At)
+	sentences("breakdown.hook", "whyItHolds", b.Hook.WhyItHolds, b.Hook.At)
 	for i, bt := range b.Beats {
-		p := fmt.Sprintf("breakdown.beats[%d]", i)
-		span := fmt.Sprintf(" (%s–%s s)", secs(bt.StartSeconds), secs(bt.EndSeconds))
-		add(p+".purpose"+span, bt.Purpose, bt.At)
-		sentences(p+".shot"+span, bt.Shot, bt.At)
+		h := fmt.Sprintf("breakdown.beats[%d] (%s–%s s)", i, secs(bt.StartSeconds), secs(bt.EndSeconds))
+		add(h, "purpose", bt.Purpose, bt.At)
+		sentences(h, "shot", bt.Shot, bt.At)
 		if bt.OnScreenText == nil {
-			add(p+".onScreenText"+span, "null: no main text on screen", bt.At)
+			add(h, "onScreenText", "null: no main text on screen", bt.At)
 			continue
 		}
 		for _, t := range strings.Split(*bt.OnScreenText, "; ") {
-			add(p+".onScreenText"+span, `on screen: "`+t+`"`, bt.At)
+			add(h, "onScreenText", `on screen: "`+t+`"`, bt.At)
 		}
 	}
-	sentences("breakdown.typeTreatment.description", b.TypeTreatment.Description, b.TypeTreatment.At)
-	sentences("breakdown.colourAndGround.description", b.ColourAndGround.Description, b.ColourAndGround.At)
+	sentences("breakdown.typeTreatment", "description", b.TypeTreatment.Description, b.TypeTreatment.At)
+	sentences("breakdown.colourAndGround", "description", b.ColourAndGround.Description, b.ColourAndGround.At)
 	present := "false: the film ends with no held brand sign-off"
 	if b.EndCard.Present {
 		present = "true: the film closes on a held brand sign-off"
 	}
-	add("breakdown.endCard.present", present, b.EndCard.At)
-	sentences("breakdown.endCard.description", b.EndCard.Description, b.EndCard.At)
+	add("breakdown.endCard", "present", present, b.EndCard.At)
+	sentences("breakdown.endCard", "description", b.EndCard.Description, b.EndCard.At)
 	for i, x := range b.Borrow {
-		sentences(fmt.Sprintf("breakdown.borrow[%d].idea", i), x.Idea, x.At)
+		sentences(fmt.Sprintf("breakdown.borrow[%d]", i), "idea", x.Idea, x.At)
 	}
-	// An act's title stands on every still the draft cites inside the act.
-	cited := d.Cited()
+	// An act's title stands on the stills of the beats in it, listed above.
 	for i, a := range d.Acts {
-		var at []float64
-		for _, t := range cited {
-			if t >= a.StartSeconds-0.0005 && t < a.EndSeconds-0.0005 || i == len(d.Acts)-1 && t <= a.EndSeconds+0.0005 && t >= a.StartSeconds-0.0005 {
-				at = append(at, t)
+		var in []int
+		for k, bt := range b.Beats {
+			if bt.StartSeconds < a.EndSeconds-0.0005 && bt.EndSeconds > a.StartSeconds+0.0005 {
+				in = append(in, k)
 			}
 		}
-		add(fmt.Sprintf("acts[%d].title (%s–%s s, with the stills the draft cites in it)", i, secs(a.StartSeconds), secs(a.EndSeconds)), a.Title, at)
+		cl := Claim{Heading: fmt.Sprintf("acts[%d] (%s–%s s)", i, secs(a.StartSeconds), secs(a.EndSeconds)), Field: "title", Text: a.Title, Stills: []string{}}
+		switch {
+		case len(in) == 1:
+			cl.Refers = fmt.Sprintf("the stills listed above under breakdown.beats[%d], the beat in this act", in[0])
+		case len(in) > 1:
+			cl.Refers = fmt.Sprintf("the stills listed above under breakdown.beats[%d] to breakdown.beats[%d], the beats in this act", in[0], in[len(in)-1])
+		default:
+			cl.Refers = "no beat lies in this act"
+		}
+		for _, k := range in {
+			cl.At = append(cl.At, b.Beats[k].At...)
+		}
+		out = append(out, cl)
+	}
+	before := map[string]bool{}
+	for _, k := range c.Before {
+		before[k.id()] = true
+	}
+	for i := range out {
+		out[i].Changed = !before[out[i].Key().id()]
 	}
 	return out
 }
 
-// resolve gives the paths of every still showing each cited time (the
-// stills at the nearest still time within AtTolerance), each once, and the
-// times none shows.
+// resolve gives, for each cited time, the paths of the stills of it still
+// in use (see inUse), each once, and the times no still shows (none within
+// AtTolerance).
 func (c Claims) resolve(at []float64) (stills []string, missing []float64) {
 	stills = []string{}
 	times := slices.Clone(at)
@@ -109,39 +185,160 @@ func (c Claims) resolve(at []float64) (stills []string, missing []float64) {
 			missing = append(missing, t)
 			continue
 		}
+		var of []Still
 		for _, s := range c.Stills {
-			if math.Abs(math.Abs(s.Seconds-t)-best) < 1e-6 && !slices.Contains(stills, s.Path) {
-				stills = append(stills, s.Path)
+			if math.Abs(math.Abs(s.Seconds-t)-best) < 1e-6 {
+				of = append(of, s)
+			}
+		}
+		for _, p := range inUse(of) {
+			if !slices.Contains(stills, p) {
+				stills = append(stills, p)
 			}
 		}
 	}
 	return stills, missing
 }
 
-// Markdown renders claims.md for the draft.
+// SameCrop is how much two look crops of one frame must overlap (the share
+// of their union they have in common) for the later to replace the earlier:
+// a crop taken again, a little tighter or wider, of the same place.
+const SameCrop = 0.5
+
+// inUse picks the stills of one frame a claim needs: its still (sampled or
+// fetched with frames) and the look images still in use, latest first among
+// the looks: the latest crop of each place (a crop overlapping a later one
+// by SameCrop or more was abandoned for it), never a crop clipped both
+// across and down, the latest grid, and the plain full frame only when no
+// still shows the frame. When every look of a frame no still shows was
+// dropped, the latest stays, so the frame keeps an image.
+func inUse(of []Still) []string {
+	var base []string
+	var looks []Still
+	for _, s := range of {
+		switch {
+		case s.Look:
+			looks = append(looks, s)
+		case !slices.Contains(base, s.Path):
+			base = append(base, s.Path)
+		}
+	}
+	sort.SliceStable(looks, func(i, j int) bool { return looks[i].Order > looks[j].Order })
+	var kept []Still
+	grid := false
+	for _, s := range looks {
+		switch {
+		case s.Sizeless:
+		case s.Grid:
+			if !grid {
+				kept, grid = append(kept, s), true
+			}
+		case s.Crop == nil:
+			if len(base) == 0 && !slices.ContainsFunc(kept, func(k Still) bool { return k.Crop == nil && !k.Grid }) {
+				kept = append(kept, s)
+			}
+		case !slices.ContainsFunc(kept, func(k Still) bool { return k.Crop != nil && !k.Grid && overlap(*k.Crop, *s.Crop) >= SameCrop }):
+			kept = append(kept, s)
+		}
+	}
+	if len(base) == 0 && len(kept) == 0 && len(looks) > 0 {
+		kept = looks[:1]
+	}
+	// The looks in the order they were written.
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Order < kept[j].Order })
+	for _, k := range kept {
+		base = append(base, k.Path)
+	}
+	return base
+}
+
+// overlap is the share of the union of two crops (x, y, w, h) they have in
+// common.
+func overlap(a, b [4]float64) float64 {
+	w := min(a[0]+a[2], b[0]+b[2]) - max(a[0], b[0])
+	h := min(a[1]+a[3], b[1]+b[3]) - max(a[1], b[1])
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	in := w * h
+	return in / (a[2]*a[3] + b[2]*b[3] - in)
+}
+
+// Markdown renders claims.md for the draft, and the claims in it.
 func (c Claims) Markdown(d Draft) (string, []Claim) {
 	claims := c.List(d)
+	return c.render(claims, false), claims
+}
+
+// ChangedMarkdown renders the claims that are new or changed since the last
+// run (see Claims.Before), numbered as in claims.md.
+func (c Claims) ChangedMarkdown(claims []Claim) string { return c.render(claims, true) }
+
+// rel is a still's path relative to the film folder, when it lies in it.
+func (c Claims) rel(path string) string {
+	if c.Folder == "" {
+		return path
+	}
+	r, err := filepath.Rel(c.Folder, path)
+	if err != nil || strings.HasPrefix(r, "..") {
+		return path
+	}
+	return r
+}
+
+func (c Claims) render(claims []Claim, changedOnly bool) string {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("# Claims to check: %s\n\n", c.Title)
-	p("Written by retake-video claims from %s, word for word: one numbered claim per sentence of the draft's judgement, ", c.Draft)
-	p("each with its place in the draft and the full path of every still it cites (sampled, fetched with `frames`, or from `look`). ")
+	if changedOnly {
+		p("Written by retake-video claims --changed from %s: only the claims new or changed since the last claims run, numbered as in %s. ", c.Draft, ClaimsFile)
+	} else {
+		p("Written by retake-video claims from %s, word for word: one numbered claim per sentence of the draft's judgement. ", c.Draft)
+	}
+	p("Each heading is the part of the draft its claims come from, with every still that part cites listed once under it: ")
+	p("for each cited second, its still (sampled or fetched with `frames`) and the `look` images of it still in use. ")
 	p("Give this file and the checker's brief (the task file's Blind re-check section) to the checker.\n\n")
+	if c.Folder != "" {
+		p("Still paths are relative to the film folder `%s`: open `%s` for `%s`.\n\n", c.Folder,
+			filepath.Join(c.Folder, "sampled", "0001.000.jpg"), filepath.Join("sampled", "0001.000.jpg"))
+	}
 	p("## Claims\n\n")
+	var last []string
+	head := ""
 	for i, cl := range claims {
-		p("%d. `%s`: %s\n", i+1, cl.Place, cl.Text)
-		for _, s := range cl.Stills {
-			p("   - %s\n", s)
+		if changedOnly && !cl.Changed {
+			continue
 		}
-		for _, t := range cl.Missing {
-			p("   - (no still shows %s s: fetch it with frames or look, or cite another)\n", secs(t))
+		if cl.Heading != head {
+			head = cl.Heading
+			p("### %s\n\n", head)
+			switch {
+			case cl.Refers != "":
+				p("- (%s)\n", cl.Refers)
+				last = nil
+			case len(cl.Stills) > 0 && slices.Equal(cl.Stills, last) && len(cl.Missing) == 0:
+				p("- (the same stills as above)\n")
+			default:
+				for _, s := range cl.Stills {
+					p("- %s\n", c.rel(s))
+				}
+				for _, t := range cl.Missing {
+					p("- (no still shows %s s: fetch it with frames or look, or cite another)\n", secs(t))
+				}
+				if len(cl.Stills) == 0 && len(cl.Missing) == 0 {
+					p("- (cites no still)\n")
+				}
+				last = cl.Stills
+			}
+			p("\n")
 		}
-		if len(cl.Stills) == 0 && len(cl.Missing) == 0 {
-			p("   - (cites no still)\n")
+		p("%d. `%s`: %s\n", i+1, cl.Field, cl.Text)
+		if i+1 < len(claims) && claims[i+1].Heading != head {
+			p("\n")
 		}
 	}
 	p("\n## Measured, don't check\n\n")
-	p("retake-video measured these; they are context for the claims above, not claims to check.\n\n")
+	p("retake-video measured these; they are context for the claims above, not claims to check. A claim that states one of them is judged against it.\n\n")
 	p("- Summary opening: %s\n\n", c.Opening)
 	p("| scene | start | comes in by | from | to | confidence | evidence |\n|---|---|---|---|---|---|---|\n")
 	for _, s := range c.Scenes {
@@ -165,7 +362,77 @@ func (c Claims) Markdown(d Draft) (string, []Claim) {
 		p("| scene | from | to | camera | amount |\n|---|---|---|---|---|\n")
 		b.WriteString(moves.String())
 	}
-	return b.String(), claims
+	b.WriteString(soundLines(c.Sound))
+	b.WriteString(paletteLines(c.Palette))
+	return b.String()
+}
+
+// soundLines is the measured sound for the measured block.
+func soundLines(s *analyze.Sound) string {
+	if s == nil {
+		return ""
+	}
+	var b strings.Builder
+	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
+	p("\nSound (measured from the mix):\n\n")
+	if s.Note != "" {
+		p("- %s\n", s.Note)
+	}
+	if !s.HasAudio {
+		return b.String()
+	}
+	if s.IntegratedLoudnessLUFS != nil {
+		p("- Loudness: %.1f LUFS integrated", *s.IntegratedLoudnessLUFS)
+		if s.TruePeakDBTP != nil {
+			p(", true peak %.1f dBTP", *s.TruePeakDBTP)
+		}
+		p("\n")
+	}
+	hits := make([]string, len(s.Hits))
+	for i, h := range s.Hits {
+		hits[i] = secs(h.Seconds) + " s"
+	}
+	if len(hits) == 0 {
+		p("- Hits: none\n")
+	} else {
+		p("- Hits (the %d strongest of %d detected): %s\n", len(hits), s.HitsDetected, strings.Join(hits, ", "))
+	}
+	sil := make([]string, len(s.Silences))
+	for i, x := range s.Silences {
+		sil[i] = secs(x.From) + "–" + secs(x.To) + " s"
+	}
+	if len(sil) == 0 {
+		p("- Silences: none\n")
+	} else {
+		p("- Silences (below %.0f dBFS): %s\n", s.SilenceFloorDBFS, strings.Join(sil, ", "))
+	}
+	if s.Tempo.BPM != nil {
+		p("- Tempo: %.1f BPM (confidence %.2f)\n", *s.Tempo.BPM, s.Tempo.Confidence)
+	} else {
+		p("- Tempo: no steady beat (confidence %.2f)\n", s.Tempo.Confidence)
+	}
+	p("- Scene changes on a hit: %d of %d\n", s.SceneChangesOnHits.Count, s.SceneChangesOnHits.SceneChanges)
+	return b.String()
+}
+
+// paletteLines is the measured palette for the measured block.
+func paletteLines(pl *analyze.Palette) string {
+	if pl == nil || len(pl.Colours) == 0 {
+		return ""
+	}
+	list := func(cs []analyze.Colour) string {
+		out := make([]string, len(cs))
+		for i, c := range cs {
+			out[i] = fmt.Sprintf("%s %.0f %%", c.Hex, c.Share*100)
+		}
+		return strings.Join(out, ", ")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nPalette (measured; share of the picture over the running time; the overall ground and mood, never one element):\n\n- Film: %s\n", list(pl.Colours))
+	for _, s := range pl.Scenes {
+		fmt.Fprintf(&b, "- Scene %d: %s\n", s.Index, list(s.Colours))
+	}
+	return b.String()
 }
 
 // abbreviations end with a full stop that does not end a sentence.
@@ -175,7 +442,8 @@ var abbreviations = []string{"e.g", "i.e", "vs", "etc", "approx", "ca", "cf", "n
 // at a full stop, question or exclamation mark (and any closing quotes or
 // brackets after it) followed by a space and a capital, a digit or an
 // opening quote, unless the full stop ends a known abbreviation or a single
-// letter.
+// letter (an initial). A single letter after a number is a unit ("2.25 s."):
+// its full stop ends the sentence.
 func Sentences(text string) []string {
 	r := []rune(strings.TrimSpace(text))
 	var out []string
@@ -204,7 +472,8 @@ func Sentences(text string) []string {
 				w--
 			}
 			word := strings.ToLower(strings.TrimLeft(string(r[w:i]), `"'“‘(`))
-			if slices.Contains(abbreviations, word) || len([]rune(word)) == 1 && unicode.IsLetter([]rune(word)[0]) {
+			initial := len([]rune(word)) == 1 && unicode.IsLetter([]rune(word)[0]) && !afterNumber(r[start:w])
+			if slices.Contains(abbreviations, word) || initial {
 				continue
 			}
 		}
@@ -216,4 +485,14 @@ func Sentences(text string) []string {
 		out = append(out, rest)
 	}
 	return out
+}
+
+// afterNumber says whether the text before a word ends with a number (then
+// spaces): the word is its unit.
+func afterNumber(before []rune) bool {
+	k := len(before)
+	for k > 0 && unicode.IsSpace(before[k-1]) {
+		k--
+	}
+	return k < len(before) && k > 0 && unicode.IsDigit(before[k-1])
 }

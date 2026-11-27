@@ -138,6 +138,7 @@ func measured(film store.Film) (filmMeasures, error) {
 			Requested: absFrames(film, requested),
 		},
 	}
+	fm.rules.Changing = rec.Changing
 	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}

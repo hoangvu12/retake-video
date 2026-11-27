@@ -34,6 +34,8 @@ type Rules struct {
 	// SceneChanges are the measured scenes after the first, each with how
 	// it comes in, for the uncertain transition warning.
 	SceneChanges []Scene
+	// Changing are the changing stretches, for the early quote warning.
+	Changing []Changing
 }
 
 // Hold is a stretch where the picture stands still.
@@ -60,6 +62,8 @@ func Warnings(d Draft, r Rules) []Problem {
 			secs(h.From), secs(h.To), h.To-h.From)})
 	}
 	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
+	ws = append(ws, lateOnsets(d, r)...)
+	ws = append(ws, earlyQuotes(d, r)...)
 	return ws
 }
 
@@ -481,7 +485,7 @@ func (c *checker) beats(path string, v any) []Beat {
 		ap := join(p, "at")
 		b.At = c.at(ap, get(m, "at"))
 		for k, t := range b.At {
-			if sp.ok && (t < sp.start-0.0005 || t > sp.end+0.0005) {
+			if sp.ok && (t < sp.start-0.0005 && !c.beforeStart(t, sp.start) || t > sp.end+0.0005) {
 				c.add(index(ap, k), "%s lies outside this beat, which runs %s–%s s; cite a frame inside it", secs(t), secs(sp.start), secs(sp.end))
 			}
 		}

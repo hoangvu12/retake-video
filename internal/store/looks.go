@@ -5,9 +5,10 @@
 //	  look.json                            the record of them, below
 //
 // A look image is the frame at its seconds, at full size, cropped or with a
-// grid drawn on it. The record lists every one, so a claim citing a time
-// can name each image of that frame (see `claims`). It is stamped with the
-// source's fingerprint like requested.json.
+// grid drawn on it. The record lists every one with the edges of the crop
+// its content box ran into, so a claim citing a time can name the images of
+// that frame still in use (see `claims`). It is stamped with the source's
+// fingerprint like requested.json.
 
 package store
 
@@ -20,7 +21,16 @@ import (
 
 type lookRecord struct {
 	Stamp
-	Images []SeenFrame `json:"images"` // in time order, then path
+	Images []LookImage `json:"images"` // in time order, then path
+}
+
+// LookImage is one look image: the frame's time, the image's path relative
+// to the film folder, and the edges of the crop its content box ran into
+// (empty: none; nil in records written before look named them).
+type LookImage struct {
+	Seconds float64  `json:"seconds"`
+	Path    string   `json:"path"`
+	Clipped []string `json:"clipped"`
 }
 
 const lookFile = "look.json"
@@ -30,12 +40,12 @@ const lookFile = "look.json"
 const lookVersion = 1
 
 // Looks returns every look image of the film still on disk, in time order.
-func (f Film) Looks() ([]SeenFrame, error) {
+func (f Film) Looks() ([]LookImage, error) {
 	rec, err := f.readLooks()
 	if err != nil {
 		return nil, err
 	}
-	out := []SeenFrame{}
+	out := []LookImage{}
 	for _, im := range rec.Images {
 		if _, err := os.Stat(f.Path(filepath.FromSlash(im.Path))); err == nil {
 			out = append(out, im)
@@ -46,7 +56,7 @@ func (f Film) Looks() ([]SeenFrame, error) {
 
 // AddLook records a look image (path relative to the film folder). The same
 // path again replaces its entry. The record is locked while it is rewritten.
-func (f Film) AddLook(im SeenFrame) error {
+func (f Film) AddLook(im LookImage) error {
 	unlock, err := Lock(f.Path(lookFile), LockWait)
 	if err != nil {
 		return err
@@ -85,7 +95,7 @@ func (f Film) readLooks() (lookRecord, error) {
 		return lookRecord{}, err
 	}
 	if !ok || rec.Images == nil {
-		return lookRecord{Stamp: want, Images: []SeenFrame{}}, nil
+		return lookRecord{Stamp: want, Images: []LookImage{}}, nil
 	}
 	return rec, nil
 }

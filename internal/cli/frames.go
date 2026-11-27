@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/jpeg" // still sizes
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,8 +20,8 @@ import (
 
 func init() {
 	register("frames", command{
-		usage: "<film> <scene> [--from <seconds>] [--to <seconds>]",
-		help:  "write stills a quarter second apart across one scene, or the part of it from --from to --to",
+		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>]",
+		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to",
 		run:   runFrames,
 	})
 }
@@ -41,6 +43,28 @@ type framesResult struct {
 	Start  float64     `json:"start"`
 	End    float64     `json:"end"`
 	Stills []frameItem `json:"stills"`
+}
+
+// print writes the result compactly: the scene on the first line, then one
+// line per still with its seconds and path.
+func (r framesResult) print(w io.Writer) error {
+	num := func(x float64) string { return strconv.FormatFloat(x, 'f', -1, 64) }
+	var b strings.Builder
+	fmt.Fprintf(&b, `{"scene": %d, "start": %s, "end": %s, "stills": [`, r.Scene, num(r.Start), num(r.End))
+	for i, s := range r.Stills {
+		path, err := json.Marshal(s.Path)
+		if err != nil {
+			return err
+		}
+		sep := ","
+		if i == len(r.Stills)-1 {
+			sep = ""
+		}
+		fmt.Fprintf(&b, "\n  {\"seconds\": %s, \"path\": %s}%s", num(s.Seconds), path, sep)
+	}
+	b.WriteString("\n]}\n")
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 // sceneOf resolves a command's <film> <scene> arguments.
@@ -89,7 +113,7 @@ func rangeText(n int) string {
 // frameTimes are from, from+step, … before to, and to itself when last
 // says so, each moved to the film's frame nearest it (frame indexes, each
 // once).
-func frameTimes(m *analyze.Measure, from, to float64, last bool) []int {
+func frameTimes(m *analyze.Measure, from, to, step float64, last bool) []int {
 	var ks []int
 	add := func(t float64) {
 		if k := m.SourceFrame(t); len(ks) == 0 || ks[len(ks)-1] < k {
@@ -97,7 +121,7 @@ func frameTimes(m *analyze.Measure, from, to float64, last bool) []int {
 		}
 	}
 	for k := 0; ; k++ {
-		t := from + float64(k)*frameStep
+		t := from + float64(k)*step
 		if t >= to-0.0005 {
 			break
 		}
@@ -140,9 +164,15 @@ func seenStill(film store.Film, t float64) (fr store.SeenFrame, requested, ok bo
 }
 
 func runFrames(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, []string{"from", "to"}, nil)
+	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, nil)
 	if err != nil {
 		return nil, err
+	}
+	step := frameStep
+	if v, ok := opts["step"]; ok {
+		if step, err = strconv.ParseFloat(v, 64); err != nil || step <= 0 {
+			return nil, usagef("--step takes seconds between stills, above 0, got %q", v)
+		}
 	}
 	film, m, sc, err := sceneOf(c, "frames", words)
 	if err != nil {
@@ -175,7 +205,9 @@ func runFrames(c *Ctx, args []string) (any, error) {
 	}
 	var add []store.SeenFrame
 	made, reused := 0, 0
-	for _, k := range frameTimes(m, from, to, last) {
+	ks := frameTimes(m, from, to, step, last)
+	c.Note("scene %d: writing up to %d stills, %.3f to %.3f s…", sc.Index, len(ks), from, to)
+	for _, k := range ks {
 		t := m.FrameSeconds(k)
 		fr, _, ok, err := seenStill(film, t)
 		if err != nil {

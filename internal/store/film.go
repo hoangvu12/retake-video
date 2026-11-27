@@ -16,9 +16,10 @@
 //	                 a sampled frame already shows is not written again)
 //	  look/<seconds>[_crop-<x>-<y>-<w>-<h>][_grid].jpg
 //	                 full-resolution stills (or crops) from `look`
-//	  look.json      the record of the look images, so a claim citing a
-//	                 time names each (see looks.go), stamped with the
-//	                 source's fingerprint; look.json.lock exists while a
+//	  look.json      the record of the look images and the crop edges each
+//	                 one's content box ran into, so a claim citing a time
+//	                 names those still in use (see looks.go), stamped with
+//	                 the source's fingerprint; look.json.lock exists while a
 //	                 process is adding to it
 //	  requested.json the record of those stills, which count as seen frames
 //	                 (see requested.go), stamped with the source's
@@ -43,9 +44,16 @@
 //	                 analyze/sound.go for the section's fields)
 //	  task.md        the task file the agent writes its draft from
 //	  draft.json     the agent's draft (breakdown, acts, model)
-//	  claims.md      the draft's claims, one per sentence, with the stills
-//	                 each cites and the measured scene changes, written by
-//	                 `claims` for the blind re-check (the CLI never reads it)
+//	  claims.md      the draft's claims, one per sentence, under headings
+//	                 for the parts of the draft with the stills each part
+//	                 cites, and the measured scene changes, camera, sound and
+//	                 palette, written by `claims` for the blind re-check (the
+//	                 CLI never reads it)
+//	  claims.json    the last `claims` run's claims (heading, field, text,
+//	                 cited times), to tell which are new or changed since
+//	  claims-changed.md
+//	                 only the claims new or changed since the run before,
+//	                 numbered as in claims.md, from `claims --changed`
 //	  breakdown.json the checked breakdown: the draft completed with the
 //	                 measured parts by `validate` on a pass. It stands only
 //	                 while it is newer than draft.json and sampled.json and
@@ -80,6 +88,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -165,6 +174,10 @@ func localFilm(arg string) (Film, error) {
 	st, err := os.Stat(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if strippedPath.MatchString(arg) {
+				return Film{}, fmt.Errorf("no such film file: %s: this looks like a Windows path whose backslashes the shell removed "+
+					"(Git Bash drops unquoted backslashes): put the path in quotes or write it with forward slashes, e.g. C:/films/launch.mp4", arg)
+			}
 			return Film{}, fmt.Errorf("no such film file: %s", arg)
 		}
 		return Film{}, err
@@ -183,6 +196,10 @@ func localFilm(arg string) (Film, error) {
 		Video: abs,
 	}, nil
 }
+
+// strippedPath is a drive letter and colon followed by a name, with no
+// separator anywhere: a Windows path a shell took the backslashes out of.
+var strippedPath = regexp.MustCompile(`^[A-Za-z]:[^\\/]+$`)
 
 // slug keeps letters and digits, joining the rest with single dashes.
 func slug(s string) string {

@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,4 +165,123 @@ func TestValidateWarnsWhenAnUncertainSceneChangeIsDescribedAsSure(t *testing.T) 
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("with an uncertainty entry: warnings %+v, want none", ws)
 	}
+}
+
+// fetched runs frames on one scene (or a stretch of it) and returns the
+// seconds of its stills.
+func fetched(t *testing.T, e *testkit.Env, film string, scene int, args ...string) []float64 {
+	t.Helper()
+	out := testkit.JSON[framesOut](e, append([]string{"frames", film, fmt.Sprint(scene)}, args...)...)
+	var secs []float64
+	for _, s := range out.Frames {
+		secs = append(secs, s.Seconds)
+	}
+	return secs
+}
+
+// An onset dated at the earliest still a field cites ("from X s", "appears
+// at X s", "by X s") while an uncited still earlier in the same scene
+// exists may be late: the warning suggests "between a and X".
+func TestValidateWarnsWhenAnOnsetIsDatedAtTheFirstStillCitedWithAnEarlierOneUncited(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // blue 2-4 s
+	stills := fetched(t, e, film, 2) // about a quarter second apart from 2.000
+	if len(stills) < 7 || stills[0] != 2 || stills[4] != 3 {
+		t.Fatalf("scene 2's stills %v, want about quarter seconds from 2.000, 3.000 the fifth", stills)
+	}
+	a, x, y := fmt.Sprintf("%.3f", stills[3]), "3.000", fmt.Sprintf("%.3f", stills[6])
+	const path = "breakdown.beats[1].shot"
+	for _, shot := range []string{
+		"The blue is on screen from 3.000 s.",
+		"The blue appears at 3.000 s.",
+		"By 3.000 s the frame is blue.",
+	} {
+		beatAt(d, 1)["shot"] = shot
+		beatAt(d, 1)["at"] = []any{stills[4], stills[6]}
+		wantWarning(t, warningsAt(t, e, film, p, d, path), x, a, "between "+a+" and "+x)
+	}
+	for _, tc := range []struct {
+		shot string
+		at   []any
+	}{
+		{"The blue is on screen between " + a + " and 3.000 s.", []any{stills[3], stills[4]}},
+		{"The blue is on screen from 2.000 s.", []any{stills[0], stills[4]}},       // the scene's first still
+		{"The blue holds from 3.000 to " + y + " s.", []any{stills[4], stills[6]}}, // a span, not an onset
+		{"The blue is on screen from " + y + " s.", []any{stills[4], stills[6]}},   // not the earliest still cited
+		{"The camera holds; the blue is still at 3.000 s.", []any{stills[4]}},      // not an onset
+	} {
+		beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = tc.shot, tc.at
+		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+			t.Errorf("%q citing %v: warnings %+v, want none", tc.shot, tc.at, ws)
+		}
+	}
+}
+
+// Text in a changing stretch is quoted at its last legible state: a beat
+// quoting text that cites a still in the stretch earlier than the
+// stretch's last still is warned.
+func TestValidateWarnsWhenChangingTextIsQuotedFromAnEarlyStill(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmTyping.Path(t) // "Control your computer" types on 2.04-3.64 s, scene 2
+	p := prepare(t, e, film)
+	var ch *unseenOut
+	for i, c := range p.Changing {
+		if slices.Contains(c.Scenes, 2) {
+			ch = &p.Changing[i]
+		}
+	}
+	if ch == nil {
+		t.Fatalf("no changing stretch in scene 2: %+v", p.Changing)
+	}
+	stills := fetched(t, e, film, 2, "--from", fmt.Sprintf("%.3f", ch.From), "--to", fmt.Sprintf("%.3f", ch.To))
+	var early float64
+	for _, s := range stills {
+		if s > ch.From+0.1 && s < ch.To-0.1 && early == 0 {
+			early = s
+		}
+	}
+	if early == 0 {
+		t.Fatalf("no still inside the changing stretch %+v: %v", *ch, stills)
+	}
+	d := sceneDraft(t, p, nil, "Control your", nil)
+	beatAt(d, 1)["at"] = []any{early}
+	const path = "breakdown.beats[1].onScreenText"
+	wantWarning(t, warningsAt(t, e, film, p, d, path), fmt.Sprintf("%.3f", early), fmt.Sprintf("%.3f", ch.To), "last legible state")
+
+	beatAt(d, 1)["onScreenText"] = "Control your computer"
+	beatAt(d, 1)["at"] = []any{early, ch.To}
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("citing the stretch's last still: warnings %+v, want none", ws)
+	}
+	beatAt(d, 1)["onScreenText"] = nil
+	beatAt(d, 1)["at"] = []any{early}
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("no text quoted: warnings %+v, want none", ws)
+	}
+}
+
+// A beat may cite the nearest still before its start: the still at a of a
+// "between a and b" claim, where the thing is not on yet. Any earlier still
+// is still outside the beat.
+func TestABeatMayCiteTheNearestStillBeforeItsStart(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // scenes at 0, 2, 4 s
+	before := -1.0
+	for _, fr := range p.Frames {
+		if fr.Seconds < 2-0.0005 {
+			before = fr.Seconds
+		}
+	}
+	if before <= 0 {
+		t.Fatalf("no sampled frame in scene 1 after 0: %v", p.Frames)
+	}
+	beatAt(d, 1)["shot"] = fmt.Sprintf("The blue comes in between %.3f and 2.000 s.", before)
+	beatAt(d, 1)["at"] = []any{before, 2.0}
+	writeDraft(t, p, d)
+	var v validateOut
+	e.MustRun("validate", film).Decode(t, &v)
+	if !v.Valid {
+		t.Errorf("citing the nearest still before the beat: %+v, want a pass", v)
+	}
+	beatAt(d, 1)["at"] = []any{0.0, 2.0}
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[0]", "outside this beat")
 }
