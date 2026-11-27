@@ -9,9 +9,15 @@ import (
 )
 
 type endCardOut struct {
-	From  float64 `json:"from"`
-	To    float64 `json:"to"`
-	Still float64 `json:"still"`
+	From         float64 `json:"from"`
+	To           float64 `json:"to"`
+	Still        float64 `json:"still"`
+	StartSampled bool    `json:"startSampled"`
+	ScaleIn      *struct {
+		From  float64 `json:"from"`
+		To    float64 `json:"to"`
+		Scale float64 `json:"scale"`
+	} `json:"scaleIn"`
 }
 
 // noEndCard is an endCard saying there is none (description), cited at

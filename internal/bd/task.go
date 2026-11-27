@@ -198,7 +198,8 @@ func mergeLooks(out []Closer) []Closer {
 }
 
 // denseLooks are the dense runs before each scene change a changing stretch
-// runs into (see RunsInto), in the scene the stretch ends in.
+// runs into (see RunsInto), in the scene the stretch ends in, through a
+// dissolve or crossfade to its evidence still (see throughFade).
 func denseLooks(scenes []Scene, changing []Changing) []Closer {
 	var out []Closer
 	for i, s := range scenes {
@@ -212,7 +213,7 @@ func denseLooks(scenes []Scene, changing []Changing) []Closer {
 			if c.From >= tr.From-0.0005 || c.To < tr.From-RunsInto {
 				continue
 			}
-			d := Closer{Scene: prev.Index, From: max(c.From, tr.From-DenseSpan, prev.Start), To: tr.From, Step: DenseStep}
+			d := Closer{Scene: prev.Index, From: max(c.From, tr.From-DenseSpan, prev.Start), To: throughFade(*tr), Step: DenseStep}
 			if d.To-d.From > 0.0005 && !slices.Contains(out, d) {
 				out = append(out, d)
 			}
@@ -634,6 +635,24 @@ func (t Task) endCard(p func(string, ...any)) {
 	p("Candidate: the last held picture that isn't plain, from %s to %s s (%.1f s)", secs(k.From), secs(k.To), k.To-k.From)
 	if k.Still > 0 {
 		p(", still at %s s", secs(k.Still))
+	}
+	if c := k.ScaleIn; c != nil {
+		way := fmt.Sprintf("grows %.2fx", c.Scale)
+		switch {
+		case c.Scale < 1:
+			way = fmt.Sprintf("shrinks to %.2fx", c.Scale)
+		case c.Scale == 1:
+			way = "moves into place"
+		}
+		p(". Before it the picture %s from %s to %s s and holds from %s s: the end card holds from there, not before", way, secs(c.From), secs(c.To), secs(k.From))
+	}
+	if !k.StartSampled {
+		for _, sc := range t.Scenes {
+			if k.From >= sc.Start-1e-6 && k.From < sc.End {
+				p(". No sampled frame shows its start: fetch it with retake-video frames %s %d --from %s --to %s and cite that still for where it starts", quote(t.Film), sc.Index, secs(k.From), secs(k.From+0.01))
+				break
+			}
+		}
 	}
 	p(". Look at it: a held logo, emblem or wordmark, with or without words, is the end card, so `endCard.present` is true. ")
 	p("If it isn't a brand sign-off, set present to false and say so in the description, naming its span (%s–%s s), the words \"not a sign-off\", and what it is; `validate` fails otherwise.\n\n", secs(k.From), secs(k.To))

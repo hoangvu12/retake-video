@@ -31,9 +31,90 @@ const (
 	endTail = 0.5 // seconds
 )
 
+// EndHold is the film's end-card candidate, From to To seconds, and the
+// scale-in (or move into place) just before it, nil for none.
+type EndHold struct {
+	From, To float64
+	ScaleIn  *ScaleIn
+}
+
+// ScaleIn is the picture growing or shrinking (Scale, 1.8 for 1.8x; 1 when
+// it only moves into place) from From to To seconds, where it holds.
+type ScaleIn struct {
+	From  float64 `json:"from"`
+	To    float64 `json:"to"`
+	Scale float64 `json:"scale"`
+}
+
+// The candidate starts where the picture stops changing: a held run whose
+// picture still grows, shrinks or moves into place (each step under endCalm,
+// as a logo scaling in slowly is) starts where the last step of spanFrames
+// that moves (see settles) ends, at the first frame of that step that fits
+// the run's last frame with no move. Measured on Codex: its logo grows 1.8x from 62.43
+// to 62.93 s by 0.4-1.1 a frame, then holds.
+const (
+	settleScale  = 0.02 // |log scale| a step moves by
+	settleTravel = 0.3  // % of the frame a step moves by
+	settleMin    = 1.1
+)
+
+// movesBetween says whether the whole frame moves from analysis frame i to j by
+// settleScale or settleTravel, and its fitted move.
+func (m *Measure) movesBetween(i, j int) (bool, xform) {
+	var all [tilesX * tilesY]bool
+	for t := range all {
+		all[t] = true
+	}
+	boxes := boxesOf(all)
+	st, _ := fineSearch(m.fineFrame(i), m.fineFrame(j), boxes, xform{1, 0, 0}, regionScale, fineReach)
+	return math.Abs(math.Log(st.s)) >= settleScale || travel(st, boxes) >= settleTravel, st
+}
+
+// settles is the first frame of [lo, ref] from which the picture holds
+// still to ref (see the comment above), and how it scaled before it: lo
+// when it never moves, or when it moves other than by settling (steps that
+// move after a still one, or a total move under settleMin or layerTravel:
+// a glow or pulse jitters the fit).
+func (m *Measure) settles(lo, ref int) (int, xform) {
+	per := m.spanFrames()
+	id := xform{1, 0, 0}
+	lead, tot, prev, still := -1, id, id, false
+	for k := lo; k < ref; k += per {
+		mv, st := m.movesBetween(k, min(ref, k+per))
+		switch {
+		case mv && still:
+			return lo, id
+		case mv:
+			lead, prev, tot = k, tot, tot.then(st)
+		default:
+			still = true
+		}
+	}
+	var all [tilesX * tilesY]bool
+	for t := range all {
+		all[t] = true
+	}
+	if lead < 0 || math.Abs(math.Log(tot.s)) < math.Log(settleMin) && travel(tot, boxesOf(all)) < layerTravel {
+		return lo, id
+	}
+	// The first frame from the last step that moves that fits the run's
+	// last with no move.
+	// Its whole scale: the steps before the last that moves, then that one
+	// to where it holds.
+	f := lead
+	for f < ref {
+		if mv, _ := m.movesBetween(f, ref); !mv {
+			break
+		}
+		f++
+	}
+	_, st := m.movesBetween(lead, f)
+	return f, prev.then(st)
+}
+
 // EndCard finds the film's end-card candidate (see the comment above): ok
 // is false when there is none.
-func (m *Measure) EndCard(scenes []Scene) (from, to float64, ok bool) {
+func (m *Measure) EndCard(scenes []Scene) (EndHold, bool) {
 	for s := len(scenes) - 1; s >= 0; s-- {
 		a := m.clamp(int(scenes[s].Start*m.FPS + 0.5))
 		e := min(m.Frames, int(scenes[s].End*m.FPS+0.5))
@@ -67,11 +148,20 @@ func (m *Measure) EndCard(scenes []Scene) (from, to float64, ok bool) {
 				lo--
 			}
 			if hi-lo >= need {
-				return round3(float64(lo) / m.FPS), round3(float64(last+1) / m.FPS), true
+				out := EndHold{From: round3(float64(lo) / m.FPS), To: round3(float64(last+1) / m.FPS)}
+				if f, t := m.settles(lo, hi-1); f > lo {
+					if hi-f < need {
+						// It never holds long enough once settled.
+						return EndHold{}, false
+					}
+					out.ScaleIn = &ScaleIn{From: out.From, To: round3(float64(f) / m.FPS), Scale: math.Round(100/t.s) / 100}
+					out.From = out.ScaleIn.To
+				}
+				return out, true
 			}
 			hi = lo
 		}
-		return 0, 0, false
+		return EndHold{}, false
 	}
-	return 0, 0, false
+	return EndHold{}, false
 }

@@ -129,7 +129,8 @@ func Budget(dur float64) int {
 
 // Detail returns, per analysed frame, the variance of the Laplacian of its
 // grey picture (higher is sharper), and keeps its edge map (see edges.go)
-// for ChangingStretches. Both come from one decode: the frame at edgeW×edgeH
+// for ChangingStretches, and keeps the frames things arrive at (see
+// arrivals) in arrivals.json. Both come from one decode: the frame at edgeW×edgeH
 // above the same frame at sharpW×sharpH.
 func (m *Measure) Detail(f store.Film) ([]float64, error) {
 	out := make([]float64, m.Frames)
@@ -147,7 +148,21 @@ func (m *Measure) Detail(f store.Film) ([]float64, error) {
 		out[i] = laplacianVariance(s, sharpW, sharpH)
 		edgeMap(g[:edgeW*edgeH], m.edges[i*edgeCells:(i+1)*edgeCells])
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// The moments things arrive, kept for the camera rows (see heldChange).
+	m.arrived = []int{}
+	for k, on := range m.arrivals(m.Scenes()) {
+		if on {
+			m.arrived = append(m.arrived, k)
+		}
+	}
+	stamp, err := f.StampFor(measureVersion)
+	if err != nil {
+		return out, err
+	}
+	return out, store.WriteJSON(f.Path(arrivalsFile), arrivalsRec{Stamp: stamp, Frames: m.arrived})
 }
 
 func laplacianVariance(g []byte, w, h int) float64 {

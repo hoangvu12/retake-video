@@ -11,6 +11,10 @@
 //	                 stamped with the source's fingerprint
 //	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
 //	                 while measure.json is
+//	  luma80x45.bin  cached 80x45 luma frames, n*3600 bytes, for fitting a
+//	                 part's scale and shift; valid only while measure.json is
+//	  arrivals.json  the frames where text or a mark arrives, measured by the
+//	                 sampling pass, stamped with the source's fingerprint
 //	  frames/scene-<n>/<seconds>.jpg
 //	                 stills asked for with `frames`, 960 px wide (a time
 //	                 a sampled frame already shows is not written again)

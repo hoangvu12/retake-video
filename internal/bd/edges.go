@@ -17,7 +17,8 @@ func FrameStep(fps float64) float64 {
 }
 
 // edgeLooks are the runs fetching every frame over the last EdgeSpan of
-// each scene before a scene change, up to where the change begins.
+// each scene before a scene change, up to where the change begins, or
+// through a dissolve or crossfade (see throughFade).
 func edgeLooks(scenes []Scene, fps float64) []Closer {
 	step := FrameStep(fps)
 	if step == 0 {
@@ -30,7 +31,7 @@ func edgeLooks(scenes []Scene, fps float64) []Closer {
 		}
 		prev := scenes[i-1]
 		to := min(s.Transition.From, s.Start)
-		if c := (Closer{Scene: prev.Index, From: max(prev.Start, to-EdgeSpan), To: to, Step: step}); c.To-c.From > 0.0005 {
+		if c := (Closer{Scene: prev.Index, From: max(prev.Start, to-EdgeSpan), To: throughFade(*s.Transition), Step: step}); c.To-c.From > 0.0005 {
 			out = append(out, c)
 		}
 	}
@@ -39,3 +40,14 @@ func edgeLooks(scenes []Scene, fps float64) []Closer {
 
 // edgeRun says whether a closer run is one of edgeLooks': every frame.
 func edgeRun(c Closer) bool { return c.Step > 0 && c.Step < DenseStep/1.5 }
+
+// throughFade is where a run of stills before the scene change tr ends: a
+// dissolve or crossfade runs on to the frame its evidence names (the plain
+// ground, the double image), so text still typing as the picture fades is
+// seen; any other change at its start.
+func throughFade(tr Transition) float64 {
+	if (tr.Kind == "dissolve" || tr.Kind == "crossfade") && tr.Still > tr.From && tr.Still < tr.To {
+		return tr.Still
+	}
+	return min(tr.From, tr.To)
+}

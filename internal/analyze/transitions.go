@@ -149,11 +149,12 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 		for from > limit && m.spread(from-1) > m.spread(from)+fadeStep {
 			from--
 		}
+		// Its evidence is the plainest frame of the ground, by its mean
+		// spread (a veil fading to it is plain too, but less so).
 		at := ground
 		for f := ground; f <= b.frame; f++ {
-			if m.plain(f) {
+			if m.plain(f) && (!m.plain(at) || m.meanSpread(f) < m.meanSpread(at)) {
 				at = f
-				break
 			}
 		}
 		return change{KindDissolve, from, 0.9, fmt.Sprintf("the picture passes through a plain ground (at %s s)", m.secs(at)), at, camSpan{}}

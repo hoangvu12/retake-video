@@ -14,8 +14,9 @@ var cameraKinds = []string{"pan-left", "pan-right", "tilt-up", "tilt-down", "pus
 
 // The camera table names a pan, tilt, push or pull only when the whole frame
 // moves. Part of the frame moving while a large part holds still is a layer
-// move, which says what holds and which way the rest goes; graphics fading
-// in on a plain ground move nothing, and are unclear.
+// move, which says what holds and which way the rest goes, unless the rest
+// scales: then it is a push or pull with its factor, saying what holds;
+// graphics fading in on a plain ground move nothing, and are unclear.
 func TestTheCameraMovesOnlyWhenTheWholeFrameMoves(t *testing.T) {
 	for _, tc := range []struct {
 		f      testkit.Film
@@ -25,8 +26,9 @@ func TestTheCameraMovesOnlyWhenTheWholeFrameMoves(t *testing.T) {
 	}{
 		// The wall slides left under a fixed band across the top.
 		{testkit.FilmLayer, 2.5, "layer", []string{"top", "hold", "left"}},
-		// A panel grows on the right while the phone on the left holds.
-		{testkit.FilmScale, 1.0, "layer", []string{"left", "hold", "grows"}},
+		// A panel grows 1.67x on the right while the phone on the left
+		// holds: a push-in on it.
+		{testkit.FilmScale, 1.0, "push-in", []string{"left", "hold", "grows"}},
 		// Graphics fade in on a plain blue ground.
 		{testkit.FilmGraphics, 2.2, "unclear", nil},
 		// A small picture zooms on itself in a plain ground that shows no
@@ -46,11 +48,11 @@ func TestTheCameraMovesOnlyWhenTheWholeFrameMoves(t *testing.T) {
 					t.Errorf("at %.1f s the note %q should say %q", tc.at, got.Note, w)
 				}
 			}
-			if tc.move == "layer" && got.Amount <= 0 {
+			if tc.move != "" && tc.move != "unclear" && got.Amount <= 0 {
 				t.Errorf("a layer move goes some way: %+v", got)
 			}
 			for _, c := range sc.Camera {
-				if slices.Contains(cameraKinds, c.Move) {
+				if slices.Contains(cameraKinds, c.Move) && c.Move != tc.move {
 					t.Errorf("the whole frame never moves, but the camera lists %+v", c)
 				}
 			}

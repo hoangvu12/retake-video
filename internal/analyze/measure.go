@@ -13,7 +13,7 @@ import (
 
 // measureVersion changes whenever the cached measurements change meaning, so
 // old caches are re-measured.
-const measureVersion = 5
+const measureVersion = 6
 
 // Decode sizes. ffmpeg's scale squashes every aspect to 16:9; the thresholds
 // in scenes.go were tuned on these sizes.
@@ -24,6 +24,7 @@ const (
 	cellsH       = grayH / cellPx
 	rgbW, rgbH   = 32, 18 // colour, for before/after picture distance
 	rgbBytes     = rgbW * rgbH * 3
+	fineBytes    = fineW * fineH // luma, for fitting part of the frame (see layers.go)
 
 	// maxFPS caps the analysis rate. The thresholds are per frame and were
 	// tuned at 24-30 fps; at 60 fps a change spreads over twice the frames
@@ -60,14 +61,22 @@ type Measure struct {
 	SharpX []float64 `json:"sharpX"`
 	SharpY []float64 `json:"sharpY"`
 
-	rgb    []byte    // n frames of 32x18 rgb24, in rgb32x18.bin
-	levels []float64 // burst levels per diff, computed on first use
-	edges  []float32 // per frame, edgeCells edge shares, from Detail (not cached)
+	rgb   []byte // n frames of 32x18 rgb24, in rgb32x18.bin
+	fine  []byte // n frames of fineW x fineH luma, in luma80x45.bin
+	src   string // the video measured, for sharp stills (see sharpLuma)
+	sharp map[int][]float64
+	// arrived are the frames things arrive at (see arrivals), from
+	// arrivals.json, kept by Detail; nil when it never ran.
+	arrived []int
+	levels  []float64 // burst levels per diff, computed on first use
+	edges   []float32 // per frame, edgeCells edge shares, from Detail (not cached)
 }
 
 const (
-	measureFile = "measure.json"
-	rgbFile     = "rgb32x18.bin"
+	measureFile  = "measure.json"
+	rgbFile      = "rgb32x18.bin"
+	fineFile     = "luma80x45.bin"
+	arrivalsFile = "arrivals.json"
 )
 
 // Load returns the film's measurements, from the cache while the source is
@@ -79,6 +88,8 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 		return nil, false, err
 	}
 	if m, ok := loadCache(f, stamp); ok {
+		m.src = f.Video
+		m.readArrivals(f, stamp)
 		return m, true, nil
 	}
 	m, err = measure(f.Video)
@@ -86,14 +97,33 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 		return nil, false, err
 	}
 	m.Stamp = stamp
+	m.src = f.Video
 	// rgb first: measure.json is what makes the pair valid.
 	if err := store.WriteFile(f.Path(rgbFile), m.rgb); err != nil {
+		return nil, false, err
+	}
+	if err := store.WriteFile(f.Path(fineFile), m.fine); err != nil {
 		return nil, false, err
 	}
 	if err := store.WriteJSON(f.Path(measureFile), m); err != nil {
 		return nil, false, err
 	}
 	return m, false, nil
+}
+
+// arrivalsRec is arrivals.json: the frames things arrive at (see
+// arrivals), stamped like measure.json.
+type arrivalsRec struct {
+	store.Stamp
+	Frames []int `json:"frames"`
+}
+
+// readArrivals reads arrivals.json into m.arrived while it stands.
+func (m *Measure) readArrivals(f store.Film, want store.Stamp) {
+	var rec arrivalsRec
+	if ok, _ := store.ReadStamped(f.Path(arrivalsFile), want, &rec); ok && rec.Frames != nil {
+		m.arrived = rec.Frames
+	}
 }
 
 func loadCache(f store.Film, want store.Stamp) (*Measure, bool) {
@@ -106,6 +136,11 @@ func loadCache(f store.Film, want store.Stamp) (*Measure, bool) {
 	if err != nil || len(rgb) != m.Frames*rgbBytes {
 		return nil, false
 	}
+	fine, err := os.ReadFile(f.Path(fineFile))
+	if err != nil || len(fine) != m.Frames*fineBytes {
+		return nil, false
+	}
+	m.fine = fine
 	m.rgb = rgb
 	return &m, true
 }
@@ -166,6 +201,10 @@ func measure(src string) (*Measure, error) {
 	m.rgb = make([]byte, 0, n*rgbBytes)
 	for _, fr := range rgb[:n] {
 		m.rgb = append(m.rgb, fr...)
+	}
+	m.fine = make([]byte, 0, n*fineBytes)
+	for _, g := range gray[:n] {
+		m.fine = append(m.fine, halve(g)...)
 	}
 	m.Motion, m.Spans = m.measureSteps()
 	return m, nil

@@ -158,16 +158,18 @@ func measured(film store.Film) (filmMeasures, error) {
 // the sampled frame nearest its middle among frames inside it as its still;
 // nil when there is none.
 func endCandidate(m *analyze.Measure, scenes []analyze.Scene, frames []store.SeenFrame) *bd.EndCandidate {
-	from, to, ok := m.EndCard(scenes)
+	k, ok := m.EndCard(scenes)
 	if !ok {
 		return nil
 	}
-	out := &bd.EndCandidate{From: from, To: to}
+	from, to := k.From, k.To
+	out := &bd.EndCandidate{From: from, To: to, ScaleIn: k.ScaleIn}
 	mid := (from + to) / 2
 	for _, f := range frames {
 		if f.Seconds >= from && f.Seconds < to && (out.Still == 0 || math.Abs(f.Seconds-mid) < math.Abs(out.Still-mid)) {
 			out.Still = f.Seconds
 		}
+		out.StartSampled = out.StartSampled || math.Abs(f.Seconds-from) < bd.EdgeTolerance
 	}
 	return out
 }

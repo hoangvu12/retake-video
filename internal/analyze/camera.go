@@ -60,7 +60,17 @@ import (
 // pan or tilt for a slide or a whip (the way the picture goes; unclear for
 // a whip too blurred to tell), a layer move for part of the frame scaling.
 // Its amount is the whole frame's move over those frames. A short stretch
-// beside it making the same move joins it.
+// beside it making the same move joins it. The frames of a dissolve or
+// crossfade into the next scene are one stretch, unclear, saying so: no
+// camera move is read through a fade.
+//
+// A layer stretch is judged again over its whole length (see checkLayer):
+// it stays a layer only when a part truly holds and the rest travels
+// layerTravel % of the frame or more; the rest scaling about the part that
+// holds is a push-in or pull-out with its factor; nothing truly holding
+// makes it the whole frame's move, a hold or unclear. On a hold stretch,
+// the frames where text or a mark arrives (see heldChange, measured by
+// Detail) are unclear.
 //
 // Measured on Timeless, one drift over a wall of type specimens: its pan
 // runs at 4-25% of the width a second; it holds still from 8.9 to 11.7 s
@@ -176,6 +186,12 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		case KindDissolve, KindCrossfade, KindChange:
 			fade = max(a, min(e, next.first))
 		}
+		// A dissolve or crossfade is its own row: no camera move is read
+		// through it.
+		if (next.Kind == KindDissolve || next.Kind == KindCrossfade) && fade < e && (len(forced) == 0 || forced[0].e <= fade) {
+			forced = append(forced, camSpan{move: MoveUnclear, a: fade, e: e, skip: -1,
+				note: fmt.Sprintf("the %s into the next scene from %s s: no camera move is read through it", next.Kind, m.secs(fade))})
+		}
 		if c := next.cam; c.move != "" && c.a < e {
 			c.a, c.e = max(a, c.a), min(c.e, e)
 			if len(forced) > 0 {
@@ -285,6 +301,52 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 			runs[i].move = MoveLayer
 		}
 	}
+	// A layer row stands only when one part truly holds and the rest truly
+	// moves over its whole stretch.
+	var ends []int
+	for _, r := range runs {
+		if r.span == nil && r.move == MoveLayer {
+			ends = append(ends, a+r.lo, min(m.Frames-1, a+r.hi))
+		}
+	}
+	m.prefetch(ends)
+	for i, r := range runs {
+		if r.span == nil && r.move == MoveLayer {
+			_, note, held := layerOf(judged, lo, hi, a+r.lo-w, a+r.hi+w-per, per)
+			c := m.checkLayer(a+r.lo, min(m.Frames-1, a+r.hi), held, note)
+			runs[i].move, runs[i].check, runs[i].checkLo, runs[i].checkHi = c.move, &c, r.lo, r.hi
+		}
+	}
+	// A held picture that changes where the tiles can't see (small text
+	// typing on) is unclear over that part.
+	for i := 0; i < len(runs); i++ {
+		r := runs[i]
+		if r.span != nil || r.move != MoveHold {
+			continue
+		}
+		from, to, ok := m.heldChange(a+r.lo, min(m.Frames, a+r.hi))
+		if !ok {
+			continue
+		}
+		from, to = from-a, to-a
+		if from-r.lo < minRun {
+			from = r.lo
+		}
+		if r.hi-to < minRun {
+			to = r.hi
+		}
+		note := &runCheck{MoveUnclear, 0, "something appears or changes on a held picture (text typing on, a mark drawing on): no camera move"}
+		var parts []camRun
+		if from > r.lo {
+			parts = append(parts, camRun{lo: r.lo, hi: from, move: MoveHold, check: r.check, checkLo: r.lo, checkHi: from})
+		}
+		parts = append(parts, camRun{lo: from, hi: to, move: MoveUnclear, check: note, checkLo: from, checkHi: to})
+		if to < r.hi {
+			parts = append(parts, camRun{lo: to, hi: r.hi, move: MoveHold, check: r.check, checkLo: to, checkHi: r.hi})
+		}
+		runs = slices.Replace(runs, i, i+1, parts...)
+		i += len(parts) - 1
+	}
 	runs = joinRuns(runs, minRun)
 	out := make([]CameraMove, len(runs))
 	for i, r := range runs {
@@ -297,10 +359,20 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		}
 		amount, note := 0.0, ""
 		switch {
+		case r.check != nil:
+			amount, note = r.check.amount, r.check.note
+			if (r.lo != r.checkLo || r.hi != r.checkHi) && slices.Contains(cameraMoves, r.move) {
+				// Joined to a row of the same move: the whole frame's move over both.
+				var all [tilesX * tilesY]bool
+				for t := range all {
+					all[t] = true
+				}
+				_, amount = wholeMove(m.partFit(a+r.lo, min(m.Frames-1, a+r.hi), boxesOf(all)).total)
+			}
 		case r.span != nil:
 			// A measured move: how far the picture goes over its frames.
 			note = r.span.note
-			if r.move != MoveLayer {
+			if r.move != MoveLayer && r.move != MoveUnclear {
 				amount = m.motionOf(a+r.lo, a+r.hi, r.span.skip).amount(r.move)
 			}
 		case r.move == MovePanLeft, r.move == MovePanRight:
@@ -312,7 +384,7 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		case r.move == MoveDrift:
 			amount = math.Hypot(pan, tilt)
 		case r.move == MoveLayer:
-			amount, note = layerOf(judged, lo, hi, a+r.lo-w, a+r.hi+w-per, per)
+			amount, note, _ = layerOf(judged, lo, hi, a+r.lo-w, a+r.hi+w-per, per)
 		case r.move == MoveUnclear:
 			note = "the picture changes in ways no move explains: a fade, graphics appearing, or things changing shape"
 		case r.move == "":
@@ -332,6 +404,10 @@ type camRun struct {
 	lo, hi int
 	move   string
 	span   *camSpan
+	// check is the layer row it was, judged again (see checkLayer); lo and
+	// hi its frames then.
+	check            *runCheck
+	checkLo, checkHi int
 }
 
 // labelRuns are the runs of one label over labels[from:to], short ones
@@ -371,7 +447,13 @@ func labelRuns(labels []string, from, to, minRun int, before, after string) []ca
 	return runs
 }
 
-// joinRuns joins neighbouring runs of one move, and joins a run of no
+// apartNotes says whether runs x and y, of one move, say different things:
+// one a scene change's measured move (a dissolve), the other judged again.
+func apartNotes(x, y camRun) bool {
+	return x.span != nil && y.check != nil || x.check != nil && y.span != nil
+}
+
+// joinRuns joins neighbouring runs of one move (unless apartNotes), and joins a run of no
 // measured move, under minRun frames, that is all there is between measured
 // moves (or a measured move and the scene's edge) to the measured move
 // beside it.
@@ -381,8 +463,11 @@ func joinRuns(runs []camRun, minRun int) []camRun {
 		short := len(runs) > 1 && r.span == nil && r.hi-r.lo < minRun &&
 			(i == 0 || runs[i-1].span != nil) && (i+1 == len(runs) || runs[i+1].span != nil)
 		switch {
-		case i > 0 && (runs[i-1].move == r.move || short):
+		case i > 0 && (runs[i-1].move == r.move && !apartNotes(runs[i-1], r) || short):
 			runs[i-1].hi = r.hi
+			if runs[i-1].check == nil && r.check != nil {
+				runs[i-1].check, runs[i-1].checkLo, runs[i-1].checkHi = r.check, r.checkLo, r.checkHi
+			}
 			if r.span != nil {
 				runs[i-1].span, runs[i-1].move = r.span, r.move
 			}
@@ -549,7 +634,7 @@ func keepsStill(judged []stepJudgement, lo, hi, from, to int) bool {
 // to] (judged[j-lo] is the step from frame j, per frames long): the
 // tiles holding still in most of them, how the rest moves (see layerWay),
 // and how far, in % of the frame's width.
-func layerOf(judged []stepJudgement, lo, hi, from, to, per int) (float64, string) {
+func layerOf(judged []stepJudgement, lo, hi, from, to, per int) (float64, string, [tilesX * tilesY]bool) {
 	var still, moved [tilesX * tilesY]int
 	var sx, sy [tilesX * tilesY]float64
 	n := 0
@@ -571,8 +656,9 @@ func layerOf(judged []stepJudgement, lo, hi, from, to, per int) (float64, string
 			}
 		}
 	}
+	var held [tilesX * tilesY]bool
 	if n == 0 {
-		return 0, "part of the frame moves while the rest holds still"
+		return 0, "part of the frame moves while the rest holds still", held
 	}
 	var holds, moves []int
 	var mx, my []float64
@@ -611,11 +697,14 @@ func layerOf(judged []stepJudgement, lo, hi, from, to, per int) (float64, string
 			amount = path / k
 		}
 	}
+	for _, t := range holds {
+		held[t] = true
+	}
 	names, verb := regionNames(holds), "holds"
 	if strings.Contains(names, ",") {
 		verb = "hold"
 	}
-	return amount / rgbW * 100, fmt.Sprintf("the %s %s still while the rest %s", names, verb, way)
+	return amount / rgbW * 100, fmt.Sprintf("the %s %s still while the rest %s", names, verb, way), held
 }
 
 // moveOf names a move from its rates (see the comment at the top).

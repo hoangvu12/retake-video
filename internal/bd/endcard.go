@@ -2,17 +2,24 @@ package bd
 
 import (
 	"math"
+
+	"github.com/hoangvu12/retake-video/internal/analyze"
 	"regexp"
 	"strconv"
 )
 
 // EndCandidate is the film's end-card candidate (see analyze.EndCard): the
 // last held picture that isn't plain, From to To seconds, and Still, the
-// sampled frame inside it to look at (0 when none falls inside).
+// sampled frame inside it to look at (0 when none falls inside). It starts
+// where the picture stops changing; ScaleIn is the picture growing,
+// shrinking or moving into place just before (nil for none), and
+// StartSampled says a sampled frame shows its start.
 type EndCandidate struct {
-	From  float64 `json:"from"`
-	To    float64 `json:"to"`
-	Still float64 `json:"still"`
+	From         float64          `json:"from"`
+	To           float64          `json:"to"`
+	Still        float64          `json:"still"`
+	StartSampled bool             `json:"startSampled"`
+	ScaleIn      *analyze.ScaleIn `json:"scaleIn,omitempty"`
 }
 
 // notSignOff is a description saying the held picture is not a sign-off.

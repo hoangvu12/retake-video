@@ -553,6 +553,24 @@ func (m *Measure) spread(i int) float64 {
 	return d
 }
 
+// meanSpread is how far frame i's 32x18 rgb values lie from the frame's
+// mean in their channel, on average: 0 for a plain frame.
+func (m *Measure) meanSpread(i int) float64 {
+	px := m.rgb[m.clamp(i)*rgbBytes : (m.clamp(i)+1)*rgbBytes]
+	var mean [3]float64
+	for p, v := range px {
+		mean[p%3] += float64(v)
+	}
+	for c := range mean {
+		mean[c] /= rgbBytes / 3
+	}
+	d := 0.0
+	for p, v := range px {
+		d += math.Abs(float64(v) - mean[p%3])
+	}
+	return d / rgbBytes
+}
+
 // burstLevels is, per diff, the level the smoothed change must exceed to be
 // part of a burst: max(burstFloor, burstFactor*median of whole within
 // burstContext each side, leaving out burstGap each side so the burst itself
