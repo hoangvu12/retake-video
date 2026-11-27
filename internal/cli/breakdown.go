@@ -52,8 +52,11 @@ type prepareResult struct {
 	SampledFrames  int         `json:"sampledFrames"`
 	Frames         []bd.Frame  `json:"frames"` // absolute paths
 	Unseen         []bd.Unseen `json:"unseen"`
-	SceneCount     int         `json:"sceneCount"`
-	Scenes         []sceneItem `json:"scenes"`
+	// Changing lists the stretches between sampled frames where the picture
+	// kept changing locally (see analyze.ChangingStretches).
+	Changing   []bd.Changing `json:"changing"`
+	SceneCount int           `json:"sceneCount"`
+	Scenes     []sceneItem   `json:"scenes"`
 	// Sound is the measured sound section (see analyze.Sound).
 	Sound *analyze.Sound `json:"sound"`
 	// Palette is the measured colour palette (see analyze.Palette).
@@ -123,17 +126,18 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		SampledFrames:  len(rec.Frames),
 		Frames:         absFrames(film, rec.Frames),
 		Unseen:         rec.Unseen,
+		Changing:       rec.Changing,
 		SceneCount:     len(scenes),
 		Sound:          sound,
 		Palette:        m.Palette(scenes),
-		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile), bd.CloserScenes(len(scenes), rec.Unseen, nil)),
+		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile), bd.CloserScenes(len(scenes), rec.Unseen, rec.Changing)),
 	}
 	res.Scenes = sceneItems(scenes, res.Frames)
 	task := bd.Task{
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
-		Frames: res.Frames, Unseen: res.Unseen, Sound: res.Sound, Palette: &res.Palette,
+		Frames: res.Frames, Unseen: res.Unseen, Changing: rec.Changing, Sound: res.Sound, Palette: &res.Palette,
 	}
 	if len(res.Frames) > 0 {
 		// Every still is scaled the same way: the first one gives their size.
@@ -207,6 +211,10 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 	rec.Unseen = []bd.Unseen{}
 	for _, u := range analyze.UnseenStretches(times, round(m.Duration(), 3), scenes) {
 		rec.Unseen = append(rec.Unseen, bd.Unseen{From: u.From, To: u.To, Scenes: u.Scenes})
+	}
+	rec.Changing = []bd.Changing{}
+	for _, s := range m.ChangingStretches(picks, scenes) {
+		rec.Changing = append(rec.Changing, bd.Changing{From: s.From, To: s.To, Scenes: s.Scenes})
 	}
 	if err := store.WriteJSON(film.Path(bd.SampledFile), rec); err != nil {
 		return bd.Sampled{}, err

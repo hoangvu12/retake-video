@@ -9,15 +9,26 @@ import (
 
 // SampledVersion changes whenever sampling changes, so old samples are
 // redone.
-const SampledVersion = 2
+const SampledVersion = 3
 
-// Sampled is <film>/sampled.json: the frames picked at prepare time and the
-// stretches they leave unseen. Paths are relative to the film folder, with
-// forward slashes, as in requested.json.
+// Sampled is <film>/sampled.json: the frames picked at prepare time, the
+// stretches they leave unseen, and the stretches between them where the
+// picture kept changing. Paths are relative to the film folder, with forward
+// slashes, as in requested.json.
 type Sampled struct {
 	store.Stamp
-	Frames []store.SeenFrame `json:"frames"`
-	Unseen []Unseen          `json:"unseen"`
+	Frames   []store.SeenFrame `json:"frames"`
+	Unseen   []Unseen          `json:"unseen"`
+	Changing []Changing        `json:"changing"`
+}
+
+// Changing is a stretch between two sampled frames (or a film end) where the
+// picture kept changing locally, showing something no sampled frame shows
+// (see analyze.ChangingStretches), and the scenes it overlaps.
+type Changing struct {
+	From   float64 `json:"from"`
+	To     float64 `json:"to"`
+	Scenes []int   `json:"scenes"`
 }
 
 // ReadSampled reads the film's sampled.json; ok is false when it is missing,

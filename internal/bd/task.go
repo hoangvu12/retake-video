@@ -30,7 +30,7 @@ type Task struct {
 	Unseen      []Unseen
 	// Changing are stretches where the picture keeps changing locally
 	// between two sampled frames (text typing on, small things arriving).
-	Changing []Unseen
+	Changing []Changing
 	// Sound is the measured sound section (ticket #8). nil: not measured yet.
 	Sound any
 	// Palette is the measured colour palette. nil: not measured.
@@ -62,13 +62,18 @@ type Unseen struct {
 // CloserScenes are the scenes to run `frames` on before writing: every scene
 // with an unseen or a changing stretch, plus the first (the hook) and the
 // last (the end card), in order.
-func CloserScenes(scenes int, unseen, changing []Unseen) []int {
+func CloserScenes(scenes int, unseen []Unseen, changing []Changing) []int {
 	if scenes < 1 {
 		return []int{}
 	}
 	want := map[int]bool{1: true, scenes: true}
-	for _, u := range append(append([]Unseen{}, unseen...), changing...) {
+	for _, u := range unseen {
 		for _, s := range u.Scenes {
+			want[s] = true
+		}
+	}
+	for _, c := range changing {
+		for _, s := range c.Scenes {
 			want[s] = true
 		}
 	}
@@ -192,7 +197,11 @@ func (t Task) Markdown() string {
 	} else {
 		p("Between two sampled frames the picture keeps changing locally here: text typing on, a line or a small element arriving, a state that lasts a few frames. ")
 		p("The sampled frames may show it half done. Run `retake-video frames` on their scenes (step 2) and open the stills inside them.\n\n")
-		stretches(t.Changing)
+		cs := make([]Unseen, len(t.Changing))
+		for i, c := range t.Changing {
+			cs[i] = Unseen{From: c.From, To: c.To, Scenes: c.Scenes}
+		}
+		stretches(cs)
 	}
 
 	p("## Sound (measured)\n\n")

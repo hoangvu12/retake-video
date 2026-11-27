@@ -43,6 +43,7 @@ type prepareOut struct {
 	SampledFrames  int            `json:"sampledFrames"`
 	Frames         []sampledFrame `json:"frames"`
 	Unseen         []unseenOut    `json:"unseen"`
+	Changing       []unseenOut    `json:"changing"`
 	Scenes         []sceneOut     `json:"scenes"`
 	Sound          any            `json:"sound"`
 	Next           []string       `json:"next"`
@@ -62,9 +63,16 @@ func readTask(t *testing.T, p prepareOut) string {
 	return string(b)
 }
 
+// inBlip says whether a frame at s seconds shows one of the film's short
+// states.
+func inBlip(f testkit.Film, s float64) bool {
+	return slices.ContainsFunc(f.Blips, func(b testkit.Span) bool { return s >= b.From-f.Frame()/2 && s < b.To-f.Frame()/2 })
+}
+
 // checkSampling asserts the sampling rules that hold on every film: frames in
-// time order, at least 0.4 s apart, one at every scene start, 960 px JPEGs
-// in the film folder.
+// time order, at least 0.4 s apart (a frame on a short state may sit closer,
+// but not under 0.1 s), one at every scene start, 960 px JPEGs in the film
+// folder.
 func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 	t.Helper()
 	if p.State != "needs-writing" {
@@ -74,8 +82,15 @@ func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 		t.Fatalf("sampledFrames %d, frames %d", p.SampledFrames, len(p.Frames))
 	}
 	for i, fr := range p.Frames {
-		if i > 0 && fr.Seconds-p.Frames[i-1].Seconds < 0.4-1e-9 {
-			t.Errorf("frames at %.3f and %.3f are closer than 0.4 s", p.Frames[i-1].Seconds, fr.Seconds)
+		if i > 0 {
+			prev := p.Frames[i-1].Seconds
+			least := 0.4
+			if inBlip(f, prev) || inBlip(f, fr.Seconds) {
+				least = 0.1
+			}
+			if fr.Seconds-prev < least-1e-9 {
+				t.Errorf("frames at %.3f and %.3f are closer than %.1f s", prev, fr.Seconds, least)
+			}
 		}
 		if fr.Seconds < 0 || fr.Seconds > f.Duration {
 			t.Errorf("frame at %.3f is outside the film", fr.Seconds)
@@ -228,6 +243,30 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 	}
 }
 
+func TestTheTaskFileListsTheChangingStretchesAndTheirScenesToLookCloserAt(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmBuild.Path(t)
+	p := prepare(t, e, film)
+	if len(p.Changing) == 0 {
+		t.Fatalf("no changing stretch measured on %s; frames %v", testkit.FilmBuild.Name, p.Frames)
+	}
+	task := readTask(t, p)
+	next := strings.Join(p.Next, "\n")
+	for _, c := range p.Changing {
+		row := fmt.Sprintf("| %.3f | %.3f | %d |", c.From, c.To, c.Scenes[0])
+		if !strings.Contains(task, row) {
+			t.Errorf("task file should list the changing stretch %s:\n%s", row, task)
+		}
+		cmd := fmt.Sprintf("retake-video frames %s %d", film, c.Scenes[0])
+		if !strings.Contains(next, cmd) {
+			t.Errorf("next steps should say %q:\n%s", cmd, next)
+		}
+	}
+	if strings.Contains(task, "None measured") {
+		t.Errorf("task file says no changing stretch was measured")
+	}
+}
+
 func TestPreparingAgainReusesTheSampledFrames(t *testing.T) {
 	e := testkit.New(t)
 	f := testkit.FilmCuts
@@ -312,7 +351,7 @@ func TestAStaticStretchIsUnseenWithItsScene(t *testing.T) {
 }
 
 func TestSmallTextAppearingOnAStillGroundIsSampled(t *testing.T) {
-	for _, f := range []testkit.Film{testkit.FilmTitleCard, testkit.FilmEndCard} {
+	for _, f := range []testkit.Film{testkit.FilmTitleCard, testkit.FilmEndCard, testkit.FilmTyping} {
 		t.Run(f.Name, func(t *testing.T) {
 			e := testkit.New(t)
 			p := prepare(t, e, f.Path(t))
@@ -339,6 +378,78 @@ func TestSmallTextAppearingOnAStillGroundIsSampled(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestATypedTitleIsSampledOnceItIsAllInNotMidWord(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmTyping
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	r := f.Reveals[0]
+	for _, fr := range p.Frames {
+		if fr.Seconds > r.From+f.Frame()/2 && fr.Seconds < r.To-f.Frame()/2 {
+			t.Errorf("frame at %.3f shows the title half typed (%.2f-%.2f s); frames %v", fr.Seconds, r.From, r.To, p.Frames)
+		}
+	}
+}
+
+func TestThingsArrivingFasterThanFramesAreSampledAreMarkedChanging(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmBuild
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	b := f.Builds[0]
+	var hit []unseenOut
+	for _, c := range p.Changing {
+		if c.From <= b.From+f.Frame() && c.To >= b.To-f.Frame() {
+			hit = append(hit, c)
+		}
+	}
+	if len(hit) != 1 || !slices.Equal(hit[0].Scenes, []int{1}) {
+		t.Fatalf("changing %+v, want one stretch over the squares arriving %.1f-%.1f s, in scene 1; frames %v", p.Changing, b.From, b.To, p.Frames)
+	}
+	// It runs between sampled frames (or the film's ends).
+	for _, s := range []float64{hit[0].From, hit[0].To} {
+		if s != 0 && s != p.Video.DurationSeconds && !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return fr.Seconds == s }) {
+			t.Errorf("changing %+v does not end on a sampled frame; frames %v", hit[0], p.Frames)
+		}
+	}
+	var sampled struct {
+		Changing []unseenOut `json:"changing"`
+	}
+	raw, err := os.ReadFile(p.Sampled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testkit.Result{Stdout: string(raw)}
+	r.Decode(t, &sampled)
+	if !slices.EqualFunc(sampled.Changing, p.Changing, func(a, b unseenOut) bool {
+		return a.From == b.From && a.To == b.To && slices.Equal(a.Scenes, b.Scenes)
+	}) {
+		t.Errorf("sampled.json lists changing %+v, output %+v", sampled.Changing, p.Changing)
+	}
+}
+
+func TestFilmsThatOnlyCutOrHoldHaveNothingChanging(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmCuts, testkit.FilmStatic, testkit.FilmEndCard} {
+		t.Run(f.Name, func(t *testing.T) {
+			p := prepare(t, testkit.New(t), f.Path(t))
+			if p.Changing == nil || len(p.Changing) != 0 {
+				t.Errorf("changing %+v, want an empty list; frames %v", p.Changing, p.Frames)
+			}
+		})
+	}
+}
+
+func TestAStateShownForTwoFramesBeforeACutIsSampled(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmBlip
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	b := f.Blips[0]
+	if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return inBlip(f, fr.Seconds) }) {
+		t.Errorf("no sampled frame shows the box flashing up at %.2f-%.2f s; frames %v", b.From, b.To, p.Frames)
 	}
 }
 

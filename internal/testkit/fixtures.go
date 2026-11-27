@@ -45,6 +45,13 @@ type Film struct {
 	// Reveals are small text appearing on a still ground: it starts to show
 	// at From and is fully in at To, and stays until the next cut or the end.
 	Reveals []Span
+	// Blips are short states: something shown for only a frame or a few
+	// (under 0.2 s) on a held picture, gone at To.
+	Blips []Span
+	// Builds are small elements appearing one at a time on a held ground,
+	// the first at From and the last at To, each faster than frames are
+	// sampled.
+	Builds []Span
 	// Hits are the onsets of 0.1 s, 1 kHz tone bursts.
 	Hits []float64
 	// Silences are stretches of digital silence in the sound.
@@ -277,6 +284,38 @@ var (
 			",drawtext=fontfile="+fontFile+":text=acme.dev:fontsize=12:fontcolor=white:x=(w-tw)/2:y=130:enable='gte(t,4)'"),
 		audio: steady(9),
 	}
+	// FilmBlip: a still dark card where a thin box flashes up around its
+	// middle for two frames, 3.80-3.88 s, just before a cut at 4 s to the
+	// moving pattern (as Stampede's brackets at 17.54 s before its 17.71 s
+	// cut).
+	FilmBlip = Film{
+		Name: "blip", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:  []float64{4},
+		Blips: []Span{{3.8, 3.88}},
+		video: concat(src(card, 4)+",drawbox=x=90:y=50:w=140:h=80:color=white:t=2:enable='between(t,3.79,3.87)'", src(moving, 2)),
+		audio: steady(6),
+	}
+	// FilmTyping: the moving pattern, cut at 2 s to a still dark card where
+	// the title "Control your computer" types on as it opens, a letter every
+	// 0.08 s from 2.04 s, fully in at 3.64 s (under 2 s after the cut, so no
+	// frame is needed mid-word to keep the card seen), held until a cut at
+	// 4.5 s back to the moving pattern, which takes most of the frames (as
+	// Codex's typed titles between its screen demos).
+	FilmTyping = Film{
+		Name: "typing", Duration: 9, FPS: 25, HasAudio: true,
+		Cuts:    []float64{2, 4.5},
+		Reveals: []Span{{2.04, 3.64}},
+		video:   concat(src(moving, 2), src(card, 2.5)+typed("Control your computer", 0.04, 0.08), src(moving, 4.5)),
+		audio:   steady(9),
+	}
+	// FilmBuild: a still dark card where six small squares appear one at a
+	// time, 0.2 s apart, from 2.0 to 3.0 s, then hold to the end.
+	FilmBuild = Film{
+		Name: "build", Duration: 6, FPS: 25, HasAudio: true,
+		Builds: []Span{{2, 3}},
+		video:  src(card, 6) + squares(6, 2, 0.2) + "[v]",
+		audio:  steady(6),
+	}
 	// FilmColours: solid red (#d03020) for 3 s, then a cut to solid blue
 	// (#2050c0) whose top-left quarter is a white box, for 3 s. By time and
 	// area the film is half red, 3/8 blue and 1/8 white.
@@ -350,6 +389,32 @@ func ease(from, to float64) string {
 	return fmt.Sprintf("(%s*%s*(3-2*%s))", u, u, u)
 }
 
+// typed draws text typing on, one letter every step seconds from start, at a
+// fixed place so the letters already in never move. Each prefix shows until
+// the next one (enable times sit 0.01 s early, off the frame times).
+func typed(text string, start, step float64) string {
+	var b strings.Builder
+	for k := range len(text) {
+		from := start + float64(k)*step - 0.01
+		enable := fmt.Sprintf("gte(t,%g)", from)
+		if k+1 < len(text) {
+			enable = fmt.Sprintf("between(t,%g,%g)", from, from+step-0.001)
+		}
+		fmt.Fprintf(&b, ",drawtext=fontfile=%s:text='%s':fontsize=20:fontcolor=white:x=40:y=80:enable='%s'", fontFile, text[:k+1], enable)
+	}
+	return b.String()
+}
+
+// squares draws n small white squares in a row, the k-th appearing at
+// start+k*step and staying.
+func squares(n int, start, step float64) string {
+	var b strings.Builder
+	for k := range n {
+		fmt.Fprintf(&b, ",drawbox=x=%d:y=84:w=12:h=12:color=white:t=fill:enable='gte(t,%g)'", 60+40*k, start+float64(k)*step-0.01)
+	}
+	return b.String()
+}
+
 // alternating is n moving shots of d seconds each, cut between the moving
 // pattern and its negative.
 func alternating(n int, d float64) string {
@@ -365,7 +430,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmTyping, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
