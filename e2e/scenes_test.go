@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -162,6 +163,39 @@ func TestAStillIsSampledInsideEveryTransition(t *testing.T) {
 				tr := sc.Transition
 				if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return fr.Seconds > tr.From && fr.Seconds < tr.To }) {
 					t.Errorf("no sampled frame inside the %s %.3f-%.3f; frames %v", tr.Kind, tr.From, tr.To, p.Frames)
+				}
+			}
+		})
+	}
+}
+
+// The task file's scene table says how each scene comes in: the kind, the
+// span, and the sampled still in the middle of the change to cite for it.
+func TestTheTaskFilesSceneTableGivesEachTransitionAndItsMidChangeStill(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmFade, testkit.FilmCuts} {
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			p := prepare(t, testkit.New(t), f.Path(t))
+			task := readTask(t, p)
+			if !strings.Contains(task, "| scene | start | end | comes in by | from | to | mid-change still |") {
+				t.Fatalf("task file's scene table lacks the transition columns:\n%s", task)
+			}
+			if row := fmt.Sprintf("| 1 | 0.000 | %.3f | start | | | |", p.Scenes[0].End); !strings.Contains(task, row) {
+				t.Errorf("task file lacks the first scene's row %q", row)
+			}
+			for _, sc := range p.Scenes[1:] {
+				tr := sc.Transition
+				var rows []string
+				for _, fr := range p.Frames {
+					if tr.Kind != "cut" && fr.Seconds > tr.From && fr.Seconds < tr.To {
+						rows = append(rows, fmt.Sprintf("| %d | %.3f | %.3f | %s | %.3f | %.3f | %.3f |", sc.Index, sc.Start, sc.End, tr.Kind, tr.From, tr.To, fr.Seconds))
+					}
+				}
+				if tr.Kind == "cut" {
+					rows = []string{fmt.Sprintf("| %d | %.3f | %.3f | cut | %.3f | %.3f | none |", sc.Index, sc.Start, sc.End, tr.From, tr.To)}
+				}
+				if !slices.ContainsFunc(rows, func(r string) bool { return strings.Contains(task, r) }) {
+					t.Errorf("task file lacks scene %d's row, one of %q:\n%s", sc.Index, rows, task)
 				}
 			}
 		})

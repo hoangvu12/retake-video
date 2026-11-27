@@ -3,6 +3,7 @@ package bd
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -29,8 +30,9 @@ type Task struct {
 	Scenes      []Scene
 	Frames      []Frame
 	Unseen      []Unseen
-	// Changing are stretches where the picture keeps changing locally
-	// between two sampled frames (text typing on, small things arriving).
+	// Changing are stretches between two sampled frames where things
+	// arrived on screen at more than one moment (text typing on, items
+	// arriving one after another).
 	Changing []Changing
 	// Sound is the measured sound section (ticket #8). nil: not measured yet.
 	Sound any
@@ -44,6 +46,32 @@ type Scene struct {
 	Start     float64 `json:"start"`
 	End       float64 `json:"end"`
 	OpensWith string  `json:"opensWith"`
+	// Transition is how the scene comes in; nil for the first scene.
+	Transition *Transition `json:"transition"`
+}
+
+// Transition is how a scene comes in: Kind is cut, dissolve, crossfade,
+// whip or push; From is where the change begins and To where the new
+// picture has settled (the scene's start).
+type Transition struct {
+	Kind string  `json:"kind"`
+	From float64 `json:"from"`
+	To   float64 `json:"to"`
+}
+
+// midStill is the sampled frame inside the transition, to cite for it: the
+// one nearest its middle. "none" for a cut or when none falls inside.
+func (t Task) midStill(tr Transition) string {
+	best, mid := -1, (tr.From+tr.To)/2
+	for i, f := range t.Frames {
+		if f.Seconds > tr.From+1e-6 && f.Seconds < tr.To-1e-6 && (best < 0 || math.Abs(f.Seconds-mid) < math.Abs(t.Frames[best].Seconds-mid)) {
+			best = i
+		}
+	}
+	if tr.Kind == "cut" || best < 0 {
+		return "none"
+	}
+	return secs(t.Frames[best].Seconds)
 }
 
 // Frame is one frame the agent is shown.
@@ -98,7 +126,7 @@ func NextSteps(film, draft string, closer []int) []string {
 	return []string{
 		"Open and look at every frame in the task file's Frames table.",
 		"Before writing, look closer: run " + strings.Join(runs, ", then ") + ", one after another (every scene with an unseen or changing stretch, plus the first and last scenes for the hook and the end card). " +
-			"Each run prints every still's seconds and path; retake-video frames " + q + " <scene> --from <seconds> --to <seconds> does the same for one stretch of a scene. Open the stills inside the unseen and changing stretches and those of the hook and the end card; cite a still by its seconds. " +
+			"Each run lists its `stills`, each an exact frame with its seconds and path; retake-video frames " + q + " <scene> --from <seconds> --to <seconds> does the same for one stretch of a scene. Open the stills inside the unseen and changing stretches and those of the hook and the end card; cite a still by its seconds exactly as printed. " +
 			"For a move no still shows, retake-video clip " + q + " <scene> writes a silent MP4 (not citable).",
 		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look).",
 		"Write the draft breakdown to " + draft + ", describing only what the cited stills show.",
@@ -198,14 +226,23 @@ func (t Task) Markdown() string {
 	p("The summary must open with exactly this sentence, then one or two sentences of your own:\n\n")
 	p("    %s\n\n", t.Opening)
 
-	p("## Scenes\n\n| scene | start | end | opens with |\n|---|---|---|---|\n")
+	p("## Scenes\n\n")
+	p("Each scene after the first comes in by the measured kind of change: cut (one frame to the next), dissolve (through a plain ground), crossfade (one picture fading into the next), whip (a fast move onto the new picture) or push (a zoom or push into it). ")
+	p("The change runs from `from` to `to`, where the new picture has settled (the scene's start). ")
+	p("Describe each scene change by its kind, and cite the mid-change still for it: \"cut\" only where the table says cut.\n\n")
+	p("| scene | start | end | comes in by | from | to | mid-change still |\n|---|---|---|---|---|---|---|\n")
 	for _, s := range t.Scenes {
-		p("| %d | %s | %s | %s |\n", s.Index, secs(s.Start), secs(s.End), s.OpensWith)
+		if s.Transition == nil {
+			p("| %d | %s | %s | %s | | | |\n", s.Index, secs(s.Start), secs(s.End), s.OpensWith)
+			continue
+		}
+		tr := *s.Transition
+		p("| %d | %s | %s | %s | %s | %s | %s |\n", s.Index, secs(s.Start), secs(s.End), tr.Kind, secs(tr.From), secs(tr.To), t.midStill(tr))
 	}
 	p("\n")
 
 	p("## Frames\n\nThese are the frames you may cite (plus any you fetch with `retake-video frames`). ")
-	p("Look at every one. Cite a frame by its seconds, exactly as written here; `retake-video frames` prints the seconds and path of each still it writes.\n\n")
+	p("Look at every one. Every still is an exact frame: cite it by its seconds exactly as written here, never rounded; `retake-video frames` and `look` print the seconds and path of each still they write.\n\n")
 	p("| seconds | scene | file |\n|---|---|---|\n")
 	for _, f := range t.Frames {
 		p("| %s | %d | %s |\n", secs(f.Seconds), t.sceneOf(f.Seconds), f.Path)
@@ -214,12 +251,13 @@ func (t Task) Markdown() string {
 
 	p("## Measuring with look\n\n")
 	p("Stills are scaled down and the eye misjudges size and place on them: measure, don't guess. ")
-	p("`%s` writes the frame at `<seconds>` at full resolution and prints its path, the content's bounding box in %% of the frame, and its mean and dominant hex. ", lookCmd(quote(t.Film)))
+	p("`%s` writes the frame at `<seconds>` at full resolution, or the crop of it, and prints `seconds` (the exact frame's time), `path`, `width` and `height` (px of the image), `crop`, ", lookCmd(quote(t.Film)))
+	p("`content` (the box around what stands out from the crop's dominant colour: `x`, `y`, `w`, `h` in %% of the frame), `mean` and `dominant` (hex). ")
 	p("`--crop` takes the left, top, width and height of a region in %% of the frame (`--crop 30,40,40,20`) and measures inside it; `--grid` draws a labelled 10 %% grid. ")
-	p("Run it on the seconds of a still you cite. It prints the exact frame's `seconds`; that frame becomes citable at those seconds, so cite it as printed.\n\n")
-	p("- Every size, extent or position claim (fills, spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers. ")
-	p("Cap height: crop to a line of capitals; the bounding box's height is the cap height in %% of the frame.\n")
-	p("- Every hex for one element comes from `look --crop` on that element. The measured palette below describes the overall ground and mood, never one element.\n")
+	p("Run it on the seconds of a still you cite. The frame becomes citable at the `seconds` it prints: cite it as printed.\n\n")
+	p("- Every size, extent or position claim (fills, spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers from `content` (\"spans 36–64 %% of the width\" is `x` to `x`+`w`). ")
+	p("Cap height: crop around one line of capitals; `content.h` is the cap height in %% of the frame.\n")
+	p("- Every hex for one element comes from `look --crop` on that element: its `dominant` on a crop that holds mostly that element (for type, a crop inside a heavy stroke). The measured palette below describes the overall ground and mood, never one element.\n")
 	p("- Every quote of small text comes from a `look` crop on it. Keep every spelling exactly as on screen, unusual ones too (\"Let's goo!\").\n\n")
 
 	stretches := func(us []Unseen) {
@@ -243,10 +281,10 @@ func (t Task) Markdown() string {
 	}
 	p("## Changing stretches\n\n")
 	if len(t.Changing) == 0 {
-		p("None measured: no stretch where the picture keeps changing locally between two sampled frames.\n\n")
+		p("None measured: nowhere did things arrive on screen at more than one moment between two sampled frames.\n\n")
 	} else {
-		p("Between two sampled frames the picture keeps changing locally here: text typing on, a line or a small element arriving, a state that lasts a few frames. ")
-		p("The sampled frames may show it half done. Run `retake-video frames` on their scenes (step 2) and open the stills inside them.\n\n")
+		p("Between two sampled frames, things arrived on screen here at more than one moment: text typing on word by word, lines or items arriving one after another. ")
+		p("The sampled frames may show them half arrived. Run `retake-video frames` on their scenes (step 2) and open the stills inside them; quote and cite each text from the first still where it is complete.\n\n")
 		cs := make([]Unseen, len(t.Changing))
 		for i, c := range t.Changing {
 			cs[i] = Unseen{From: c.From, To: c.To, Scenes: c.Scenes}
@@ -294,7 +332,8 @@ func (t Task) Markdown() string {
 	p("Beats start on the scene changes in the table above. A content change within about 1 s before or after a scene change still starts its beat on the scene change; describe the lead-in in the neighbouring beat's `shot`. ")
 	p("A beat starts elsewhere only for a clear new purpose inside a long scene, and then on the time of a still you cite. ")
 	p("A beat may run across a scene change when the film's action carries across it. A still exactly on the edge between two beats belongs to the beat that starts there, and is never cited in both.\n")
-	p("- `beats[].shot`: framing, subject, motion, and how the beat's scene change happens, by the kind the Scenes table gives it: never write \"cut\" unless the table says cut, and give a dissolve or crossfade its from–to seconds and the pictures it leaves and lands on.\n")
+	p("- `beats[].shot`: framing, subject, motion, and how the scene changes, by the kind the Scenes table gives it: never write \"cut\" unless the table says cut, and give a dissolve or crossfade its from–to seconds and the pictures it leaves and lands on. ")
+	p("A change runs before the new scene's start, so describe it, citing its mid-change still, in the beat that ends there.\n")
 	p("- `beats[].purpose`: one of %s.\n", codeList(Purposes))
 	p("- `beats[].onScreenText`: every legible main text in that beat (headlines, prompts, card titles, notification lines) as a string, several joined with \"; \", or `null` when there is no text. ")
 	p("Cite each text at the first still where it can be read, and claim it no earlier. ")

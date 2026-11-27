@@ -22,9 +22,10 @@ type Sampled struct {
 	Changing []Changing        `json:"changing"`
 }
 
-// Changing is a stretch between two sampled frames (or a film end) where the
-// picture kept changing locally, showing something no sampled frame shows
-// (see analyze.ChangingStretches), and the scenes it overlaps.
+// Changing is a stretch between two sampled frames (or a film end) where
+// things arrived on screen at more than one moment, so a state there shows
+// in no sampled frame (see analyze.ChangingStretches), and the scenes it
+// overlaps.
 type Changing struct {
 	From   float64 `json:"from"`
 	To     float64 `json:"to"`

@@ -22,10 +22,11 @@ command again. Run `retake-video` commands one after another, never two at once.
    (`go install github.com/hoangvu12/retake-video@latest`) and stop; if ffmpeg is missing, `retake-video doctor`
    gives the install command.
    - `state: ready`: a checked breakdown already exists. Go to step 7.
-   - `state: needs-writing`: the film is prepared. The output gives the `task` file, the `draft` path, the sampled
-     `frames`, the `unseen` and `changing` stretches, the `scenes` with the kind of each scene change, the measured
-     `palette` and the `next` steps.
-2. Read the whole task file. Its format and rules are what `validate` checks.
+   - `state: needs-writing`: the film is prepared. The output is an overview: the `task` file, the `draft` path,
+     the `scenes` with each one's `transition`, the `unseen` and `changing` stretches, the `palette` and the `next`
+     steps. The sampled frames are listed in the task file.
+2. Read the whole task file. Its format and rules are what `validate` checks, and it lists every sampled frame
+   and each scene change with its kind and mid-change still.
 
 No posts.design login is needed. If a command says the login expired, tell your person they can run
 `retake-video login --cookie` in their own terminal, which reads the cookie from their clipboard; never ask for
@@ -37,14 +38,15 @@ Before you write anything, and before any helper starts, run `retake-video frame
 one after another:
 
 - every scene with an `unseen` stretch: no sampled frame falls inside it;
-- every scene with a `changing` stretch: between two sampled frames the picture keeps changing locally (text
-  typing on, a line arriving, a state that lasts a few frames), so the sampled frames may show it half done;
+- every scene with a `changing` stretch: between two sampled frames, things arrived on screen at more than one
+  moment (text typing on, lines or items arriving one after another), so the sampled frames may show them half
+  arrived;
 - the first scene (the hook) and the last scene (the end card).
 
-The task file's step 2 lists the exact commands. Each `frames` run writes stills a quarter second apart and prints
-every still's `seconds` and `path`; `frames <film> <scene> --from <seconds> --to <seconds>` does the same for one
-stretch of the scene only. Those
-stills join the frames you may cite, and you cite a still by its seconds.
+The task file's step 2 lists the exact commands. Each `frames` run writes stills about a quarter second apart and
+lists them under `stills`, each an exact frame with its `seconds` and `path`;
+`frames <film> <scene> --from <seconds> --to <seconds>` does the same for one stretch of the scene. Those stills
+join the frames you may cite. Cite every still by its seconds exactly as printed, never rounded.
 
 ## 3. Look
 
@@ -64,18 +66,25 @@ you can read comfortably yourself may stay with you, and so does a short film wi
 ### Measure with `look`
 
 Stills are scaled down, and the eye misjudges size and place on them. **Measure, don't guess.**
-`retake-video look <film> <seconds> [--crop x,y,w,h] [--grid]` writes the frame at `<seconds>` at full resolution
-and prints its path, the content's bounding box in % of the frame, and its mean and dominant hex. `--crop` takes
-the left, top, width and height of a region in % of the frame (`--crop 30,40,40,20`) and measures inside it.
-`--grid` draws a labelled 10 % grid on the image. Run it on the seconds of a still you cite. It prints the exact
-frame's `seconds`; that frame becomes citable at those seconds, so cite it as printed.
+`retake-video look <film> <seconds> [--crop x,y,w,h] [--grid]` writes the frame at `<seconds>` at full resolution,
+or a crop of it, and prints:
+
+- `seconds`: the exact frame's time. The frame becomes citable there: cite it as printed.
+- `path`, `width`, `height`: the image and its size in px. Open it to see what you measured.
+- `crop`: the region you asked for. `--crop` takes its left, top, width and height in % of the frame
+  (`--crop 30,40,40,20`).
+- `content`: the box around what stands out from the crop's dominant colour, `x`, `y`, `w`, `h` in % of the frame.
+- `mean` and `dominant`: the crop's hex colours.
+
+`--grid` draws a labelled 10 % grid on the image. Run `look` on the seconds of a still you cite.
 
 - **Size, extent and position:** every claim that something fills, spans, sits above centre, moved down or is
   N % tall comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured
-  numbers ("the rocket spans 36–64 % of the width"). Type size is cap height: crop to a line of capitals; the
-  bounding box's height is the cap height in % of the frame.
-- **Colour of one element:** its hex comes from `look --crop` on that element on the cited frame. The film's
-  `palette` describes the overall ground and mood, never one element.
+  numbers: "the rocket spans 36–64 % of the width" is `content.x` to `content.x + content.w`. Type size is cap
+  height: crop around one line of capitals, and `content.h` is the cap height in % of the frame.
+- **Colour of one element:** its hex is the `dominant` of a `look` crop that holds mostly that element (for type,
+  a crop inside a heavy stroke) on the cited frame. The film's `palette` describes the overall ground and mood,
+  never one element.
 - **Small text:** quote it from a `look` crop on it. Keep every spelling exactly as on screen, unusual ones too
   ("Let's goo!").
 
@@ -97,9 +106,12 @@ it. Aim for posts.design's standard:
   - A beat may run across a scene change when the film's action carries across it.
   - A still exactly on the edge between two beats belongs to the beat that starts there, and is never cited in
     both.
-- **Scene changes:** describe each one by the `kind` the scene list gives it (cut, dissolve, crossfade, whip,
-  push), citing the still sampled mid-change. "Cut" is the word only where the list says cut. A dissolve or
-  crossfade gives its from–to seconds and the pictures it leaves and lands on.
+- **Scene changes:** describe each one by the `kind` the task file's Scenes table gives it (cut, dissolve,
+  crossfade, whip, push), citing its mid-change still. "Cut" is the word only where the table says cut. A
+  dissolve or crossfade gives its `from`–`to` seconds and the pictures it leaves and lands on. The change runs
+  before the scene's start (`to`), so its mid-change still sits in the previous scene's last beat: describe the
+  change there. When the mid-change still looks unlike its kind, keep the measured kind, say what the still shows
+  beside it, and add the mismatch to `uncertainty`.
 - **Exact on-screen text:** every legible main text (headlines, prompts, card titles, notification lines) goes
   in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
   first still where it can be read; when that is after the beat starts, the `shot` says when it lands, and nothing

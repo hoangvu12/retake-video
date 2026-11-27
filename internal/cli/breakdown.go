@@ -52,8 +52,9 @@ type prepareResult struct {
 	SampledFrames  int         `json:"sampledFrames"`
 	Frames         []bd.Frame  `json:"frames"` // absolute paths
 	Unseen         []bd.Unseen `json:"unseen"`
-	// Changing lists the stretches between sampled frames where the picture
-	// kept changing locally (see analyze.ChangingStretches).
+	// Changing lists the stretches between sampled frames where things
+	// arrived on screen at more than one moment (see
+	// analyze.ChangingStretches).
 	Changing   []bd.Changing `json:"changing"`
 	SceneCount int           `json:"sceneCount"`
 	Scenes     []sceneItem   `json:"scenes"`
@@ -221,7 +222,11 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		}
 	}
 	for _, s := range res.Scenes {
-		task.Scenes = append(task.Scenes, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith})
+		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith}
+		if tr := s.Transition; tr != nil {
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To}
+		}
+		task.Scenes = append(task.Scenes, sc)
 	}
 	if err := store.WriteFile(res.Task, []byte(task.Markdown())); err != nil {
 		return nil, err
