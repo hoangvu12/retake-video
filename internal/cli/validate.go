@@ -52,7 +52,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	checked := film.Path(bd.CheckedFile)
-	q := bd.NextSteps(filmArg(film), draftPath, nil)
+	q := bd.NextSteps(filmArg(film), draftPath, 0, nil)
 
 	draft, problems := bd.Validate(raw, ms.rules)
 	warnings := bd.Warnings(draft, ms.rules)
@@ -140,6 +140,13 @@ func measured(film store.Film) (filmMeasures, error) {
 	}
 	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
+	}
+	if from, to, ok := m.EndHold(scenes); ok {
+		fm.rules.EndHold = &bd.Hold{From: from, To: to}
+	}
+	for _, s := range scenes[min(1, len(scenes)):] {
+		fm.rules.SceneChanges = append(fm.rules.SceneChanges, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith,
+			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence}})
 	}
 	return fm, nil
 }

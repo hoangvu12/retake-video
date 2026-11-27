@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hoangvu12/retake-video/internal/testkit"
@@ -17,14 +18,32 @@ type boxOut struct {
 }
 
 type lookOut struct {
-	Seconds  float64 `json:"seconds"`
-	Path     string  `json:"path"`
-	Width    int     `json:"width"`
-	Height   int     `json:"height"`
-	Crop     *boxOut `json:"crop"`
-	Content  *boxOut `json:"content"`
-	Mean     string  `json:"mean"`
-	Dominant string  `json:"dominant"`
+	Seconds  float64     `json:"seconds"`
+	Path     string      `json:"path"`
+	Width    int         `json:"width"`
+	Height   int         `json:"height"`
+	Crop     *boxOut     `json:"crop"`
+	Content  *contentOut `json:"content"`
+	Mean     string      `json:"mean"`
+	Dominant string      `json:"dominant"`
+}
+
+// contentOut is look's content box; w and h are null when it is clipped.
+type contentOut struct {
+	X       float64  `json:"x"`
+	Y       float64  `json:"y"`
+	W       *float64 `json:"w"`
+	H       *float64 `json:"h"`
+	Clipped bool     `json:"clipped"`
+	Note    string   `json:"note"`
+}
+
+// box is the content box when it is whole (not clipped, with its size).
+func (c *contentOut) box() *boxOut {
+	if c == nil || c.Clipped || c.W == nil || c.H == nil {
+		return nil
+	}
+	return &boxOut{c.X, c.Y, *c.W, *c.H}
 }
 
 // hexNear says whether #rrggbb is within tol of want in every channel.
@@ -99,26 +118,37 @@ func TestLookMeasuresTheContentBoxAndTheColours(t *testing.T) {
 	if whole.Crop != nil {
 		t.Errorf("crop %+v, want none", whole.Crop)
 	}
-	if !boxNear(whole.Content, boxOut{0, 0, 50, 50}, 1.5) {
+	if !boxNear(whole.Content.box(), boxOut{0, 0, 50, 50}, 1.5) {
 		t.Errorf("content %+v, want the white box at 0,0 50x50 %%", whole.Content)
 	}
 	if !hexNear(t, whole.Dominant, blue, 8) || !hexNear(t, whole.Mean, mix, 8) {
 		t.Errorf("dominant %s, mean %s; want about #2050c0 and the 3:1 mix of blue and white", whole.Dominant, whole.Mean)
 	}
 
-	crop := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "25,25,50,50")
-	if !boxNear(crop.Crop, boxOut{25, 25, 50, 50}, 0.01) {
-		t.Errorf("crop %+v, want 25,25 50x50", crop.Crop)
+	crop := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "0,0,75,75")
+	if !boxNear(crop.Crop, boxOut{0, 0, 75, 75}, 0.01) {
+		t.Errorf("crop %+v, want 0,0 75x75", crop.Crop)
 	}
-	if b := decodeJPEG(t, crop.Path).Bounds(); b.Dx() != 160 || b.Dy() != 90 || crop.Width != 160 || crop.Height != 90 {
-		t.Errorf("crop still %dx%d (says %dx%d), want 160x90", b.Dx(), b.Dy(), crop.Width, crop.Height)
+	if b := decodeJPEG(t, crop.Path).Bounds(); b.Dx() != 240 || b.Dy() != 135 || crop.Width != 240 || crop.Height != 135 {
+		t.Errorf("crop still %dx%d (says %dx%d), want 240x135", b.Dx(), b.Dy(), crop.Width, crop.Height)
 	}
-	// In % of the frame, not of the crop.
-	if !boxNear(crop.Content, boxOut{25, 25, 25, 25}, 1.5) {
-		t.Errorf("content %+v, want the box's corner at 25,25 25x25 %% of the frame", crop.Content)
+	// The box meets the crop only at the frame's own edges: it is whole.
+	if !boxNear(crop.Content.box(), boxOut{0, 0, 50, 50}, 1.5) {
+		t.Errorf("content %+v, want the whole white box at 0,0 50x50 %% of the frame", crop.Content)
 	}
 	if crop.Path == whole.Path {
 		t.Errorf("a crop overwrote the whole frame's still %s", whole.Path)
+	}
+
+	// A crop cutting through the box: the content runs into the crop's top
+	// and left edges, so its size is unknown and the crop should be wider.
+	cut := testkit.JSON[lookOut](e, "look", path, "4", "--crop", "25,25,50,50")
+	if c := cut.Content; c == nil || !c.Clipped || c.W != nil || c.H != nil || !strings.Contains(c.Note, "widen") ||
+		!strings.Contains(c.Note, "left") || !strings.Contains(c.Note, "top") || strings.Contains(c.Note, "right") {
+		t.Errorf("content %+v, want clipped with null w and h and a note to widen the crop at its left and top", c)
+	}
+	if c := cut.Content; c != nil && (!near(c.X, 25, 1.5) || !near(c.Y, 25, 1.5)) {
+		t.Errorf("clipped content at %.2f,%.2f, want the crop's corner 25,25", c.X, c.Y)
 	}
 
 	plain := testkit.JSON[lookOut](e, "look", path, "3.5", "--crop", "60,60,20,20")

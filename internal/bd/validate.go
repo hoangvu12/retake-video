@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Problem is one thing wrong with a draft, at a place an agent can find:
@@ -25,7 +28,16 @@ type Rules struct {
 	Opening  string    // the summary's measured first sentence
 	Frames   []float64 // every citable frame time: sampled and requested
 	Scenes   int       // the measured scene count
+	// EndHold is where the film's last picture holds still for a second or
+	// more (nil: it doesn't), for the end card warning.
+	EndHold *Hold
+	// SceneChanges are the measured scenes after the first, each with how
+	// it comes in, for the uncertain transition warning.
+	SceneChanges []Scene
 }
+
+// Hold is a stretch where the picture stands still.
+type Hold struct{ From, To float64 }
 
 // BeatsPerScene is how many beats per measured scene a draft may have before
 // validate warns that its beats are finer than scene-level units of purpose.
@@ -40,7 +52,120 @@ func Warnings(d Draft, r Rules) []Problem {
 				"Merge neighbouring beats that serve the same purpose and describe their sub-moments in the merged beat's shot.",
 			n, r.Scenes, BeatsPerScene)})
 	}
+	ws = append(ws, typeSizes(d)...)
+	if h := r.EndHold; h != nil && !d.Breakdown.EndCard.Present {
+		ws = append(ws, Problem{Path: "breakdown.endCard.present", Message: fmt.Sprintf(
+			"is false, but the film's last picture holds still from %s to %s s (%.1f s), which usually means an end card: a logo, name or line held as the sign-off. "+
+				"Look at the stills there: if it is one, set present to true and describe it; if not, say in the description what the held picture is.",
+			secs(h.From), secs(h.To), h.To-h.From)})
+	}
+	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
 	return ws
+}
+
+// TypeSizes is the most sizes the type treatment is asked for: one per
+// distinct line of on-screen text up to this many.
+const TypeSizes = 3
+
+// sizeFigure is a figure in %, such as "6.2 %" or "12%".
+var sizeFigure = regexp.MustCompile(`\d+(?:[.,]\d+)?\s*%`)
+
+// typeSizes warns when the type treatment gives fewer sizes (figures in %)
+// than the film has distinct lines of on-screen text, up to TypeSizes.
+func typeSizes(d Draft) []Problem {
+	var lines []string
+	for _, b := range d.Breakdown.Beats {
+		if b.OnScreenText == nil {
+			continue
+		}
+		for _, l := range strings.Split(*b.OnScreenText, "; ") {
+			if l = strings.TrimSpace(l); l != "" && !slices.Contains(lines, l) {
+				lines = append(lines, l)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	var sizes []string
+	for _, f := range sizeFigure.FindAllString(d.Breakdown.TypeTreatment.Description, -1) {
+		if f = strings.ReplaceAll(f, " ", ""); !slices.Contains(sizes, f) {
+			sizes = append(sizes, f)
+		}
+	}
+	const how = "the cap height of each kind of text as a %% of the frame's height, measured with look --crop around one line of capitals on a cited still (content.h), e.g. \"cap height 6.2 %% of the height\""
+	switch need := min(len(lines), TypeSizes); {
+	case len(sizes) == 0:
+		return []Problem{{Path: "breakdown.typeTreatment.description", Message: fmt.Sprintf(
+			"gives no size for the %s of on-screen text: give "+how+".", plural(len(lines), "distinct line"))}}
+	case len(sizes) < need:
+		return []Problem{{Path: "breakdown.typeTreatment.description", Message: fmt.Sprintf(
+			"gives %s for %s of on-screen text: give "+how+", for up to %d kinds.", plural(len(sizes), "size"), plural(len(lines), "distinct line"), TypeSizes)}}
+	}
+	return nil
+}
+
+// transitionWords name kinds of transition; a sentence with one describes a
+// scene change as that kind.
+var transitionWords = []string{"cut", "cuts", "whip", "whips", "push", "pushes", "pull", "pulls", "slide", "slides",
+	"crossfade", "crossfades", "cross", "dissolve", "dissolves", "fade", "fades", "wipe", "wipes", "zoom", "zooms"}
+
+// uncertainKinds warns when a beat around a scene change whose kind is
+// uncertain (confidence under SureKind) names a kind of transition in a
+// sentence that doesn't say "uncertain", unless an uncertainty entry names a
+// time in the change.
+func uncertainKinds(d Draft, changes []Scene) []Problem {
+	ws := []Problem{}
+	for _, sc := range changes {
+		tr := sc.Transition
+		if tr == nil || tr.Confidence >= SureKind {
+			continue
+		}
+		lo, hi := tr.From-0.5, tr.To+0.5
+		if slices.ContainsFunc(d.Breakdown.Uncertainty, func(u string) bool { return namesTime(u, lo, hi) }) {
+			continue
+		}
+		for i, b := range d.Breakdown.Beats {
+			if b.EndSeconds <= lo || b.StartSeconds >= hi {
+				continue
+			}
+			for _, s := range Sentences(b.Shot) {
+				w := transitionWord(s)
+				if w == "" || strings.Contains(strings.ToLower(s), "uncertain") {
+					continue
+				}
+				ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.beats[%d].shot", i), Message: fmt.Sprintf(
+					"calls a scene change a %q, but scene %d comes in by a measured %s with confidence %.2f, under %.1f: its kind is uncertain. "+
+						"Say it is uncertain in the shot, or add an uncertainty entry naming its time (%s–%s s), and describe what the mid-change still shows.",
+					w, sc.Index, tr.Kind, tr.Confidence, SureKind, secs(tr.From), secs(tr.To))})
+				break
+			}
+		}
+	}
+	return ws
+}
+
+func transitionWord(s string) string {
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if slices.Contains(transitionWords, w) {
+			return w
+		}
+	}
+	return ""
+}
+
+// decimal is a number with a fractional part, as times are written.
+var decimal = regexp.MustCompile(`\d+\.\d+`)
+
+// namesTime says whether text names a time (a number with decimals) within
+// lo..hi seconds.
+func namesTime(text string, lo, hi float64) bool {
+	for _, n := range decimal.FindAllString(text, -1) {
+		if v, err := strconv.ParseFloat(n, 64); err == nil && v >= lo && v <= hi {
+			return true
+		}
+	}
+	return false
 }
 
 // measuredKeys are the parts the CLI fills in; a draft must leave them out.

@@ -132,13 +132,17 @@ const (
 	OpensTransition = "transition"
 )
 
-// Transition kinds: how a scene after the first comes in.
+// Transition kinds: how a scene after the first comes in (see
+// transitions.go for the evidence each needs).
 const (
-	KindCut       = "cut"       // one frame to the next
+	KindCut       = "cut"       // one frame to the next, also inside a move
 	KindDissolve  = "dissolve"  // through a plain ground (or fading to one)
-	KindCrossfade = "crossfade" // one picture fading into the next
-	KindWhip      = "whip"      // a fast move (slide, streak) onto the new picture
-	KindPush      = "push"      // a zoom or push into the new picture
+	KindCrossfade = "crossfade" // a double image: one picture fading into the next
+	KindWhip      = "whip"      // a move with strong directional motion blur
+	KindPush      = "push"      // the picture scales up, carried through: a push-in
+	KindPull      = "pull"      // the picture scales down, carried through: a pull-back
+	KindSlide     = "slide"     // the picture moves one way, carried through, unblurred
+	KindChange    = "change"    // none of these is well supported
 )
 
 // Scene is one stretch of the film between two boundaries.
@@ -152,6 +156,10 @@ type Scene struct {
 	// has settled; From is where the change began (Start for a cut).
 	Kind     string
 	From, To float64
+	// Confidence (0..1) is how well the measurements support Kind, and
+	// Evidence says what they show.
+	Confidence float64
+	Evidence   string
 	// first is the analysis frame where the change began.
 	first int
 }
@@ -621,160 +629,34 @@ func (m *Measure) fold(bs []boundary) []Scene {
 			break scan
 		}
 	}
+	// How each change comes in. A cut found inside a move moves its
+	// boundary to the cut, so classify in order before building scenes.
+	chs := make([]change, len(bs))
+	for i := range bs {
+		prev := 0
+		if i > 0 {
+			prev = bs[i-1].frame
+		}
+		chs[i] = m.transition(&bs[i], prev, minLen)
+	}
 	var out []Scene
 	start, opens := 0, OpensStart
-	kind, from := "", 0
+	var ch change
 	for i := 0; i <= len(bs); i++ {
 		end := n
 		if i < len(bs) {
 			end = bs[i].frame
 		}
 		out = append(out, Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens,
-			Kind: kind, From: float64(from) / fps, To: float64(start) / fps, first: from})
+			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from})
 		if i < len(bs) {
-			prev := 0
-			if i > 0 {
-				prev = bs[i-1].frame
-			}
-			start, opens = bs[i].frame, OpensTransition
-			kind, from = m.transition(bs[i], prev)
+			start, opens, ch = bs[i].frame, OpensTransition, chs[i]
 			if bs[i].hard {
 				opens = OpensCut
 			}
 		}
 	}
 	return out
-}
-
-// Telling transitions apart (ours). A transition began where the picture
-// started changing faster than the shot did before it, by fromShare of the
-// way from that rate to the transition's own median rate (whole luma change
-// per frame), looking back from where it was found to start, at most
-// burstMaxSeconds before it settles and no further than the scene before it
-// began. One that passes through a plain ground is a dissolve, begun where
-// the picture's spread (see spread) started falling by fadeStep or more a
-// frame. Otherwise it is a push when its frames scale the picture by
-// pushScale or more in all (chained frame to frame) while shifting it by
-// under pushShift 32x18 px per unit of log scale (a push-in or pull-back,
-// not a whip that streaks past); a crossfade when its frames are mixes of
-// the pictures either side (the median frame left over after the best mix
-// of the two is under crossResidue of their distance); else a whip.
-// Measured: Stampede's push-in at 15.25 s scales 2.7 and shifts 9.7 px, its
-// whip at 7.04 s 2.5 and 44 px; Codex's pull-backs 1.4-1.5 and 5-8 px, its
-// blurred crossfade at 35.3 s 1.3 and 13 px.
-const (
-	fromShare    = 0.5
-	fadeStep     = 1.0
-	crossResidue = 0.3
-	pushScale    = 1.25
-	pushShift    = 24.0
-)
-
-// transition returns how the change at boundary b comes in (a Kind* value)
-// and the frame where it began; prev is the frame the scene before it
-// starts at.
-func (m *Measure) transition(b boundary, prev int) (string, int) {
-	if b.hard {
-		return KindCut, b.frame
-	}
-	w := m.Whole
-	from := max(prev+1, min(b.first, b.frame-1))
-	// The shot's own motion before the change, half a second to a second
-	// before where it was found to start.
-	ctx := int(math.Round(burstContext * m.FPS))
-	bg := settleCalm
-	if lo, hi := max(prev, from-1-ctx), max(prev, from-1-ctx/2); hi > lo {
-		bg = max(bg, median(w[lo:hi]))
-	}
-	level := max(settleCalm, bg+fromShare*(median(w[from-1:b.frame])-bg))
-	limit := max(prev+1, b.frame-int(math.Round(burstMaxSeconds*m.FPS)))
-	for from > limit && w[from-2] > level {
-		from--
-	}
-	ground := -1 // the first plain frame of the change
-	for f := min(from, b.first); f <= b.frame && ground < 0; f++ {
-		if m.plain(f) {
-			ground = f
-		}
-	}
-	if b.blank && ground < 0 {
-		ground = b.frame
-	}
-	if b.dip || ground >= 0 {
-		// It began where the picture started fading to the ground: its
-		// spread falling frame by frame (a drifting camera keeps it level).
-		if ground < 0 {
-			ground = from
-		}
-		from = ground
-		for from > limit && m.spread(from-1) > m.spread(from)+fadeStep {
-			from--
-		}
-		return KindDissolve, from
-	}
-	if b.frame-from < 2 {
-		return KindCut, b.frame
-	}
-	scale, shift := m.motionOver(from-1, b.frame)
-	switch {
-	case scale >= pushScale && shift <= pushShift*math.Log(scale):
-		return KindPush, from
-	case m.mixes(from-1, b.frame):
-		return KindCrossfade, from
-	}
-	return KindWhip, from
-}
-
-// mixes says whether the frames between a and b are mixes of frames a and
-// b (see crossResidue), judged on the median frame.
-func (m *Measure) mixes(a, b int) bool {
-	A, B := m.channels(m.clamp(a), false), m.channels(m.clamp(b), false)
-	d := 0.0
-	for p := range A {
-		d += math.Abs(A[p] - B[p])
-	}
-	d /= float64(len(A))
-	if d == 0 {
-		return true
-	}
-	var left []float64
-	for j := a + 1; j < b; j++ {
-		X := m.channels(m.clamp(j), false)
-		num, den := 0.0, 0.0
-		for p := range X {
-			num += (X[p] - B[p]) * (A[p] - B[p])
-			den += (A[p] - B[p]) * (A[p] - B[p])
-		}
-		al := 0.0
-		if den > 0 {
-			al = max(0, min(1, num/den))
-		}
-		r := 0.0
-		for p := range X {
-			r += math.Abs(X[p] - (al*A[p] + (1-al)*B[p]))
-		}
-		left = append(left, r/float64(len(X))/d)
-	}
-	return len(left) > 0 && median(left) < crossResidue
-}
-
-// motionOver is how the picture moves from frame a to frame b, chaining the
-// best scale-and-shift between each frame and the next: how much it scales
-// in all (1 or more, growing or shrinking alike), and how far it shifts in
-// all (32x18 px, summed step by step).
-func (m *Measure) motionOver(a, b int) (scale, shift float64) {
-	a, b = m.clamp(a), m.clamp(b)
-	logS := 0.0
-	prev := m.channels(a, true)
-	for f := a + 1; f <= b; f++ {
-		next := m.channels(f, true)
-		step, _ := search(prev, next, xform{1, 0, 0}, moveStepScale, moveStepX, moveStepY, 1, 1, 0.5)
-		step, _ = search(prev, next, step, moveStepScale/4, 1, 1, 0.25, 1, 0.5)
-		logS += math.Log(step.s)
-		shift += math.Hypot(step.dx, step.dy)
-		prev = next
-	}
-	return math.Exp(math.Abs(logS)), shift
 }
 
 func frames(bs []boundary) []int {

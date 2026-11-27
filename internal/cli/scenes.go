@@ -46,24 +46,31 @@ type sceneItem struct {
 	OpensWith string  `json:"opensWith"`
 	// Transition is how the scene comes in; null for the first scene.
 	Transition *transition `json:"transition"`
-	Stills     []still     `json:"stills"`
-	Beats      []any       `json:"beats"`
+	// Camera is the camera's measured motion over the scene, end to end
+	// (see analyze.Camera).
+	Camera []analyze.CameraMove `json:"camera"`
+	Stills []still              `json:"stills"`
+	Beats  []any                `json:"beats"`
 }
 
-// transition is how a scene comes in: kind is cut, dissolve (through a
-// plain ground), crossfade, whip or push; from is where the change begins,
-// to where the new picture has settled (the scene's start).
+// transition is how a scene comes in: kind is one of analyze's Kind*
+// values (cut, dissolve, crossfade, whip, push, pull, slide, or change when
+// no kind is well supported); from is where the change begins, to where the
+// new picture has settled (the scene's start); confidence (0..1) is how
+// well the measurements support the kind and evidence says what they show.
 type transition struct {
-	Kind string  `json:"kind"`
-	From float64 `json:"from"`
-	To   float64 `json:"to"`
+	Kind       string  `json:"kind"`
+	From       float64 `json:"from"`
+	To         float64 `json:"to"`
+	Confidence float64 `json:"confidence"`
+	Evidence   string  `json:"evidence"`
 }
 
 func transitionOf(s analyze.Scene) *transition {
 	if s.Kind == "" {
 		return nil
 	}
-	return &transition{Kind: s.Kind, From: round(s.From, 3), To: round(s.To, 3)}
+	return &transition{Kind: s.Kind, From: round(s.From, 3), To: round(s.To, 3), Confidence: round(s.Confidence, 2), Evidence: s.Evidence}
 }
 
 type scenesResult struct {
@@ -119,7 +126,7 @@ func runScenes(c *Ctx, args []string) (any, error) {
 	if ok && rec.StillsThere(film) {
 		frames = absFrames(film, rec.Frames)
 	}
-	res.Scenes = sceneItems(m.Scenes(), frames)
+	res.Scenes = sceneItems(m, m.Scenes(), frames)
 	for i := range res.Scenes {
 		if checked != nil {
 			for _, b := range checked.BeatsOver(res.Scenes[i].Start, res.Scenes[i].End) {
@@ -132,13 +139,13 @@ func runScenes(c *Ctx, args []string) (any, error) {
 }
 
 // sceneItems lists scenes as posts.design does, each with the frames that
-// fall in it as its stills.
-func sceneItems(scenes []analyze.Scene, frames []bd.Frame) []sceneItem {
+// fall in it as its stills, and the camera's motion over it.
+func sceneItems(m *analyze.Measure, scenes []analyze.Scene, frames []bd.Frame) []sceneItem {
 	items := []sceneItem{}
-	for _, s := range scenes {
+	for i, s := range scenes {
 		item := sceneItem{
 			Index: s.Index, Start: round(s.Start, 3), End: round(s.End, 3), Seconds: round(s.End-s.Start, 2),
-			OpensWith: s.OpensWith, Transition: transitionOf(s), Stills: []still{}, Beats: []any{},
+			OpensWith: s.OpensWith, Transition: transitionOf(s), Camera: m.Camera(scenes, i), Stills: []still{}, Beats: []any{},
 		}
 		for _, fr := range frames {
 			if fr.Seconds >= item.Start-0.0005 && fr.Seconds < item.End-0.0005 {

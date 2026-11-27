@@ -16,6 +16,10 @@
 //	                 a sampled frame already shows is not written again)
 //	  look/<seconds>[_crop-<x>-<y>-<w>-<h>][_grid].jpg
 //	                 full-resolution stills (or crops) from `look`
+//	  look.json      the record of the look images, so a claim citing a
+//	                 time names each (see looks.go), stamped with the
+//	                 source's fingerprint; look.json.lock exists while a
+//	                 process is adding to it
 //	  requested.json the record of those stills, which count as seen frames
 //	                 (see requested.go), stamped with the source's
 //	                 fingerprint; requested.json.lock exists while a process
@@ -39,8 +43,9 @@
 //	                 analyze/sound.go for the section's fields)
 //	  task.md        the task file the agent writes its draft from
 //	  draft.json     the agent's draft (breakdown, acts, model)
-//	  claims.md      the agent's list of the draft's claims with their
-//	                 stills, for the blind re-check (the CLI never reads it)
+//	  claims.md      the draft's claims, one per sentence, with the stills
+//	                 each cites and the measured scene changes, written by
+//	                 `claims` for the blind re-check (the CLI never reads it)
 //	  breakdown.json the checked breakdown: the draft completed with the
 //	                 measured parts by `validate` on a pass. It stands only
 //	                 while it is newer than draft.json and sampled.json and

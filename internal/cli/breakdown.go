@@ -90,12 +90,13 @@ type compactResult struct {
 
 // compactScene is a scene with the number of frames sampled in it.
 type compactScene struct {
-	Index      int         `json:"index"`
-	Start      float64     `json:"start"`
-	End        float64     `json:"end"`
-	OpensWith  string      `json:"opensWith"`
-	Transition *transition `json:"transition"`
-	Frames     int         `json:"frames"`
+	Index      int                  `json:"index"`
+	Start      float64              `json:"start"`
+	End        float64              `json:"end"`
+	OpensWith  string               `json:"opensWith"`
+	Transition *transition          `json:"transition"`
+	Camera     []analyze.CameraMove `json:"camera"`
+	Frames     int                  `json:"frames"`
 }
 
 // soundSummary is the measured sound without the hit list and method.
@@ -118,7 +119,7 @@ func (p prepareResult) compact() compactResult {
 	}
 	for _, s := range p.Scenes {
 		out.Scenes = append(out.Scenes, compactScene{Index: s.Index, Start: s.Start, End: s.End,
-			OpensWith: s.OpensWith, Transition: s.Transition, Frames: len(s.Stills)})
+			OpensWith: s.OpensWith, Transition: s.Transition, Camera: s.Camera, Frames: len(s.Stills)})
 	}
 	if s := p.Sound; s != nil {
 		out.Sound = soundSummary{HasAudio: s.HasAudio, Note: s.Note, IntegratedLoudnessLUFS: s.IntegratedLoudnessLUFS,
@@ -206,9 +207,8 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		SceneCount:     len(scenes),
 		Sound:          sound,
 		Palette:        m.Palette(scenes),
-		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile), bd.CloserScenes(len(scenes), rec.Unseen, rec.Changing)),
 	}
-	res.Scenes = sceneItems(scenes, res.Frames)
+	res.Scenes = sceneItems(m, scenes, res.Frames)
 	task := bd.Task{
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
@@ -222,12 +222,13 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		}
 	}
 	for _, s := range res.Scenes {
-		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith}
+		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
 		if tr := s.Transition; tr != nil {
-			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To}
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence}
 		}
 		task.Scenes = append(task.Scenes, sc)
 	}
+	res.Next = bd.NextSteps(task.Film, res.Draft, task.Duration, bd.CloserLooks(task.Duration, task.Scenes, res.Unseen, rec.Changing))
 	if err := store.WriteFile(res.Task, []byte(task.Markdown())); err != nil {
 		return nil, err
 	}

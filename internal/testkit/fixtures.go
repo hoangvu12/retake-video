@@ -28,11 +28,22 @@ type Film struct {
 	Cuts []float64
 	// Fades are cross-fade transitions from one picture to another.
 	Fades []Span
-	// Whips are fast moves from one picture to the next (the new picture
-	// slides in over a few frames); the new picture has settled at To.
+	// Whips are fast moves from one picture to the next with strong motion
+	// blur along the move; the new picture has settled at To.
 	Whips []Span
+	// Slides are moves from one picture to the next with no blur (the new
+	// picture slides in over a few frames); it has settled at To.
+	Slides []Span
 	// Pushes are zooms into the next picture; it has settled at To.
 	Pushes []Span
+	// Pulls are pull-backs onto the next picture; it has settled at To.
+	Pulls []Span
+	// Wipes are changes from one picture to the next that no kind of
+	// transition describes (a radial wipe); the new picture is in at To.
+	Wipes []Span
+	// MoveCuts are cuts inside a camera move: part of the picture changes in
+	// one frame while the move runs on. They are also in Cuts.
+	MoveCuts []float64
 	// Blackouts are cuts to black held to the end or for over half a
 	// second, where what goes away is too small for a cut's frame change.
 	// They are scene changes that open with a cut.
@@ -130,14 +141,33 @@ var (
 		audio: steady(6),
 	}
 	// FilmWhip: a panning shot of the moving pattern whips (slides out to the
-	// left) over 0.3 s into panning bars, settled at 3.3 s. Both shots keep
-	// moving, as in launch films, so the pictures either side never hold
-	// still.
+	// left, smeared along the move by strong horizontal motion blur) over
+	// 0.3 s into panning bars, settled at 3.3 s. Both shots keep moving, as in
+	// launch films, so the pictures either side never hold still.
 	FilmWhip = Film{
 		Name: "whip", Duration: 6, FPS: 25, HasAudio: true,
 		Whips: []Span{{3, 3.3}},
 		video: src(moving, 3.3) + ",scroll=h=0.02[x];" + src(bars, 3.3) + ",scroll=h=0.02[y];" +
+			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3,avgblur=sizeX=24:sizeY=1:enable='between(t,3.01,3.27)'[v]",
+		audio: steady(6),
+	}
+	// FilmSlide: the same move as FilmWhip with no blur: the panning moving
+	// pattern slides out to the left over 0.3 s as panning bars slide in,
+	// settled at 3.3 s (as Codex's phone sliding up).
+	FilmSlide = Film{
+		Name: "slide", Duration: 6, FPS: 25, HasAudio: true,
+		Slides: []Span{{3, 3.3}},
+		video: src(moving, 3.3) + ",scroll=h=0.02[x];" + src(bars, 3.3) + ",scroll=h=0.02[y];" +
 			"[x][y]xfade=transition=slideleft:duration=0.3:offset=3[v]",
+		audio: steady(6),
+	}
+	// FilmRadial: still bars give way to the moving pattern by a radial
+	// (clock) wipe over 2.6-3.0 s: no move, blur, blend or plain ground
+	// explains it, so its kind is uncertain. It ends moving.
+	FilmRadial = Film{
+		Name: "radial", Duration: 6, FPS: 25, HasAudio: true,
+		Wipes: []Span{{2.6, 3}},
+		video: src(bars, 3) + "[x];" + src(moving, 3.4) + "[y];[x][y]xfade=transition=radial:duration=0.4:offset=2.6[v]",
 		audio: steady(6),
 	}
 	// FilmPush: the camera pushes fast into a still wall of cards (zooming
@@ -150,6 +180,37 @@ var (
 		video: wall("p", 100) + ",zoompan=d=1:s=320x180:fps=25:z='1.2+2.4*" + ease(3, 3.5) + "'" +
 			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2',trim=duration=3.5[x];" + src(bars, 2.8) + ",negate[y];" +
 			"[x][y]xfade=transition=fade:duration=0.3:offset=3.2[v]",
+		audio: steady(6),
+	}
+	// FilmPull: the camera pulls back fast from a still wall of cards
+	// (zooming 3.6x to 1.2x over 3.0-3.5 s) and over its last 0.3 s gives way
+	// to still negated bars, settled at 3.5 s (a pull-back onto the next
+	// picture, as Codex's at 15.3 s).
+	FilmPull = Film{
+		Name: "pull", Duration: 6, FPS: 25, HasAudio: true,
+		Pulls: []Span{{3, 3.5}},
+		video: wall("p", 100) + ",zoompan=d=1:s=320x180:fps=25:z='3.6-2.4*" + ease(3, 3.5) + "'" +
+			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2',trim=duration=3.5[x];" + src(bars, 2.8) + ",negate[y];" +
+			"[x][y]xfade=transition=fade:duration=0.3:offset=3.2[v]",
+		audio: steady(6),
+	}
+	// FilmCutInMove: the camera pulls back over the wall of cards (2.2x to
+	// 1.1x over 2.6-3.8 s) and, half way, at 3.2 s, the middle of the picture
+	// cuts to another one (a card of its own) while the pull-back runs on:
+	// a cut inside a move, under half the frame (as Codex's phone screen
+	// swapping mid pull-back at 40.67 s).
+	FilmCutInMove = Film{
+		Name: "cut-in-move", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:     []float64{3.2},
+		MoveCuts: []float64{3.2},
+		Moves:    []Span{{2.6, 3.8}},
+		video: wall("a", 150) + ",zoompan=d=1:s=320x180:fps=25:z='2.2-1.1*" + ease(2.6, 3.8) + "'" +
+			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'[a];" +
+			wall("b", 150) + ",drawbox=x=490:y=280:w=300:h=160:color=0xc02060:t=fill" +
+			",drawbox=x=520:y=310:w=90:h=90:color=0x20e0a0:t=fill" +
+			",zoompan=d=1:s=320x180:fps=25:z='2.2-1.1*" + ease(2.6, 3.8) + "'" +
+			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'[b];" +
+			"[a][b]overlay=enable='gte(t,3.19)',trim=duration=6[v]",
 		audio: steady(6),
 	}
 	// FilmWhipIntoMove: still bars whip (slide out to the left) over 0.3 s
@@ -411,6 +472,16 @@ var (
 		video: alternating(7, 20),
 		audio: steady(140),
 	}
+	// FilmLongHold: 64 s, over a minute: the moving pattern, cut at 20 s to
+	// still bars held for 22 s (unseen: a held picture gets no second
+	// frame), cut at 42 s back to the moving pattern.
+	FilmLongHold = Film{
+		Name: "long-hold", Duration: 64, FPS: 25, HasAudio: true,
+		Cuts:   []float64{20, 42},
+		Static: []Span{{20, 42}},
+		video:  concat(src(moving, 20), src(bars, 22), src(moving, 22)),
+		audio:  steady(64),
+	}
 	// FilmCounter: 4 s at 24 fps (a frame is 1/24 s, so most frame times
 	// have no exact 3-decimal form), still bars cut at frame 49 (2.041667 s)
 	// to solid blue. A 48x48 block in the top-left corner shows the frame
@@ -512,7 +583,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmPush, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare, FilmCounter}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmSlide, FilmRadial, FilmPush, FilmPull, FilmCutInMove, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmLongHold, FilmSquare, FilmCounter}
 }
 
 // CounterAt reads the frame number FilmCounter's corner block shows in a

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
@@ -48,16 +49,26 @@ type Scene struct {
 	OpensWith string  `json:"opensWith"`
 	// Transition is how the scene comes in; nil for the first scene.
 	Transition *Transition `json:"transition"`
+	// Camera is the camera's measured motion over the scene.
+	Camera []analyze.CameraMove `json:"camera"`
 }
 
 // Transition is how a scene comes in: Kind is cut, dissolve, crossfade,
-// whip or push; From is where the change begins and To where the new
-// picture has settled (the scene's start).
+// whip, push, pull, slide or change (no kind well supported); From is where
+// the change begins and To where the new picture has settled (the scene's
+// start); Confidence (0..1) is how well the measurements support Kind and
+// Evidence what they show.
 type Transition struct {
-	Kind string  `json:"kind"`
-	From float64 `json:"from"`
-	To   float64 `json:"to"`
+	Kind       string  `json:"kind"`
+	From       float64 `json:"from"`
+	To         float64 `json:"to"`
+	Confidence float64 `json:"confidence"`
+	Evidence   string  `json:"evidence"`
 }
+
+// SureKind is the least confidence at which a transition's kind is well
+// supported; below it the kind is uncertain.
+const SureKind = 0.6
 
 // midStill is the sampled frame inside the transition, to cite for it: the
 // one nearest its middle. "none" for a cut or when none falls inside.
@@ -88,49 +99,81 @@ type Unseen struct {
 	Scenes []int   `json:"scenes"`
 }
 
-// CloserScenes are the scenes to run `frames` on before writing: every scene
-// with an unseen or a changing stretch, plus the first (the hook) and the
-// last (the end card), in order.
-func CloserScenes(scenes int, unseen []Unseen, changing []Changing) []int {
-	if scenes < 1 {
-		return []int{}
+// Closer is one `frames` run to look closer with before writing: the whole
+// scene, or its stretch From..To when To > From.
+type Closer struct {
+	Scene    int
+	From, To float64
+}
+
+// ShortFilm is the length under which every scene gets a `frames` run.
+const ShortFilm = 60.0
+
+// CloserLooks are the `frames` runs to make before writing, in order. A film
+// under ShortFilm gets every scene whole. A longer one gets its first (the
+// hook) and last (the end card) scenes whole and, in the others, each unseen
+// or changing stretch cut to the scene.
+func CloserLooks(duration float64, scenes []Scene, unseen []Unseen, changing []Changing) []Closer {
+	out := []Closer{}
+	n := len(scenes)
+	if n == 0 {
+		return out
 	}
-	want := map[int]bool{1: true, scenes: true}
-	for _, u := range unseen {
-		for _, s := range u.Scenes {
-			want[s] = true
+	if duration < ShortFilm {
+		for _, s := range scenes {
+			out = append(out, Closer{Scene: s.Index})
 		}
+		return out
 	}
+	stretches := slices.Clone(unseen)
 	for _, c := range changing {
-		for _, s := range c.Scenes {
-			want[s] = true
+		stretches = append(stretches, Unseen(c))
+	}
+	out = append(out, Closer{Scene: 1})
+	for _, s := range scenes[1 : n-1] {
+		for _, u := range stretches {
+			from, to := max(u.From, s.Start), min(u.To, s.End)
+			c := Closer{Scene: s.Index, From: from, To: to}
+			if slices.Contains(u.Scenes, s.Index) && to > from && !slices.Contains(out, c) {
+				out = append(out, c)
+			}
 		}
 	}
-	out := []int{}
-	for s := 1; s <= scenes; s++ {
-		if want[s] {
-			out = append(out, s)
-		}
+	if n > 1 {
+		out = append(out, Closer{Scene: n})
 	}
+	slices.SortStableFunc(out, func(a, b Closer) int {
+		if a.Scene != b.Scene {
+			return a.Scene - b.Scene
+		}
+		return int(math.Copysign(1, a.From-b.From))
+	})
 	return out
 }
 
 // NextSteps are the steps that follow preparing, in order; closer are the
-// scenes to run `frames` on (CloserScenes).
-func NextSteps(film, draft string, closer []int) []string {
+// `frames` runs to make (CloserLooks) for a film of the given length.
+func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 	q := quote(film)
 	runs := make([]string, len(closer))
-	for i, s := range closer {
-		runs[i] = fmt.Sprintf("retake-video frames %s %d", q, s)
+	for i, c := range closer {
+		runs[i] = fmt.Sprintf("retake-video frames %s %d", q, c.Scene)
+		if c.To > c.From {
+			runs[i] += fmt.Sprintf(" --from %s --to %s", secs(c.From), secs(c.To))
+		}
+	}
+	which := "every scene: the film is under a minute"
+	if duration >= ShortFilm {
+		which = "each unseen or changing stretch, plus the first and last scenes whole for the hook and the end card"
 	}
 	return []string{
 		"Open and look at every frame in the task file's Frames table.",
-		"Before writing, look closer: run " + strings.Join(runs, ", then ") + ", one after another (every scene with an unseen or changing stretch, plus the first and last scenes for the hook and the end card). " +
+		"Before writing, look closer: run " + strings.Join(runs, ", then ") + ", one after another (" + which + "). " +
 			"Each run lists its `stills`, each an exact frame with its seconds and path; retake-video frames " + q + " <scene> --from <seconds> --to <seconds> does the same for one stretch of a scene. Open the stills inside the unseen and changing stretches and those of the hook and the end card; cite a still by its seconds exactly as printed. " +
 			"For a move no still shows, retake-video clip " + q + " <scene> writes a silent MP4 (not citable).",
 		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look).",
 		"Write the draft breakdown to " + draft + ", describing only what the cited stills show.",
-		"Blind re-check before validating: write every claim with its cited still paths to " + claimsPath(draft) + ", and have a checker that sees only that list and the stills answer each claim confirmed, contradicted or not visible (the Blind re-check section has its brief). Fix or remove every contradicted or not-visible claim.",
+		"Blind re-check before validating: run retake-video claims " + q + ", which writes every claim with its cited still paths to " + claimsPath(draft) + ", and have a checker that sees only that list and the stills answer each claim confirmed, contradicted or not visible (the Blind re-check section has its brief). Fix or remove every contradicted or not-visible claim.",
 		"retake-video validate " + q + " — fix every error it lists and run it again until it passes; act on any warnings.",
 		"retake-video breakdown " + q + " then returns the checked breakdown (state: ready).",
 	}
@@ -206,7 +249,7 @@ func (t Task) Markdown() string {
 	p("- Film: `%s`\n- Film folder: `%s`\n- Write your draft to: `%s`\n\n", t.Video, t.Folder, t.Draft)
 
 	p("## Steps\n\n")
-	for i, s := range NextSteps(t.Film, t.Draft, CloserScenes(len(t.Scenes), t.Unseen, t.Changing)) {
+	for i, s := range NextSteps(t.Film, t.Draft, t.Duration, CloserLooks(t.Duration, t.Scenes, t.Unseen, t.Changing)) {
 		p("%d. %s\n", i+1, s)
 	}
 	p("\n")
@@ -227,17 +270,30 @@ func (t Task) Markdown() string {
 	p("    %s\n\n", t.Opening)
 
 	p("## Scenes\n\n")
-	p("Each scene after the first comes in by the measured kind of change: cut (one frame to the next), dissolve (through a plain ground), crossfade (one picture fading into the next), whip (a fast move onto the new picture) or push (a zoom or push into it). ")
+	p("Each scene after the first comes in by the measured kind of change: cut (one frame to the next, also inside a camera move), dissolve (through a plain ground), crossfade (a double image: one picture fading into the next), whip (a move with strong motion blur), push (the picture grows: a push-in), pull (it shrinks: a pull-back), slide (it moves one way without blur) or change (no kind is well supported). ")
+	p("`confidence` (0 to 1) is how well the measurements support the kind and `evidence` says what they show; a kind under %.1f is uncertain. ", SureKind)
 	p("The change runs from `from` to `to`, where the new picture has settled (the scene's start). ")
 	p("Describe each scene change by its kind, and cite the mid-change still for it: \"cut\" only where the table says cut.\n\n")
-	p("| scene | start | end | comes in by | from | to | mid-change still |\n|---|---|---|---|---|---|---|\n")
+	p("| scene | start | end | comes in by | from | to | mid-change still | confidence | evidence |\n|---|---|---|---|---|---|---|---|---|\n")
 	for _, s := range t.Scenes {
 		if s.Transition == nil {
-			p("| %d | %s | %s | %s | | | |\n", s.Index, secs(s.Start), secs(s.End), s.OpensWith)
+			p("| %d | %s | %s | %s | | | | | |\n", s.Index, secs(s.Start), secs(s.End), s.OpensWith)
 			continue
 		}
 		tr := *s.Transition
-		p("| %d | %s | %s | %s | %s | %s | %s |\n", s.Index, secs(s.Start), secs(s.End), tr.Kind, secs(tr.From), secs(tr.To), t.midStill(tr))
+		p("| %d | %s | %s | %s | %s | %s | %s | %.2f | %s |\n", s.Index, secs(s.Start), secs(s.End), tr.Kind, secs(tr.From), secs(tr.To), t.midStill(tr), tr.Confidence, tr.Evidence)
+	}
+	p("\n")
+
+	p("### Camera (measured)\n\n")
+	p("The camera's motion over each scene, measured from a fit of the whole frame: hold, pan-left, pan-right, tilt-up, tilt-down, push-in, pull-out, drift (moving several ways at once) or unclear. ")
+	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out its change of scale in %% (25 is 1.25×), for a drift its shift in %% of the width. ")
+	p("A move of only part of the frame (a phone sliding over a still backdrop) shows smaller than it is, or as a drift. Cite camera motion from this table, not from the stills.\n\n")
+	p("| scene | from | to | camera | amount |\n|---|---|---|---|---|\n")
+	for _, s := range t.Scenes {
+		for _, c := range s.Camera {
+			p("| %d | %s | %s | %s | %.1f |\n", s.Index, secs(c.From), secs(c.To), c.Move, c.Amount)
+		}
 	}
 	p("\n")
 
@@ -252,7 +308,7 @@ func (t Task) Markdown() string {
 	p("## Measuring with look\n\n")
 	p("Stills are scaled down and the eye misjudges size and place on them: measure, don't guess. ")
 	p("`%s` writes the frame at `<seconds>` at full resolution, or the crop of it, and prints `seconds` (the exact frame's time), `path`, `width` and `height` (px of the image), `crop`, ", lookCmd(quote(t.Film)))
-	p("`content` (the box around what stands out from the crop's dominant colour: `x`, `y`, `w`, `h` in %% of the frame), `mean` and `dominant` (hex). ")
+	p("`content` (the box around what stands out from the crop's dominant colour: `x`, `y`, `w`, `h` in %% of the frame; `clipped` true, with `w` and `h` null and a `note`, when it runs into an edge of the crop: widen the crop and look again), `mean` and `dominant` (hex). ")
 	p("`--crop` takes the left, top, width and height of a region in %% of the frame (`--crop 30,40,40,20`) and measures inside it; `--grid` draws a labelled 10 %% grid. ")
 	p("Run it on the seconds of a still you cite. The frame becomes citable at the `seconds` it prints: cite it as printed.\n\n")
 	p("- Every size, extent or position claim (fills, spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers from `content` (\"spans 36–64 %% of the width\" is `x` to `x`+`w`). ")
@@ -376,9 +432,10 @@ func (t Task) Markdown() string {
 
 	p("## Blind re-check\n\n")
 	p("Before `validate`, a checker who has seen neither the film nor the draft checks every claim against its stills.\n\n")
-	p("1. Write `%s`: one numbered line per claim, each a single checkable statement (split a `shot` or a description into its statements), ", claimsPath(t.Draft))
-	p("with the claim's place in the draft (`breakdown.beats[2].shot`) and the full path of every still it cites: the still at each `at` second, plus the `look` image it was measured on. ")
-	p("Cover the structure, the hook, every beat's shot and on-screen text, type, colour, the end card and the borrow ideas.\n")
+	p("1. Run `retake-video claims %s`. It writes `%s`: one numbered line per sentence of the draft's judgement, word for word, ", quote(t.Film), claimsPath(t.Draft))
+	p("with the claim's place in the draft (`breakdown.beats[2].shot`) and the full path of every still it cites: the stills at each `at` second, sampled, fetched with `frames` or written by `look`. ")
+	p("It covers the summary, the structure, the hook, every beat's purpose, shot and on-screen text, type, colour, the end card, the borrow ideas and the act titles, and ends with the measured scene changes, which the checker does not judge. ")
+	p("Write each sentence as one checkable statement, and fetch a still for every time it lists as unresolved, then run it again.\n")
 	p("2. Give a helper on your own model (passed explicitly, e.g. `model: \"sonnet\"` for Sonnet 5.5, `model: \"opus\"` for Opus 5.5) the brief below with the claims list under it, and nothing else. ")
 	p("Without helpers, be the checker yourself in a fresh step: put the draft aside and reread only the claims list and the brief, opening every still it lists.\n")
 	p("3. Each claim comes back confirmed, contradicted or not visible. Rewrite every contradicted or not-visible claim to what the still shows, cite a still that shows it, or move it to `uncertainty`, and fix the draft to match. ")

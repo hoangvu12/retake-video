@@ -216,31 +216,50 @@ func TestTheTaskFileStatesTheStillSizeAndTheSourceSize(t *testing.T) {
 // The next steps name the scenes to look closer at before writing: every
 // scene with an unseen stretch, plus the first and last, in the prepare
 // output and the task file alike.
+// A film under a minute gets `frames` on every scene; a longer one on each
+// unseen or changing stretch (with --from and --to), plus its first and last
+// scenes for the hook and the end card.
 func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 	e := testkit.New(t)
-	for _, tc := range []struct {
-		f         testkit.Film
-		want, not []int
-	}{
-		{testkit.FilmCuts, []int{1, 3}, []int{2}},     // no unseen stretch
-		{testkit.FilmStatic, []int{1, 2, 3}, []int{}}, // unseen in scene 2
-	} {
-		t.Run(tc.f.Name, func(t *testing.T) {
-			film := tc.f.Path(t)
+	for _, f := range []testkit.Film{testkit.FilmCuts, testkit.FilmStatic, testkit.FilmLongHold} {
+		t.Run(f.Name, func(t *testing.T) {
+			film := f.Path(t)
 			p := prepare(t, e, film)
-			if n := len(p.Scenes); tc.want[len(tc.want)-1] != n {
-				t.Fatalf("%d scenes %+v; the test expects the last to be %d", n, p.Scenes, tc.want[len(tc.want)-1])
+			var want, not []string
+			if f.Duration < 60 {
+				for _, sc := range p.Scenes {
+					want = append(want, fmt.Sprintf("retake-video frames %s %d,", film, sc.Index))
+					not = append(not, fmt.Sprintf("retake-video frames %s %d --from", film, sc.Index))
+				}
+			} else {
+				if len(p.Unseen) == 0 {
+					t.Fatalf("long film has no unseen stretch: %+v", p)
+				}
+				last := len(p.Scenes)
+				for _, u := range p.Unseen {
+					for _, s := range u.Scenes {
+						if s == 1 || s == last {
+							continue // run whole, below
+						}
+						sc := p.Scenes[s-1]
+						want = append(want, fmt.Sprintf("retake-video frames %s %d --from %.3f --to %.3f", film, s, max(u.From, sc.Start), min(u.To, sc.End)))
+					}
+				}
+				want = append(want, fmt.Sprintf("retake-video frames %s 1,", film), fmt.Sprintf("retake-video frames %s %d,", film, len(p.Scenes)))
+				not = append(not, fmt.Sprintf("retake-video frames %s 2,", film))
 			}
-			next := strings.Join(p.Next, "\n")
+			next := strings.Join(p.Next, "\n") + ","
 			task := readTask(t, p)
-			for _, s := range tc.want {
-				cmd := fmt.Sprintf("retake-video frames %s %d", film, s)
-				if !strings.Contains(next, cmd) || !strings.Contains(task, cmd) {
-					t.Errorf("next steps and task file should both say %q:\n%s", cmd, next)
+			for _, cmd := range want {
+				if !strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) && !strings.Contains(next, strings.TrimSuffix(cmd, ",")+", then") {
+					t.Errorf("next steps should say %q:\n%s", strings.TrimSuffix(cmd, ","), next)
+				}
+				if !strings.Contains(task, strings.TrimSuffix(cmd, ",")) {
+					t.Errorf("task file should say %q", strings.TrimSuffix(cmd, ","))
 				}
 			}
-			for _, s := range tc.not {
-				if cmd := fmt.Sprintf("retake-video frames %s %d,", film, s); strings.Contains(next, cmd) {
+			for _, cmd := range not {
+				if strings.Contains(strings.ReplaceAll(next, ", then ", ","), cmd) {
 					t.Errorf("next steps should not say %q:\n%s", cmd, next)
 				}
 			}

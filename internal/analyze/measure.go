@@ -13,7 +13,7 @@ import (
 
 // measureVersion changes whenever the cached measurements change meaning, so
 // old caches are re-measured.
-const measureVersion = 1
+const measureVersion = 5
 
 // Decode sizes. ffmpeg's scale squashes every aspect to 16:9; the thresholds
 // in scenes.go were tuned on these sizes.
@@ -49,6 +49,16 @@ type Measure struct {
 	Whole  []float64 `json:"whole"`  // mean |Δ| over 160x90 luma pixels
 	Blocks []float64 `json:"blocks"` // mean |Δ| over 18x32 5x5-block means
 	Cover  []float64 `json:"cover"`  // share of 5x5 blocks whose mean moved > coverLevel
+	// Motion is the camera's step from frame i to frame i+1 (n-1 values; see
+	// Step).
+	Motion []Step `json:"motion"`
+	// Spans is the camera's move from frame i to frame i+spanFrames, found
+	// finely (n-spanFrames values, or none).
+	Spans []Step `json:"spans"`
+	// SharpX and SharpY are per frame how sharp the 160x90 luma picture is
+	// along x and along y (see sharpness), n values.
+	SharpX []float64 `json:"sharpX"`
+	SharpY []float64 `json:"sharpY"`
 
 	rgb    []byte    // n frames of 32x18 rgb24, in rgb32x18.bin
 	levels []float64 // burst levels per diff, computed on first use
@@ -88,7 +98,8 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 
 func loadCache(f store.Film, want store.Stamp) (*Measure, bool) {
 	var m Measure
-	if ok, _ := store.ReadStamped(f.Path(measureFile), want, &m); !ok || m.Frames < 2 || len(m.Whole) != m.Frames-1 {
+	if ok, _ := store.ReadStamped(f.Path(measureFile), want, &m); !ok || m.Frames < 2 || len(m.Whole) != m.Frames-1 ||
+		len(m.Motion) != m.Frames-1 || len(m.Spans) != max(0, m.Frames-m.spanFrames()) || len(m.SharpX) != m.Frames || len(m.SharpY) != m.Frames {
 		return nil, false
 	}
 	rgb, err := os.ReadFile(f.Path(rgbFile))
@@ -121,7 +132,11 @@ func measure(src string) (*Measure, error) {
 		return nil, errors.New("the film has fewer than two frames")
 	}
 	m := &Measure{Info: info, FPS: fps, Frames: n,
-		Whole: make([]float64, n-1), Blocks: make([]float64, n-1), Cover: make([]float64, n-1)}
+		Whole: make([]float64, n-1), Blocks: make([]float64, n-1), Cover: make([]float64, n-1),
+		SharpX: make([]float64, n), SharpY: make([]float64, n)}
+	for i := range n {
+		m.SharpX[i], m.SharpY[i] = sharpness(gray[i], grayW, grayH)
+	}
 	prev := cellMeans(gray[0])
 	for i := 0; i < n-1; i++ {
 		a, b := gray[i], gray[i+1]
@@ -152,6 +167,7 @@ func measure(src string) (*Measure, error) {
 	for _, fr := range rgb[:n] {
 		m.rgb = append(m.rgb, fr...)
 	}
+	m.Motion, m.Spans = m.measureSteps()
 	return m, nil
 }
 

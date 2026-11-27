@@ -552,10 +552,7 @@ func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
 				b.(map[string]any)["at"] = []any{fetched[i]}
 			}
 			writeDraft(t, p, d)
-			var v struct {
-				validateOut
-				Warnings []problemOut `json:"warnings"`
-			}
+			var v warnedOut
 			e.MustRun("validate", film).Decode(t, &v)
 			if !v.Valid {
 				t.Fatalf("validate %+v: want a pass", v)
@@ -563,16 +560,17 @@ func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
 			if v.Warnings == nil {
 				t.Fatalf("warnings should always be a list")
 			}
+			ws := warningsAt(t, e, film, p, d, "breakdown.beats")
 			if !tc.warn {
-				if len(v.Warnings) != 0 {
-					t.Errorf("warnings %+v, want none", v.Warnings)
+				if len(ws) != 0 {
+					t.Errorf("warnings %+v, want none", ws)
 				}
 				return
 			}
-			if len(v.Warnings) != 1 {
-				t.Fatalf("warnings %+v, want one", v.Warnings)
+			if len(ws) != 1 {
+				t.Fatalf("warnings %+v, want one", ws)
 			}
-			w := v.Warnings[0]
+			w := ws[0]
 			for _, word := range []string{"8 beats", "3 scenes", "merge", "shot"} {
 				if w.Path != "breakdown.beats" || !strings.Contains(w.Message, word) {
 					t.Errorf("warning %+v should sit at breakdown.beats and mention %q", w, word)

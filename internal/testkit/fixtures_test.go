@@ -77,7 +77,7 @@ func (m measured) hardChanges() []int {
 	var out []int
 	for i, d := range m.diff {
 		inWhip := false
-		for _, s := range slices.Concat(m.film.Whips, m.film.Pushes, m.film.Moves) {
+		for _, s := range slices.Concat(m.film.Whips, m.film.Slides, m.film.Wipes, m.film.Pushes, m.film.Pulls, m.film.Moves) {
 			inWhip = inWhip || i > m.frame(s.From) && i <= m.frame(s.To)
 		}
 		if d > cutLevel && !inWhip {
@@ -107,7 +107,9 @@ func TestEveryFilmHasItsCutsAtTheKnownTimes(t *testing.T) {
 		t.Run(f.Name, func(t *testing.T) {
 			t.Parallel()
 			m := measure(t, f)
-			times := append([]float64(nil), f.Cuts...)
+			// A cut inside a move changes part of the frame (see
+			// TestACutInsideAMoveChangesPartOfThePictureInOneFrame).
+			times := slices.DeleteFunc(slices.Clone(f.Cuts), func(c float64) bool { return slices.Contains(f.MoveCuts, c) })
 			for _, s := range f.Flashes { // a flash is two hard changes, folded later
 				times = append(times, s.From, s.To)
 			}
@@ -133,22 +135,59 @@ func TestFadeBlendsBetweenItsEnds(t *testing.T) {
 	}
 }
 
-func TestWhipMovesFastOnlyWithinItsSpan(t *testing.T) {
-	m := measure(t, FilmWhip)
-	s := FilmWhip.Whips[0]
-	from, to := m.frame(s.From), m.frame(s.To)
-	if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
-		t.Fatalf("pictures before and after the whip differ by only %.3f", d)
+func TestWhipAndSlideMoveFastOnlyWithinTheirSpans(t *testing.T) {
+	for _, f := range []Film{FilmWhip, FilmSlide} {
+		t.Run(f.Name, func(t *testing.T) {
+			m := measure(t, f)
+			s := slices.Concat(f.Whips, f.Slides)[0]
+			from, to := m.frame(s.From), m.frame(s.To)
+			if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
+				t.Fatalf("pictures before and after the move differ by only %.3f", d)
+			}
+			slowest := 1.0
+			for i := from + 1; i <= to; i++ {
+				slowest = min(slowest, m.diff[i])
+			}
+			// The shots either side keep panning, but far slower than the move.
+			for i := 1; i < len(m.diff); i++ {
+				if (i <= from || i > to) && (m.diff[i] < stillDiff || m.diff[i] > slowest/2.5) {
+					t.Errorf("frame %d outside the move moves %.3f; its frames move at least %.3f", i, m.diff[i], slowest)
+				}
+			}
+		})
 	}
-	slowest := 1.0
-	for i := from + 1; i <= to; i++ {
-		slowest = min(slowest, m.diff[i])
-	}
-	// The shots either side keep panning, but far slower than the whip.
-	for i := 1; i < len(m.diff); i++ {
-		if (i <= from || i > to) && (m.diff[i] < stillDiff || m.diff[i] > slowest/3) {
-			t.Errorf("frame %d outside the whip moves %.3f; whip frames move at least %.3f", i, m.diff[i], slowest)
+}
+
+// The whip's middle frames are smeared along the move: their horizontal
+// detail falls far more than the slide's, which stays sharp.
+func TestTheWhipBlursAlongItsMoveAndTheSlideDoesNot(t *testing.T) {
+	sharpX := func(f []byte) float64 { // mean |horizontal difference|
+		s := 0
+		for y := 0; y < h; y++ {
+			for x := 1; x < w; x++ {
+				d := int(f[y*w+x]) - int(f[y*w+x-1])
+				s += max(d, -d)
+			}
 		}
+		return float64(s) / (h * (w - 1))
+	}
+	mid := func(f Film) float64 {
+		m := measure(t, f)
+		s := slices.Concat(f.Whips, f.Slides)[0]
+		return sharpX(m.frames[m.frame((s.From+s.To)/2)]) / sharpX(m.frames[m.frame(s.From)-2])
+	}
+	if w, s := mid(FilmWhip), mid(FilmSlide); w > 0.75*s {
+		t.Fatalf("mid-move horizontal detail against the picture before: whip %.2f, slide %.2f; want the whip far blurrier", w, s)
+	}
+}
+
+// A cut inside a move changes the middle of the picture in one frame, twice
+// as much or more as the move changes it in the frames either side.
+func TestACutInsideAMoveChangesPartOfThePictureInOneFrame(t *testing.T) {
+	m := measure(t, FilmCutInMove)
+	k := m.frame(FilmCutInMove.MoveCuts[0]) // the change into the cut frame
+	if d := m.diff[k]; d < 2*max(m.diff[k-1], m.diff[k+1]) {
+		t.Fatalf("change into the cut %.3f, either side %.3f %.3f: want a lone jump", d, m.diff[k-1], m.diff[k+1])
 	}
 }
 

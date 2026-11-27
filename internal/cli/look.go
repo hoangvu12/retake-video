@@ -32,6 +32,19 @@ type box struct {
 	H float64 `json:"h"`
 }
 
+// content is the box around what stands out, in % of the frame. Clipped:
+// it runs into an edge of the crop that lies inside the frame (within
+// clipPx), so it may go on past it: its size (w, h) is unknown, null, and
+// Note says which edges to widen the crop at.
+type content struct {
+	X       float64  `json:"x"`
+	Y       float64  `json:"y"`
+	W       *float64 `json:"w"`
+	H       *float64 `json:"h"`
+	Clipped bool     `json:"clipped"`
+	Note    string   `json:"note,omitempty"`
+}
+
 type lookResult struct {
 	Seconds float64 `json:"seconds"` // the exact frame's time: cite it
 	Path    string  `json:"path"`
@@ -41,9 +54,9 @@ type lookResult struct {
 	// Content is the box around what stands out (brighter or darker) from
 	// the crop's dominant colour, in % of the frame: on one line of
 	// capitals, h is the cap height.
-	Content  *box   `json:"content"`
-	Mean     string `json:"mean"`
-	Dominant string `json:"dominant"`
+	Content  *content `json:"content"`
+	Mean     string   `json:"mean"`
+	Dominant string   `json:"dominant"`
 }
 
 const (
@@ -53,7 +66,9 @@ const (
 	// counts when contentPx pixels in it stand out.
 	contentMin = 24.0
 	contentPx  = 2
-	lookJPEG   = 92 // JPEG quality of look stills
+	// clipPx: content this close to an edge of the crop touches it.
+	clipPx   = 1
+	lookJPEG = 92 // JPEG quality of look stills
 )
 
 func runLook(c *Ctx, args []string) (any, error) {
@@ -110,6 +125,9 @@ func runLook(c *Ctx, args []string) (any, error) {
 	}
 	res := lookResult{Seconds: sec, Width: r.Dx(), Height: r.Dy(), Crop: crop}
 	measureLook(img, r, W, H, &res)
+	if res.Content != nil && res.Content.Clipped {
+		c.Note("%s", res.Content.Note)
+	}
 	if grid {
 		drawGrid(img, r, W, H)
 	}
@@ -138,6 +156,9 @@ func runLook(c *Ctx, args []string) (any, error) {
 		return fh.Close()
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := film.AddLook(store.SeenFrame{Seconds: sec, Path: rel}); err != nil {
 		return nil, err
 	}
 	// The frame is seen at its time, unless a sampled or fetched still of it
@@ -283,9 +304,28 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, res *lookResult) 
 		return
 	}
 	pc := func(px, size int) float64 { return round(100*float64(px)/float64(size), 2) }
-	res.Content = &box{
-		X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H),
-		W: pc(x1-x0+1, W), H: pc(y1-y0+1, H),
+	bw, bh := pc(x1-x0+1, W), pc(y1-y0+1, H)
+	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh}
+	// An edge of the crop at the frame's own edge clips nothing.
+	var edges []string
+	for _, e := range []struct {
+		name    string
+		touches bool
+	}{
+		{"left", r.Min.X > 0 && x0 <= clipPx},
+		{"top", r.Min.Y > 0 && y0 <= clipPx},
+		{"right", r.Max.X < W && x1 >= w-1-clipPx},
+		{"bottom", r.Max.Y < H && y1 >= h-1-clipPx},
+	} {
+		if e.touches {
+			edges = append(edges, e.name)
+		}
+	}
+	if len(edges) > 0 {
+		c := res.Content
+		c.Clipped, c.W, c.H = true, nil, nil
+		c.Note = fmt.Sprintf("the content runs into the crop's %s edge%s and may go on past it, so its size is unknown: widen the crop there and look again",
+			strings.Join(edges, ", "), map[bool]string{true: "s", false: ""}[len(edges) > 1])
 	}
 }
 
