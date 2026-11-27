@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"image/jpeg"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 	"github.com/hoangvu12/retake-video/internal/testkit"
 )
 
-type frameOut struct {
+type sampledFrame struct {
 	Seconds float64 `json:"seconds"`
 	Path    string  `json:"path"`
 }
@@ -31,17 +32,17 @@ type prepareOut struct {
 	Video struct {
 		DurationSeconds float64 `json:"durationSeconds"`
 	} `json:"video"`
-	Folder         string      `json:"folder"`
-	Task           string      `json:"task"`
-	Draft          string      `json:"draft"`
-	Sampled        string      `json:"sampled"`
-	SummaryOpening string      `json:"summaryOpening"`
-	SampledFrames  int         `json:"sampledFrames"`
-	Frames         []frameOut  `json:"frames"`
-	Unseen         []unseenOut `json:"unseen"`
-	Scenes         []sceneOut  `json:"scenes"`
-	Sound          any         `json:"sound"`
-	Next           []string    `json:"next"`
+	Folder         string         `json:"folder"`
+	Task           string         `json:"task"`
+	Draft          string         `json:"draft"`
+	Sampled        string         `json:"sampled"`
+	SummaryOpening string         `json:"summaryOpening"`
+	SampledFrames  int            `json:"sampledFrames"`
+	Frames         []sampledFrame `json:"frames"`
+	Unseen         []unseenOut    `json:"unseen"`
+	Scenes         []sceneOut     `json:"scenes"`
+	Sound          any            `json:"sound"`
+	Next           []string       `json:"next"`
 }
 
 func prepare(t *testing.T, e *testkit.Env, path string) prepareOut {
@@ -78,11 +79,11 @@ func checkSampling(t *testing.T, f testkit.Film, p prepareOut) {
 		}
 	}
 	for _, sc := range p.Scenes {
-		if !slices.ContainsFunc(p.Frames, func(fr frameOut) bool { return near(fr.Seconds, sc.Start, f.Frame()) }) {
+		if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool { return near(fr.Seconds, sc.Start, f.Frame()) }) {
 			t.Errorf("scene %d starts at %.3f with no sampled frame there; frames %v", sc.Index, sc.Start, p.Frames)
 		}
 	}
-	for _, fr := range []frameOut{p.Frames[0], p.Frames[len(p.Frames)-1]} {
+	for _, fr := range []sampledFrame{p.Frames[0], p.Frames[len(p.Frames)-1]} {
 		file, err := os.Open(fr.Path)
 		if err != nil {
 			t.Fatalf("frame %.3f: %v", fr.Seconds, err)
@@ -106,9 +107,10 @@ func TestBreakdownOfAnUnwrittenFilmPreparesIt(t *testing.T) {
 	if len(p.Scenes) != 3 {
 		t.Fatalf("scenes %+v, want 3", p.Scenes)
 	}
-	// A 6 s film is under the lower bound of 8 frames (0.9/s would be 5).
-	if len(p.Frames) != 8 {
-		t.Errorf("%d frames %v, want the lower bound, 8", len(p.Frames), p.Frames)
+	// The two still scenes need one frame each: a held picture shown twice
+	// shows nothing new.
+	if len(p.Frames) > 8 || len(p.Scenes[1].Stills) != 1 || len(p.Scenes[2].Stills) != 1 {
+		t.Errorf("%d frames, scenes %+v: want at most 8, one in each still scene", len(p.Frames), p.Scenes)
 	}
 	if len(p.Unseen) != 0 {
 		t.Errorf("unseen %+v, want none", p.Unseen)
@@ -140,8 +142,8 @@ func TestBreakdownOfAnUnwrittenFilmPreparesIt(t *testing.T) {
 	}
 
 	var sampled struct {
-		Frames []frameOut  `json:"frames"`
-		Unseen []unseenOut `json:"unseen"`
+		Frames []sampledFrame `json:"frames"`
+		Unseen []unseenOut    `json:"unseen"`
 	}
 	b, err := os.ReadFile(p.Sampled)
 	if err != nil {
@@ -184,7 +186,7 @@ func TestAStaticStretchIsUnseenWithItsScene(t *testing.T) {
 		t.Errorf("unseen %+v, want %.1f-%.1f in scene 2", u, still.From, still.To)
 	}
 	task := readTask(t, p)
-	if !strings.Contains(task, "1.500") || !strings.Contains(task, "6.500") {
+	if !strings.Contains(task, fmt.Sprintf("| %.3f | %.3f | 2 |", u.From, u.To)) {
 		t.Errorf("task file should list the unseen stretch:\n%s", task)
 	}
 }
@@ -194,6 +196,17 @@ func TestASingleSceneFilmSaysOneScene(t *testing.T) {
 	p := prepare(t, e, testkit.FilmOverlay.Path(t))
 	if want := "6.0 s, 16:9, 1 scene."; p.SummaryOpening != want {
 		t.Errorf("summary opening %q, want %q", p.SummaryOpening, want)
+	}
+}
+
+func TestAShortFilmThatKeepsMovingGetsTheLowerBound(t *testing.T) {
+	e := testkit.New(t)
+	f := testkit.FilmWhip
+	p := prepare(t, e, f.Path(t))
+	checkSampling(t, f, p)
+	// 0.9 a second of 6 s would be 5; the lower bound is 8.
+	if len(p.Frames) != 8 {
+		t.Errorf("%d frames %v, want the lower bound, 8", len(p.Frames), p.Frames)
 	}
 }
 

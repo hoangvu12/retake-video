@@ -15,9 +15,16 @@
 //	  clips/scene-<n>.mp4, clips/scene-<n>.json
 //	                 silent clips from `clip`, each with a stamp of the
 //	                 source and range it was cut from
+//	  sampled/<seconds>.jpg
+//	                 frames sampled by `breakdown` when preparing, 960 px wide
+//	  sampled.json   those frames ({seconds, path} relative to the folder)
+//	                 and the unseen stretches, stamped with the source's
+//	                 fingerprint; sampled and requested frames are citable
+//	  task.md        the task file the agent writes its draft from
+//	  draft.json     the agent's draft (breakdown, acts, model)
 //
-// Later commands add their own files beside these (sampled frames, the task
-// file, drafts, the checked breakdown, the report).
+// Later commands add their own files beside these (the checked breakdown,
+// the report).
 //
 // A local file is analysed in place, never copied: its id is its file name
 // plus a short hash of its absolute path, so the same file always maps to the

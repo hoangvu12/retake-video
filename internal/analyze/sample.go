@@ -20,9 +20,13 @@ import (
 //
 // Every scene start gets a frame first. The rest are picked one at a time
 // where the picture differs most (rgb32x18 distance) from the picked frame
-// before it, then moved to the least-blurred frame within SampleSnap
-// seconds. No two frames are closer than SampleGap. A frame that differs by
-// less than noveltyMin from the frame before it would show nothing new, so
+// before it, and from the one after it when there is one (the smaller of the
+// two distances counts, so picks land mid-change rather than walking back
+// from the end of a long move), then moved to the least-blurred frame within
+// SampleSnap seconds. While any stretch longer than UnseenOver between
+// picked frames still changes, the pick is made inside such a stretch first.
+// No two frames are closer than SampleGap. A frame that differs by less than
+// noveltyMin from a neighbouring picked frame would show nothing new, so
 // sampling stops early on films that hold still: a held picture is left
 // unseen rather than sampled twice.
 const (
@@ -127,27 +131,48 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 		}
 	}
 
-	// The rest where the picture differs most from the picked frame before.
+	// The rest where the picture differs most from the picked frames.
 	if len(picked) == 0 {
 		add(0)
 	}
 	novelty := make([]float64, n)
 	update := func(lo, hi int) {
-		for i := lo; i < hi; i++ {
-			k, _ := slices.BinarySearch(picked, i+1) // picked[k-1] <= i
-			ref := picked[0]
+		for i := max(0, lo); i < min(n, hi); i++ {
+			k, _ := slices.BinarySearch(picked, i+1) // picked[k-1] <= i < picked[k]
+			nov := math.Inf(1)
 			if k > 0 {
-				ref = picked[k-1]
+				nov = m.Dist(picked[k-1], i)
 			}
-			novelty[i] = m.Dist(ref, i)
+			if k < len(picked) {
+				nov = min(nov, m.Dist(picked[k], i))
+			}
+			novelty[i] = nov
 		}
 	}
 	update(0, n)
+	long := int(UnseenOver * fps) // frames: a gap longer than this would be unseen
+	inLongGap := func(i int) bool {
+		k, _ := slices.BinarySearch(picked, i+1)
+		lo, hi := 0, n
+		if k > 0 {
+			lo = picked[k-1]
+		}
+		if k < len(picked) {
+			hi = picked[k]
+		}
+		return hi-lo > long
+	}
 	for len(picked) < budget {
-		best := -1
+		// Stretches that would be unseen come first, so the budget isn't
+		// spent on one fast move while a slow one goes unlooked at.
+		best, bestLong := -1, false
 		for i := range n {
-			if novelty[i] >= noveltyMin && (best < 0 || novelty[i] > novelty[best]) && free(i) {
-				best = i
+			if novelty[i] < noveltyMin || !free(i) {
+				continue
+			}
+			l := inLongGap(i)
+			if best < 0 || l && !bestLong || l == bestLong && novelty[i] > novelty[best] {
+				best, bestLong = i, l
 			}
 		}
 		if best < 0 {
@@ -160,10 +185,11 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 			}
 		}
 		add(pick)
+		// Frames between the neighbouring picks now have a new neighbour.
 		k, _ := slices.BinarySearch(picked, pick)
-		lo, hi := pick, n
-		if k == 0 {
-			lo = 0
+		lo, hi := 0, n
+		if k > 0 {
+			lo = picked[k-1]
 		}
 		if k+1 < len(picked) {
 			hi = picked[k+1]
