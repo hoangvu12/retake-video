@@ -1,11 +1,14 @@
 package testkit
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,7 +26,8 @@ const (
 // FakePostsDesign is a local stand-in for posts.design. It serves the recorded
 // pages in testdata/postsdesign (`/<slug>.md` from <slug>.md, `/<slug>` from
 // <slug>.html), the search and gallery APIs from testdata/postsdesign/api
-// (first page only, deeper pages answer the signed-out 403), videos generated
+// (the recorded first page; deeper pages answer the signed-out 403 unless the
+// request carries TestCookie, see serveList), videos generated
 // by ffmpeg at the paths in Videos, and any extra routes added with Handle,
 // which win over everything else. Everything else is a 404.
 type FakePostsDesign struct {
@@ -34,6 +38,47 @@ type FakePostsDesign struct {
 	videos   map[string]Film
 	routes   map[string]http.HandlerFunc
 	requests []*http.Request
+	// changes counts revision changes; deeper is how many signed-in
+	// deeper-page requests arrived; changeAt are the deeper-page requests
+	// (1-based) on which the lists change just before answering.
+	changes  int
+	deeper   int
+	changeAt []int
+	expired  bool
+}
+
+// ExpireLogin makes the fake refuse TestCookie from now on, as the site
+// refuses an expired login: the signed-out 403 past page 1.
+func (f *FakePostsDesign) ExpireLogin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expired = true
+}
+
+// Cookies the fake knows. TestCookie is a whole cookie request header that
+// unlocks deeper pages; ExpiredCookie (like any other cookie) is refused on
+// them with the signed-out 403, the way the site treats an expired login.
+const (
+	TestCookie    = "theme=dark; __Secure-pd-session=retake-test-SECRET-7f3a9c; cf_clearance=abc123"
+	ExpiredCookie = "theme=dark; __Secure-pd-session=retake-expired-SECRET-0b81e2"
+)
+
+// Signed-in page sizes after the first page (the first page is the recorded
+// one, 3 items).
+const (
+	SearchPageSize  = 48
+	GalleryPageSize = 36
+)
+
+// ChangeRevisionAt makes the lists change (a new revision) just before the
+// fake answers the n-th signed-in deeper-page request from now (counted from
+// 1), so that request gets the 409 a stale revision gets.
+func (f *FakePostsDesign) ChangeRevisionAt(n ...int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, k := range n {
+		f.changeAt = append(f.changeAt, f.deeper+k)
+	}
 }
 
 // NewFakePostsDesign starts the fake site; it stops when the test ends. The
@@ -114,14 +159,10 @@ const (
 	GalleryTotal = 293
 )
 
-// serveSearch answers any query's first page with the recorded "launch
-// video" search, and deeper pages with the signed-out 403.
+// serveSearch answers any query with the recorded "launch video" search
+// (see serveList).
 func (f *FakePostsDesign) serveSearch(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("offset") != "0" {
-		f.serveAPI(w, http.StatusForbidden, "sign-in-403.json")
-		return
-	}
-	f.serveAPI(w, http.StatusOK, "search-launch-video.json")
+	f.serveList(w, r, "search-launch-video.json", "search", SearchPageSize, false)
 }
 
 // serveGallery answers the first page of every gallery path the site knows
@@ -142,11 +183,85 @@ func (f *FakePostsDesign) serveGallery(w http.ResponseWriter, r *http.Request) {
 		f.serveError(w, http.StatusBadRequest, "Invalid gallery page.")
 	case strings.HasPrefix(p, "/brands/") && q.Get("colour") != "":
 		f.serveError(w, http.StatusBadRequest, "Colour is not available here.")
-	case q.Get("offset") != "0":
-		f.serveAPI(w, http.StatusForbidden, "sign-in-403.json")
 	default:
-		f.serveAPI(w, http.StatusOK, "gallery-home-blue.json")
+		f.serveList(w, r, "gallery-home-blue.json", "gallery", GalleryPageSize, true)
 	}
+}
+
+// serveList answers a list endpoint. Offset 0 is the recorded first page.
+// Deeper pages answer the signed-out 403 unless the request's Cookie header
+// is exactly TestCookie (and ExpireLogin was not called); then a revision other than page 1's (or none)
+// answers 409 {"error":"Gallery changed."}, and otherwise the page holds
+// synthetic items "synthetic-<kind>-NNNN", NNNN being the item's position in
+// the list, pageSize of them from offset up to the recorded total.
+func (f *FakePostsDesign) serveList(w http.ResponseWriter, r *http.Request, file, kind string, pageSize int, ok bool) {
+	q := r.URL.Query()
+	b, err := os.ReadFile(filepath.Join(moduleRoot(), "testdata", "postsdesign", "api", file))
+	if err != nil {
+		f.t.Errorf("fake posts.design: %v", err)
+		f.serveError(w, http.StatusInternalServerError, "fixture missing")
+		return
+	}
+	var page map[string]json.RawMessage
+	if err := json.Unmarshal(b, &page); err != nil {
+		f.t.Errorf("fake posts.design: %s: %v", file, err)
+		f.serveError(w, http.StatusInternalServerError, "fixture broken")
+		return
+	}
+	var total int
+	var recorded string
+	json.Unmarshal(page["total"], &total)
+	json.Unmarshal(page["revision"], &recorded)
+	f.mu.Lock()
+	signedIn := r.Header.Get("Cookie") == TestCookie && !f.expired
+	if q.Get("offset") != "0" && signedIn {
+		f.deeper++
+		if slices.Contains(f.changeAt, f.deeper) {
+			f.changes++
+		}
+	}
+	rev := recorded
+	if f.changes > 0 {
+		rev = fmt.Sprintf("%s-%d", recorded, f.changes)
+	}
+	f.mu.Unlock()
+
+	if q.Get("offset") == "0" {
+		if rev != recorded {
+			page["revision"], _ = json.Marshal(rev)
+			b, _ = json.Marshal(page)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(b)
+		return
+	}
+	offset, err := strconv.Atoi(q.Get("offset"))
+	switch {
+	case !signedIn:
+		f.serveAPI(w, http.StatusForbidden, "sign-in-403.json")
+		return
+	case err != nil || offset < 0:
+		f.serveError(w, http.StatusBadRequest, "Invalid offset.")
+		return
+	case q.Get("revision") != rev:
+		f.serveError(w, http.StatusConflict, "Gallery changed.")
+		return
+	}
+	items := []map[string]any{}
+	for i := offset; i < offset+pageSize && i < total; i++ {
+		items = append(items, map[string]any{
+			"slug":   fmt.Sprintf("synthetic-%s-%04d", kind, i),
+			"title":  fmt.Sprintf("Synthetic %s post %d", kind, i),
+			"type":   "announcement",
+			"format": "single-image",
+		})
+	}
+	out := map[string]any{"items": items, "total": total, "offset": offset, "revision": rev}
+	if ok {
+		out["ok"] = true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
 }
 
 func (f *FakePostsDesign) serveAPI(w http.ResponseWriter, code int, file string) {

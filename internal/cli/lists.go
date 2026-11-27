@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/hoangvu12/retake-video/internal/pd"
@@ -10,13 +11,13 @@ import (
 
 func init() {
 	register("search", command{
-		usage: "<words> [--brand B] [--style S] [--colour C] [--tone T] [--category C] [--subject S] [--video] [--sort relevance|recent]",
-		help:  "search posts.design; filters become search words",
+		usage: "<words> [--brand B] [--style S] [--colour C] [--tone T] [--category C] [--subject S] [--video] [--sort relevance|recent] [--all | --limit N]",
+		help:  "search posts.design; filters become search words; --all or --limit page on with a login",
 		run:   runSearch,
 	})
 	register("gallery", command{
-		usage: "[recent|top|launches|trends|carousels|explorations|studios|in-house|indie | category <id> | subject <id> | brand <slug>] [--colour C] [--video]",
-		help:  "a posts.design gallery list, optionally in one colour",
+		usage: "[recent|top|launches|trends|carousels|explorations|studios|in-house|indie | category <id> | subject <id> | brand <slug>] [--colour C] [--video] [--all | --limit N]",
+		help:  "a posts.design gallery list, optionally in one colour; --all or --limit page on with a login",
 		run:   runGallery,
 	})
 }
@@ -76,29 +77,56 @@ func listResult(c *Ctx, l pd.Listing, err error) (any, error) {
 	return l, nil
 }
 
+// listLimit reads --all and --limit N into a pd limit.
+func listLimit(o map[string]string) (int, error) {
+	all, lim := o["all"] != "", o["limit"]
+	switch {
+	case all && lim != "":
+		return 0, usagef("use --all or --limit, not both")
+	case all:
+		return pd.All, nil
+	case lim != "":
+		n, err := strconv.Atoi(lim)
+		if err != nil || n < 1 {
+			return 0, usagef("--limit needs a whole number above 0, got %q", lim)
+		}
+		return n, nil
+	}
+	return 0, nil
+}
+
 func runSearch(c *Ctx, args []string) (any, error) {
 	words, o, err := parseFlags(args,
-		[]string{"brand", "style", "colour", "tone", "category", "subject", "sort"}, []string{"video"})
+		[]string{"brand", "style", "colour", "tone", "category", "subject", "sort", "limit"}, []string{"video", "all"})
 	if err != nil {
 		return nil, err
+	}
+	limit, err := listLimit(o)
+	if err != nil {
+		return nil, err
+	}
+	q := pd.SearchQuery{
+		Words: words, Brand: o["brand"], Style: o["style"], Colour: o["colour"], Tone: o["tone"],
+		Category: o["category"], Subject: o["subject"], Video: o["video"] != "", Sort: o["sort"], Limit: limit,
 	}
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		return nil, err
 	}
-	client, err := store.Posts(cfg)
+	client, err := listClient(c, cfg)
 	if err != nil {
 		return nil, err
 	}
-	l, err := client.Search(pd.SearchQuery{
-		Words: words, Brand: o["brand"], Style: o["style"], Colour: o["colour"], Tone: o["tone"],
-		Category: o["category"], Subject: o["subject"], Video: o["video"] != "", Sort: o["sort"],
-	})
+	l, err := client.Search(q)
 	return listResult(c, l, err)
 }
 
 func runGallery(c *Ctx, args []string) (any, error) {
-	words, o, err := parseFlags(args, []string{"colour"}, []string{"video"})
+	words, o, err := parseFlags(args, []string{"colour", "limit"}, []string{"video", "all"})
+	if err != nil {
+		return nil, err
+	}
+	limit, err := listLimit(o)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +148,10 @@ func runGallery(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := store.Posts(cfg)
+	client, err := listClient(c, cfg)
 	if err != nil {
 		return nil, err
 	}
-	l, err := client.Gallery(pd.GalleryQuery{Path: path, Colour: o["colour"], Video: o["video"] != ""})
+	l, err := client.Gallery(pd.GalleryQuery{Path: path, Colour: o["colour"], Video: o["video"] != "", Limit: limit})
 	return listResult(c, l, err)
 }
