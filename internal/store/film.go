@@ -8,6 +8,11 @@
 //	                 stamped with the source's fingerprint
 //	  rgb32x18.bin   cached 32x18 rgb24 frames, n*1728 bytes, valid only
 //	                 while measure.json is
+//	frames/scene-<n>/<seconds>.jpg   stills asked for with `frames` (960 px)
+//	requested.json   the record of those stills, which count as seen
+//	                 frames (see requested.go)
+//	clips/scene-<n>.mp4, .json       silent clips from `clip`, each with a
+//	                 stamp of the source and range it was cut from
 //
 // Later commands add their own files beside these (sampled frames, requested
 // frames, clips, the task file, drafts, the checked breakdown, the report).
