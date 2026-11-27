@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hoangvu12/retake-video/internal/store"
@@ -118,6 +119,53 @@ func (e *Env) OnlyPrograms(names ...string) {
 		}
 	}
 	e.Path = &dir
+}
+
+var (
+	stubOnce sync.Once
+	stubPath string
+	stubErr  error
+)
+
+// FakeProgram puts a stand-in for program name on this Env's PATH: it prints
+// stdout and exits with code, whatever its arguments. Use it after
+// OnlyPrograms to add to that PATH; on its own the fakes are all there is.
+// It returns a func giving the argument lists it was called with so far.
+func (e *Env) FakeProgram(name string, code int, stdout string) func() []string {
+	e.t.Helper()
+	stubOnce.Do(func() {
+		stubPath = filepath.Join(runDir, "stub.exe")
+		build := exec.Command("go", "build", "-o", stubPath, "./internal/testkit/stub")
+		build.Dir = moduleRoot()
+		if out, err := build.CombinedOutput(); err != nil {
+			stubErr = fmt.Errorf("building the stub program: %v\n%s", err, out)
+		}
+	})
+	if stubErr != nil {
+		e.t.Fatal("testkit:", stubErr)
+	}
+	dir := filepath.Join(filepath.Dir(e.Dir), "bin")
+	if e.Path == nil {
+		e.Path = &dir
+	}
+	dir = *e.Path
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	base := filepath.Join(dir, name)
+	if err := copyFile(stubPath, base+".exe"); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(base+".stub", []byte(fmt.Sprintf("%d\n%s", code, stdout)), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	return func() []string {
+		b, err := os.ReadFile(base + ".args")
+		if err != nil {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	}
 }
 
 func copyFile(src, dst string) error {
