@@ -69,8 +69,12 @@ func runValidate(c *Ctx, args []string) (any, error) {
 	}
 
 	ms.parts.CreatedAt = time.Now()
-	// #8: the measured sound section is attached here, e.g.
-	// ms.parts.Sound = <film's sound section>.
+	// The measured sound section (cached by analyze after the first time).
+	sound, err := ms.m.Sound(film, ms.scenes)
+	if err != nil {
+		return nil, err
+	}
+	ms.parts.Sound = sound
 	if err := store.WriteJSON(checked, bd.Finalize(draft, ms.parts)); err != nil {
 		return nil, err
 	}
@@ -88,8 +92,10 @@ func quoteArg(s string) string {
 // filmMeasures is what validate checks a draft against and completes it
 // with.
 type filmMeasures struct {
-	rules bd.Rules
-	parts bd.Measured
+	rules  bd.Rules
+	parts  bd.Measured
+	m      *analyze.Measure
+	scenes []analyze.Scene
 }
 
 // measured reads the film's measurements and the frames prepared for it.
@@ -115,6 +121,7 @@ func measured(film store.Film) (filmMeasures, error) {
 		return filmMeasures{}, err
 	}
 	fm := filmMeasures{
+		m: m, scenes: scenes,
 		rules: bd.Rules{Duration: dur, Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
 		parts: bd.Measured{
 			Key: bd.Key{Kind: film.Kind, ID: film.ID}, Title: film.Title,

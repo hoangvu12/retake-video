@@ -87,23 +87,38 @@ Writes a silent MP4 of one scene and prints its path. Use it to study a move tha
 
 Returns the film's direction breakdown, like posts.design's `get_video_breakdown`. The `state` field tells you which case you got:
 
-- **`ready`:** a checked breakdown exists, and this is it.
+- **`ready`:** a checked breakdown exists, and this is it: the contents of `breakdown.json` in the film's folder (see `validate`). If `draft.json` was changed after the last pass (or the film was sampled again), the checked file no longer stands: it is removed, a note says to run `validate` again, and you get `needs-writing`.
 - **`needs-writing`:** no checked breakdown exists yet, so the command prepares one. It measures the film and picks about one sharp 960 px frame per second, placed at scene starts and visible changes and preferring settled moments over blur. Any stretch longer than 2 s with no frame is listed as `unseen`. The command then writes a task file containing the frame list, the measured summary opening, the unseen stretches, the measured sound, the format and the rules. The output gives the paths to the task file, the frames and the draft to write, along with the next steps.
 
 The agent writes only the judgement parts (`breakdown`, `acts` and its model name) into the draft. The CLI fills in every measured part.
 
 ### `retake-video validate <film>`
 
-Checks the agent's draft against posts.design's rules, in code, and lists every problem at once. Each problem names its place (the beat, the time, the field). The draft fails when:
+Checks the agent's draft (`draft.json` in the film's folder, written after `breakdown` prepared the film) against posts.design's rules, in code, and lists every problem at once. The draft fails when:
 
-- an `at` time doesn't match a frame the agent was given (sampled, or fetched with `frames`)
+- an `at` time doesn't match a frame the agent was given (sampled, or fetched with `frames`), within 0.01 s
 - a beat cites a frame outside its own time range
-- beats leave a gap, overlap, or don't run from 0 to the film's end
+- beats leave a gap, overlap, or don't run from 0 to the film's end (within 0.05 s)
 - the summary doesn't open with the measured line (length, aspect, scene count, change rate)
 - there are fewer than 1 or more than 4 acts, or the acts don't cover the film
-- a required field is missing
+- a required field is missing, has the wrong type or is empty, a field isn't part of the format, a beat's `purpose` isn't one of `hook`, `claim`, `proof`, `feature`, `reveal`, `brand`, `cta`, or the draft includes a part the CLI fills in
 
-When the draft passes, the CLI completes it with the video facts, `frameImages`, `unseen`, `speechState: "pending"`, `method` (rubric, sampled frame count, creation time, model) and `sound`, then marks it checked. From then on `breakdown` returns it with `state: ready`.
+Each problem names its place as a path into the draft, for example:
+
+```json
+{
+  "valid": false,
+  "draft": "…\\work\\stampede\\draft.json",
+  "errors": [
+    { "path": "breakdown.beats[2].at[1]", "message": "4.120 is not a frame you were shown (nearest: 4.000, 4.250)" },
+    { "path": "breakdown.beats[3].startSeconds", "message": "9.500 leaves a gap of 0.300 s after breakdown.beats[2], which ends at 9.200; start where it ends" }
+  ],
+  "error": "…\\draft.json has 2 problems:\n  breakdown.beats[2].at[1]: …",
+  "next": ["Fix every problem in …\\draft.json, then run: retake-video validate stampede"]
+}
+```
+
+A failing draft exits 1 (and removes any earlier checked breakdown). When the draft passes, it exits 0 with `{"valid": true, "draft", "checked", "errors": [], "next"}`, and writes `breakdown.json` in the film's folder: the draft completed with `key`, `title`, `url`, `sourceUrl`, `state: "ready"`, `video`, `frameImages` (one `{seconds, url}` per cited second, the url being the still's local path), `unseen`, `speechState: "pending"`, `method` (`rubric: "video-direction-v1-r2"`, `model`, `sampledFrames`, `createdAt`, `note`) and the measured `sound`. From then on `breakdown` returns it with `state: ready`, and `scenes` lists under each scene the checked beats that overlap it.
 
 ### `retake-video report <film>`
 

@@ -288,6 +288,62 @@ func TestAfterAPassBreakdownReturnsTheCheckedBreakdown(t *testing.T) {
 	}
 }
 
+// oneBeatDraft is a valid draft for any prepared film: one beat and one act
+// over the whole film, citing every sampled frame.
+func oneBeatDraft(p prepareOut) map[string]any {
+	var all []any
+	for _, fr := range p.Frames {
+		all = append(all, fr.Seconds)
+	}
+	first, last := p.Frames[0].Seconds, p.Frames[len(p.Frames)-1].Seconds
+	dur := p.Video.DurationSeconds
+	return map[string]any{
+		"breakdown": map[string]any{
+			"summary":         p.SummaryOpening + " One held shape.",
+			"structure":       map[string]any{"type": "product-reveal", "note": "one beat", "at": []any{first}},
+			"hook":            map[string]any{"onScreen": "a test picture", "whyItHolds": "it moves", "at": []any{first}},
+			"beats":           []any{map[string]any{"startSeconds": 0, "endSeconds": dur, "purpose": "hook", "shot": "test pictures", "onScreenText": nil, "at": all}},
+			"typeTreatment":   map[string]any{"description": "no type", "at": []any{first}},
+			"colourAndGround": map[string]any{"description": "test colours", "at": []any{first}},
+			"endCard":         map[string]any{"present": false, "description": "none", "at": []any{last}},
+			"borrow":          []any{map[string]any{"idea": "cut every 2 s", "at": []any{first}}},
+			"uncertainty":     []any{"nothing about sound is told by the frames"},
+		},
+		"acts":  []any{map[string]any{"title": "All", "startSeconds": 0, "endSeconds": dur}},
+		"model": "claude-sonnet-5-5",
+	}
+}
+
+func TestTheCheckedBreakdownCarriesTheMeasuredSound(t *testing.T) {
+	e := testkit.New(t)
+	for _, tc := range []struct {
+		f        testkit.Film
+		hasAudio bool
+	}{{testkit.FilmSound, true}, {testkit.FilmNoAudio, false}} {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			film := tc.f.Path(t)
+			p := prepare(t, e, film)
+			writeDraft(t, p, oneBeatDraft(p))
+			testkit.JSON[validateOut](e, "validate", film)
+			var c struct {
+				Sound map[string]any `json:"sound"`
+			}
+			e.MustRun("breakdown", film).Decode(t, &c)
+			if c.Sound == nil || c.Sound["hasAudio"] != tc.hasAudio {
+				t.Fatalf("sound %v, want hasAudio %v", c.Sound, tc.hasAudio)
+			}
+			if tc.hasAudio {
+				hits, _ := c.Sound["hits"].([]any)
+				if len(hits) == 0 {
+					t.Errorf("sound %v should list the hits", c.Sound)
+				}
+			} else if c.Sound["note"] != "The film has no audio stream." {
+				t.Errorf("sound %v should say the film has no audio stream", c.Sound)
+			}
+		})
+	}
+}
+
 // preparedCuts prepares FilmCuts and returns its film argument, the prepare
 // output and a valid draft to break.
 func preparedCuts(t *testing.T) (*testkit.Env, string, prepareOut, map[string]any) {

@@ -139,9 +139,9 @@ type Checked struct {
 	SpeechState string       `json:"speechState"` // always "pending"
 	Unseen      []Unseen     `json:"unseen"`
 	Method      Method       `json:"method"`
-	// Sound is the measured sound section (ours, ticket #8); omitted until
-	// it is measured.
-	Sound any `json:"sound,omitempty"`
+	// Sound is the measured sound section (ours, not posts.design's; see
+	// analyze.Sound). A film with no audio stream gets one that says so.
+	Sound any `json:"sound"`
 }
 
 // Measured is everything the CLI, not the agent, puts in a checked
@@ -158,7 +158,7 @@ type Measured struct {
 	Requested []Frame
 	Unseen    []Unseen
 	CreatedAt time.Time
-	// Sound is the measured sound section (ticket #8); nil leaves it out.
+	// Sound is the measured sound section (an *analyze.Sound).
 	Sound any
 }
 
