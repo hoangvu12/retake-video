@@ -1,0 +1,158 @@
+// Package ff wraps the ffmpeg and ffprobe programs.
+package ff
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// Info is what ffprobe says about a film.
+type Info struct {
+	Width    int     `json:"width"`
+	Height   int     `json:"height"`
+	FPS      float64 `json:"fps"`
+	Duration float64 `json:"durationSeconds"`
+	HasAudio bool    `json:"hasAudio"`
+}
+
+// Available reports whether ffmpeg and ffprobe are on PATH.
+func Available() (ffmpeg, ffprobe string) {
+	ffmpeg, _ = exec.LookPath("ffmpeg")
+	ffprobe, _ = exec.LookPath("ffprobe")
+	return
+}
+
+func run(name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// Probe reads size, frame rate, duration and whether the film has sound.
+func Probe(src string) (Info, error) {
+	out, err := run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+		"stream=width,height,avg_frame_rate,r_frame_rate:format=duration", "-of", "json", src)
+	if err != nil {
+		return Info{}, err
+	}
+	var j struct {
+		Streams []struct {
+			Width, Height int
+			Avg           string `json:"avg_frame_rate"`
+			R             string `json:"r_frame_rate"`
+		}
+		Format struct{ Duration string }
+	}
+	if err := json.Unmarshal(out, &j); err != nil || len(j.Streams) == 0 {
+		return Info{}, fmt.Errorf("ffprobe found no video stream in %s", src)
+	}
+	s := j.Streams[0]
+	fps := rate(s.Avg)
+	if fps <= 0 || fps > 240 {
+		fps = rate(s.R)
+	}
+	dur, _ := strconv.ParseFloat(j.Format.Duration, 64)
+	a, _ := run("ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", src)
+	return Info{Width: s.Width, Height: s.Height, FPS: fps, Duration: dur, HasAudio: len(bytes.TrimSpace(a)) > 0}, nil
+}
+
+func rate(r string) float64 {
+	p := strings.Split(r, "/")
+	if len(p) != 2 {
+		f, _ := strconv.ParseFloat(r, 64)
+		return f
+	}
+	n, _ := strconv.ParseFloat(p[0], 64)
+	d, _ := strconv.ParseFloat(p[1], 64)
+	if d == 0 {
+		return 0
+	}
+	return n / d
+}
+
+// Frames decodes every frame of the first video stream at w×h, as gray (ch=1) or rgb24 (ch=3).
+func Frames(src string, w, h, ch int) ([][]byte, error) {
+	pix := "gray"
+	if ch == 3 {
+		pix = "rgb24"
+	}
+	out, err := run("ffmpeg", "-v", "error", "-i", src, "-map", "0:v:0", "-vf", fmt.Sprintf("scale=%d:%d", w, h),
+		"-pix_fmt", pix, "-f", "rawvideo", "-")
+	if err != nil {
+		return nil, err
+	}
+	n := w * h * ch
+	var frames [][]byte
+	for i := 0; i+n <= len(out); i += n {
+		frames = append(frames, out[i:i+n])
+	}
+	return frames, nil
+}
+
+// Audio decodes the mix to mono float32 samples at sr Hz.
+func Audio(src string, sr int) ([]float32, error) {
+	out, err := run("ffmpeg", "-v", "error", "-i", src, "-map", "0:a:0", "-ac", "1", "-ar", strconv.Itoa(sr), "-f", "f32le", "-")
+	if err != nil {
+		return nil, err
+	}
+	s := make([]float32, len(out)/4)
+	for i := range s {
+		b := out[i*4 : i*4+4]
+		s[i] = math.Float32frombits(uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24)
+	}
+	return s, nil
+}
+
+// Loudness returns the integrated loudness (LUFS) and true peak (dBTP) of the mix.
+func Loudness(src string) (lufs, peak float64, err error) {
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-nostats", "-i", src, "-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-")
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err = cmd.Run(); err != nil {
+		return 0, 0, err
+	}
+	txt := errb.String()
+	if i := strings.LastIndex(txt, "Summary:"); i >= 0 {
+		txt = txt[i:]
+	}
+	lufs = field(txt, "I:")
+	peak = field(txt, "Peak:")
+	return lufs, peak, nil
+}
+
+func field(txt, key string) float64 {
+	i := strings.Index(txt, key)
+	if i < 0 {
+		return 0
+	}
+	f := strings.Fields(txt[i+len(key):])
+	if len(f) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(f[0], 64)
+	return v
+}
+
+// Still writes one frame at t seconds to dst as JPEG, width w (height keeps the aspect).
+func Still(src string, t float64, w int, dst string) error {
+	_, err := run("ffmpeg", "-v", "error", "-y", "-ss", fmt.Sprintf("%.3f", t), "-i", src, "-map", "0:v:0",
+		"-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:-2", w), "-q:v", "3", dst)
+	return err
+}
+
+// Clip writes a silent MP4 of [from, to) to dst.
+func Clip(src string, from, to float64, w int, dst string) error {
+	_, err := run("ffmpeg", "-v", "error", "-y", "-ss", fmt.Sprintf("%.3f", from), "-i", src, "-t", fmt.Sprintf("%.3f", to-from),
+		"-map", "0:v:0", "-an", "-vf", fmt.Sprintf("scale=%d:-2", w), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+		"-pix_fmt", "yuv420p", "-movflags", "+faststart", dst)
+	return err
+}
