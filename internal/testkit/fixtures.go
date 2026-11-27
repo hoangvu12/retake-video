@@ -1,0 +1,224 @@
+package testkit
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Span is a stretch of a film, in seconds: [From, To).
+type Span struct{ From, To float64 }
+
+// Film is a fixture film generated with ffmpeg, with the times of everything
+// in it known exactly. All films are 320x180 at 25 fps, so one frame is 0.04 s;
+// assert with a one-frame tolerance (Film.Frame).
+type Film struct {
+	Name     string
+	Duration float64
+	FPS      float64
+	HasAudio bool
+	// Cuts are the hard cuts a viewer would call scene changes.
+	Cuts []float64
+	// Fades are cross-fade transitions from one picture to another.
+	Fades []Span
+	// Overlays are text appearing over a running scene (not a scene change).
+	Overlays []Span
+	// Flashes are full-frame white flashes under half a second, which fold
+	// into a neighbouring scene. Their edges are hard changes but not Cuts.
+	Flashes []Span
+	// Static are stretches where the picture does not move at all.
+	Static []Span
+	// Hits are the onsets of 0.1 s, 1 kHz tone bursts.
+	Hits []float64
+	// Silences are stretches of digital silence in the sound.
+	Silences []Span
+
+	video string // filtergraph ending in [v]
+	audio string // filtergraph ending in [a]; empty for no audio stream
+}
+
+// Frame is the length of one frame in seconds: the assertion tolerance.
+func (f Film) Frame() float64 { return 1 / f.FPS }
+
+const (
+	size = "s=320x180:r=25"
+	// moving pattern, still pattern, still solid, still white
+	moving = "testsrc2=" + size + ":d=%g"
+	bars   = "smptebars=" + size + ":d=%g"
+	solid  = "color=c=0x2050c0:" + size + ":d=%g"
+	white  = "color=c=white:" + size + ":d=%g"
+)
+
+// steady is a quiet constant tone, so a film has sound but no hits.
+func steady(d float64) string {
+	return fmt.Sprintf("sine=f=220:r=48000:d=%g,volume=0.2[a]", d)
+}
+
+// concat joins sources of one picture each, separated by hard changes.
+func concat(srcs ...string) string {
+	var b strings.Builder
+	for i, s := range srcs {
+		fmt.Fprintf(&b, "%s[s%d];", s, i)
+	}
+	for i := range srcs {
+		fmt.Fprintf(&b, "[s%d]", i)
+	}
+	fmt.Fprintf(&b, "concat=n=%d:v=1:a=0[v]", len(srcs))
+	return b.String()
+}
+
+func src(pattern string, d float64) string { return fmt.Sprintf(pattern, d) }
+
+// The fixture films.
+var (
+	// FilmCuts: moving pattern, cut to a solid blue at 2 s, cut to bars at 4 s.
+	FilmCuts = Film{
+		Name: "cuts", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:  []float64{2, 4},
+		video: concat(src(moving, 2), src(solid, 2), src(bars, 2)),
+		audio: steady(6),
+	}
+	// FilmFade: moving pattern cross-fading into bars from 2.5 s to 3.5 s.
+	FilmFade = Film{
+		Name: "fade", Duration: 6, FPS: 25, HasAudio: true,
+		Fades: []Span{{2.5, 3.5}},
+		video: src(moving, 3.5) + "[x];" + src(bars, 3.5) + "[y];[x][y]xfade=transition=fade:duration=1:offset=2.5[v]",
+		audio: steady(6),
+	}
+	// FilmOverlay: one moving shot; the word LAUNCH appears over it at 2 s.
+	FilmOverlay = Film{
+		Name: "overlay", Duration: 6, FPS: 25, HasAudio: true,
+		Overlays: []Span{{2, 6}},
+		video: src(moving, 6) + ",drawtext=fontfile=" + fontFile + ":text=LAUNCH:fontsize=28:fontcolor=white" +
+			":x=(w-tw)/2:y=h-th-12:enable='gte(t,2)'[v]",
+		audio: steady(6),
+	}
+	// FilmFlash: moving pattern, cut to bars at 2 s, a white flash 4.00-4.24 s
+	// (6 frames), then the same bars to the end.
+	FilmFlash = Film{
+		Name: "flash", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:    []float64{2},
+		Flashes: []Span{{4, 4.24}},
+		video:   concat(src(moving, 2), src(bars, 2), src(white, 0.24), src(bars, 1.76)),
+		audio:   steady(6),
+	}
+	// FilmStatic: moving pattern, cut at 1.5 s to still bars held for 5 s,
+	// cut at 6.5 s back to the moving pattern.
+	FilmStatic = Film{
+		Name: "static", Duration: 8, FPS: 25, HasAudio: true,
+		Cuts:   []float64{1.5, 6.5},
+		Static: []Span{{1.5, 6.5}},
+		video:  concat(src(moving, 1.5), src(bars, 5), src(moving, 1.5)),
+		audio:  steady(8),
+	}
+	// FilmSound: faint noise with tone bursts at 0.5, 1.5, 3 and 5 s and
+	// digital silence from 3.5 to 4.5 s; the picture cuts at 3 s, on a hit.
+	FilmSound = Film{
+		Name: "sound", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:     []float64{3},
+		Hits:     []float64{0.5, 1.5, 3, 5},
+		Silences: []Span{{3.5, 4.5}},
+		video:    concat(src(moving, 3), src(solid, 3)),
+		audio: "aevalsrc='if(between(t,3.5,4.5),0,0.02*(2*random(0)-1)+0.8*sin(2*PI*1000*t)*(" +
+			"between(t,0.5,0.6)+between(t,1.5,1.6)+between(t,3,3.1)+between(t,5,5.1)))':s=48000:d=6[a]",
+	}
+	// FilmNoAudio: moving pattern cut to bars at 2 s, with no audio stream.
+	FilmNoAudio = Film{
+		Name: "no-audio", Duration: 4, FPS: 25, HasAudio: false,
+		Cuts:  []float64{2},
+		video: concat(src(moving, 2), src(bars, 2)),
+	}
+)
+
+// Films lists every fixture film.
+func Films() []Film {
+	return []Film{FilmCuts, FilmFade, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio}
+}
+
+// fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
+// needs no path escaping and no fontconfig.
+const fontFile = "font.ttf"
+
+var (
+	fixMu   sync.Mutex
+	fixOnce = map[string]*sync.Once{}
+	fixErr  = map[string]error{}
+)
+
+// Path generates the film once per test run (cached across tests) and
+// returns its path. Treat the file as read-only; copy it to change it.
+func (f Film) Path(t testing.TB) string {
+	t.Helper()
+	if runDir == "" {
+		t.Fatal("testkit: call testkit.Main from TestMain")
+	}
+	dir := filepath.Join(runDir, "fixtures")
+	dst := filepath.Join(dir, f.Name+".mp4")
+	fixMu.Lock()
+	once, ok := fixOnce[f.Name]
+	if !ok {
+		once = new(sync.Once)
+		fixOnce[f.Name] = once
+	}
+	fixMu.Unlock()
+	once.Do(func() {
+		err := f.generate(dir, dst)
+		fixMu.Lock()
+		fixErr[f.Name] = err
+		fixMu.Unlock()
+	})
+	fixMu.Lock()
+	err := fixErr[f.Name]
+	fixMu.Unlock()
+	if err != nil {
+		t.Fatalf("testkit: generating fixture %s: %v", f.Name, err)
+	}
+	return dst
+}
+
+func (f Film) generate(dir, dst string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if strings.Contains(f.video, fontFile) {
+		if err := ensureFont(dir); err != nil {
+			return err
+		}
+	}
+	graph := f.video
+	if f.audio != "" {
+		graph += ";" + f.audio
+	}
+	args := []string{"-v", "error", "-y", "-filter_complex", graph, "-map", "[v]"}
+	if f.audio != "" {
+		args = append(args, "-map", "[a]", "-c:a", "aac", "-b:a", "128k")
+	}
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", "25",
+		"-t", fmt.Sprint(f.Duration), filepath.Base(dst))
+	cmd := exec.Command("ffmpeg", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, out)
+	}
+	return nil
+}
+
+var fontOnce sync.Once
+var fontErr error
+
+func ensureFont(dir string) error {
+	fontOnce.Do(func() {
+		src := filepath.Join(os.Getenv("WINDIR"), "Fonts", "arial.ttf")
+		b, err := os.ReadFile(src)
+		if err != nil {
+			fontErr = fmt.Errorf("drawtext needs a font: %w", err)
+			return
+		}
+		fontErr = os.WriteFile(filepath.Join(dir, fontFile), b, 0o644)
+	})
+	return fontErr
+}

@@ -1,0 +1,221 @@
+package testkit
+
+import (
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/hoangvu12/retake-video/internal/ff"
+)
+
+func TestMain(m *testing.M) { Main(m) }
+
+// These tests prove each fixture film holds what it claims, at the claimed
+// times, within one frame. They measure the files with ffmpeg directly.
+
+const (
+	w, h      = 64, 36
+	cutLevel  = 0.08 // mean frame-to-frame change (0..1) that only a cut reaches
+	stillDiff = 0.002
+)
+
+type measured struct {
+	film   Film
+	frames [][]byte
+	diff   []float64 // diff[i] is the change from frame i-1 to frame i
+}
+
+func measure(t *testing.T, f Film) measured {
+	t.Helper()
+	p := f.Path(t)
+	info, err := ff.Probe(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(info.Duration-f.Duration) > 0.05 || info.FPS != f.FPS || info.HasAudio != f.HasAudio {
+		t.Fatalf("%s probes as %+v, want %.2fs at %v fps, audio %v", f.Name, info, f.Duration, f.FPS, f.HasAudio)
+	}
+	frames, err := ff.Frames(p, w, h, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int(math.Round(f.Duration * f.FPS)); len(frames) != want {
+		t.Fatalf("%s has %d frames, want %d", f.Name, len(frames), want)
+	}
+	m := measured{film: f, frames: frames, diff: make([]float64, len(frames))}
+	for i := 1; i < len(frames); i++ {
+		m.diff[i] = meanAbs(frames[i-1], frames[i])
+	}
+	return m
+}
+
+func meanAbs(a, b []byte) float64 {
+	s := 0
+	for i := range a {
+		d := int(a[i]) - int(b[i])
+		if d < 0 {
+			d = -d
+		}
+		s += d
+	}
+	return float64(s) / float64(len(a)) / 255
+}
+
+func brightness(f []byte) float64 {
+	s := 0
+	for _, v := range f {
+		s += int(v)
+	}
+	return float64(s) / float64(len(f)) / 255
+}
+
+func (m measured) frame(t float64) int { return int(math.Round(t * m.film.FPS)) }
+
+// hardChanges are the frame indexes where the picture changes like a cut.
+func (m measured) hardChanges() []int {
+	var out []int
+	for i, d := range m.diff {
+		if d > cutLevel {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func near(i, want int) bool { return i >= want-1 && i <= want+1 }
+
+func expectHardChanges(t *testing.T, m measured, times ...float64) {
+	t.Helper()
+	got := m.hardChanges()
+	if len(got) != len(times) {
+		t.Fatalf("%s: hard changes at frames %v, want at %v s", m.film.Name, got, times)
+	}
+	for i, tm := range times {
+		if !near(got[i], m.frame(tm)) {
+			t.Errorf("%s: hard change at frame %d, want %.2fs (frame %d)", m.film.Name, got[i], tm, m.frame(tm))
+		}
+	}
+}
+
+func TestEveryFilmHasItsCutsAtTheKnownTimes(t *testing.T) {
+	for _, f := range Films() {
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			m := measure(t, f)
+			times := append([]float64(nil), f.Cuts...)
+			for _, s := range f.Flashes { // a flash is two hard changes, folded later
+				times = append(times, s.From, s.To)
+			}
+			slices.Sort(times)
+			expectHardChanges(t, m, times...)
+		})
+	}
+}
+
+func TestFadeBlendsBetweenItsEnds(t *testing.T) {
+	m := measure(t, FilmFade)
+	s := FilmFade.Fades[0]
+	before, mid, after := m.frames[m.frame(s.From)-1], m.frames[m.frame((s.From+s.To)/2)], m.frames[m.frame(s.To)]
+	ends := meanAbs(before, after)
+	if ends < 0.15 || meanAbs(before, mid) < ends/4 || meanAbs(mid, after) < ends/4 {
+		t.Fatalf("fade does not blend: ends %.3f, before-mid %.3f, mid-after %.3f", ends, meanAbs(before, mid), meanAbs(mid, after))
+	}
+	// Outside the fade the picture keeps moving only a little.
+	for i := m.frame(s.To) + 1; i < len(m.diff); i++ {
+		if m.diff[i] > cutLevel/2 {
+			t.Fatalf("change %.3f at frame %d after the fade", m.diff[i], i)
+		}
+	}
+}
+
+func TestOverlayAppearsAtItsTimeWithoutACut(t *testing.T) {
+	m := measure(t, FilmOverlay)
+	s := FilmOverlay.Overlays[0]
+	k := m.frame(s.From)
+	// The text sits in the bottom band: near-white pixels appear there at k.
+	white := func(f []byte) int {
+		n := 0
+		for _, v := range f[w*(h*3/4):] {
+			if v > 230 {
+				n++
+			}
+		}
+		return n
+	}
+	for i := k - 3; i < k+3; i++ {
+		if shown := white(m.frames[i]) > 10; shown != (i >= k) {
+			t.Errorf("frame %d: %d white pixels in the text band, overlay from frame %d", i, white(m.frames[i]), k)
+		}
+	}
+	if m.diff[k] > cutLevel {
+		t.Fatalf("overlay changes %.3f of the picture, as much as a cut", m.diff[k])
+	}
+}
+
+func TestFlashIsWhiteForItsSpanOnly(t *testing.T) {
+	m := measure(t, FilmFlash)
+	s := FilmFlash.Flashes[0]
+	if s.To-s.From >= 0.5 {
+		t.Fatalf("flash lasts %.2fs, want under half a second", s.To-s.From)
+	}
+	for i := m.frame(s.From) - 2; i < m.frame(s.To)+2; i++ {
+		inside := i >= m.frame(s.From) && i < m.frame(s.To)
+		if b := brightness(m.frames[i]); inside != (b > 0.95) {
+			t.Errorf("frame %d brightness %.2f, inside flash %v", i, b, inside)
+		}
+	}
+}
+
+func TestStaticStretchDoesNotMove(t *testing.T) {
+	m := measure(t, FilmStatic)
+	s := FilmStatic.Static[0]
+	if s.To-s.From <= 2 {
+		t.Fatalf("static stretch %.2fs must exceed 2s to be unseen", s.To-s.From)
+	}
+	for i := m.frame(s.From) + 1; i < m.frame(s.To); i++ {
+		if m.diff[i] > stillDiff {
+			t.Fatalf("frame %d moves by %.4f inside the static stretch", i, m.diff[i])
+		}
+	}
+}
+
+func TestSoundHasHitsAndASilentGap(t *testing.T) {
+	const sr = 8000
+	a, err := ff.Audio(FilmSound.Path(t), sr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Onsets: 10 ms windows whose RMS jumps above 0.3.
+	const win = sr / 100
+	var onsets []float64
+	loud := false
+	for i := 0; i+win <= len(a); i += win {
+		var e float64
+		for _, v := range a[i : i+win] {
+			e += float64(v) * float64(v)
+		}
+		now := math.Sqrt(e/win) > 0.3
+		if now && !loud {
+			onsets = append(onsets, float64(i)/sr)
+		}
+		loud = now
+	}
+	if len(onsets) != len(FilmSound.Hits) {
+		t.Fatalf("onsets %v, want %v", onsets, FilmSound.Hits)
+	}
+	for i, h := range FilmSound.Hits {
+		if math.Abs(onsets[i]-h) > 1/FilmSound.FPS {
+			t.Errorf("hit at %.3fs, want %.3fs", onsets[i], h)
+		}
+	}
+	for _, s := range FilmSound.Silences {
+		for i := int((s.From + 0.02) * sr); i < int((s.To-0.02)*sr); i++ {
+			if math.Abs(float64(a[i])) > 1e-3 {
+				t.Fatalf("sample %.3fs is %.4f inside the silence %+v", float64(i)/sr, a[i], s)
+			}
+		}
+		if before := a[int((s.From-0.05)*sr)]; before == 0 {
+			t.Errorf("no sound just before the silence")
+		}
+	}
+}
