@@ -63,7 +63,13 @@ type Env struct {
 	Work string
 	// Path, when not nil, replaces PATH for every command (see OnlyPrograms).
 	Path *string
+	// Vars are extra KEY=value environment entries for every command (see Setenv).
+	Vars []string
 }
+
+// Setenv sets an environment variable for every later command of this Env,
+// e.g. Setenv("RETAKE_VIDEO_POSTS_URL", server.URL).
+func (e *Env) Setenv(key, value string) { e.Vars = append(e.Vars, key+"="+value) }
 
 // Fresh returns an Env with an empty config: the CLI sees a first-time user.
 func Fresh(t testing.TB) *Env {
@@ -193,5 +199,5 @@ func (e *Env) environ() []string {
 	if e.Path != nil {
 		env = append(env, "PATH="+*e.Path)
 	}
-	return env
+	return append(env, e.Vars...)
 }
