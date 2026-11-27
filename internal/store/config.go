@@ -7,15 +7,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/hoangvu12/retake-video/internal/pd"
 )
 
 // ConfigDirEnv overrides the folder holding the per-user config file.
 const ConfigDirEnv = "RETAKE_VIDEO_CONFIG_DIR"
 
+// PostsURLEnv overrides the posts.design base address (tests point it at a
+// local fake site).
+const PostsURLEnv = "RETAKE_VIDEO_POSTS_URL"
+
 // Config is the per-user settings file.
 type Config struct {
 	Work string `json:"work,omitempty"`
+	// PostsURL replaces https://posts.design as the site's base address.
+	PostsURL string `json:"postsUrl,omitempty"`
 }
+
+// PostsURL is the posts.design base address: $RETAKE_VIDEO_POSTS_URL, else
+// the config's postsUrl, else the real site.
+func PostsURL(c Config) string {
+	if u := os.Getenv(PostsURLEnv); u != "" {
+		return u
+	}
+	if c.PostsURL != "" {
+		return c.PostsURL
+	}
+	return pd.DefaultBase
+}
+
+// Posts returns a posts.design client for the configured base address.
+func Posts(c Config) (*pd.Client, error) { return pd.New(PostsURL(c)) }
 
 // ConfigDir is where the config file lives: $RETAKE_VIDEO_CONFIG_DIR, or
 // retake-video under the user's config folder (%AppData% on Windows).

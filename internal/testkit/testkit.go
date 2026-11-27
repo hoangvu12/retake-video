@@ -1,7 +1,7 @@
 // Package testkit is the shared end-to-end test harness. It builds the
 // retake-video executable once per test run and runs it as a subprocess with a
 // temporary work folder and a temporary per-user config location, so tests
-// never touch the real profile. The executable is the only test seam.
+// never touch the real profile, credential store or clipboard. The executable is the only test seam.
 package testkit
 
 import (
@@ -63,7 +63,13 @@ type Env struct {
 	Work string
 	// Path, when not nil, replaces PATH for every command (see OnlyPrograms).
 	Path *string
+	// Vars are extra KEY=value environment entries for every command (see Setenv).
+	Vars []string
 }
+
+// Setenv sets an environment variable for every later command of this Env,
+// e.g. Setenv("RETAKE_VIDEO_POSTS_URL", server.URL).
+func (e *Env) Setenv(key, value string) { e.Vars = append(e.Vars, key+"="+value) }
 
 // Fresh returns an Env with an empty config: the CLI sees a first-time user.
 func Fresh(t testing.TB) *Env {
@@ -133,7 +139,14 @@ type Result struct {
 // Run runs the CLI with args and returns its exit code and output.
 func (e *Env) Run(args ...string) Result {
 	e.t.Helper()
+	return e.RunInput("", args...)
+}
+
+// RunInput runs the CLI like Run, with stdin as its standard input.
+func (e *Env) RunInput(stdin string, args ...string) Result {
+	e.t.Helper()
 	cmd := exec.Command(binary, args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Dir = e.Dir
 	cmd.Env = e.environ()
 	var out, errb bytes.Buffer
@@ -189,9 +202,11 @@ func (e *Env) environ() []string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, store.ConfigDirEnv+"="+e.ConfigDir)
+	// Logins go to a file in the temp config folder, never the real
+	// credential store, and the real clipboard is never read.
+	env = append(env, store.ConfigDirEnv+"="+e.ConfigDir, "RETAKE_VIDEO_CREDS=file", "RETAKE_VIDEO_CLIPBOARD=off")
 	if e.Path != nil {
 		env = append(env, "PATH="+*e.Path)
 	}
-	return env
+	return append(env, e.Vars...)
 }
