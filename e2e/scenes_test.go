@@ -32,6 +32,9 @@ type transitionOut struct {
 	To         float64 `json:"to"`
 	Confidence float64 `json:"confidence"`
 	Evidence   string  `json:"evidence"`
+	// Still is the time of the frame the evidence names (the plain ground, the
+	// peak blur, the blend), 0 for a cut.
+	Still float64 `json:"still"`
 }
 
 type cameraOut struct {
@@ -39,6 +42,7 @@ type cameraOut struct {
 	To     float64 `json:"to"`
 	Move   string  `json:"move"`
 	Amount float64 `json:"amount"`
+	Note   string  `json:"note"`
 }
 
 // moveAt is the camera move listed at t seconds.
@@ -119,7 +123,7 @@ func TestEveryFixtureSplitsExactlyAtItsSceneChanges(t *testing.T) {
 			for _, c := range append(append([]float64(nil), f.Cuts...), f.Blackouts...) {
 				want = append(want, start{c, "cut"})
 			}
-			for _, s := range slices.Concat(f.Fades, f.Whips, f.Slides, f.Wipes, f.Pushes, f.Pulls) {
+			for _, s := range slices.Concat(f.Fades, f.Whips, f.Slides, f.Wipes, f.Pushes, f.Pulls, f.Scales) {
 				want = append(want, start{s.To, "transition"})
 			}
 			slices.SortFunc(want, func(a, b start) int { return cmp.Compare(a.t, b.t) })
@@ -153,6 +157,9 @@ func TestEachSceneNamesItsTransitionKindAndSpan(t *testing.T) {
 		{f: testkit.FilmSlide, scene: 2, want: transitionOut{Kind: "slide", From: 3, To: 3.3}},
 		{f: testkit.FilmPush, scene: 2, want: transitionOut{Kind: "push", From: 3, To: 3.5}},
 		{f: testkit.FilmPull, scene: 2, want: transitionOut{Kind: "pull", From: 3, To: 3.5}},
+		// Part of the frame changes scale while the rest holds: a window
+		// shrinks away and the next grows from a corner.
+		{f: testkit.FilmScale, scene: 2, want: transitionOut{Kind: "scale", From: 2.5, To: 3.2, Evidence: "right"}},
 		// Its cut changes too little of the frame for a cut on its own; it
 		// is found inside the move, and its evidence says so.
 		{f: testkit.FilmCutInMove, scene: 2, want: transitionOut{Kind: "cut", From: 3.2, To: 3.2, Evidence: "inside a move"}},

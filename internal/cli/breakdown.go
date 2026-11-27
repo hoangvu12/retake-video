@@ -58,6 +58,9 @@ type prepareResult struct {
 	Changing   []bd.Changing `json:"changing"`
 	SceneCount int           `json:"sceneCount"`
 	Scenes     []sceneItem   `json:"scenes"`
+	// TitleCards are the film's title cards (text on a plain ground, held;
+	// see analyze.TitleCards).
+	TitleCards []analyze.TitleCard `json:"titleCards"`
 	// Sound is the measured sound section (see analyze.Sound).
 	Sound *analyze.Sound `json:"sound"`
 	// Palette is the measured colour palette (see analyze.Palette).
@@ -69,23 +72,24 @@ type prepareResult struct {
 // --full: what to do next and the measured overview. The frame list stays
 // in the task file and sampled.json.
 type compactResult struct {
-	Key            filmKey          `json:"key"`
-	Title          string           `json:"title"`
-	State          string           `json:"state"` // "needs-writing"
-	Video          videoFacts       `json:"video"`
-	Folder         string           `json:"folder"`
-	Task           string           `json:"task"`
-	Draft          string           `json:"draft"`
-	Sampled        string           `json:"sampled"`
-	SummaryOpening string           `json:"summaryOpening"`
-	SampledFrames  int              `json:"sampledFrames"`
-	SceneCount     int              `json:"sceneCount"`
-	Scenes         []compactScene   `json:"scenes"`
-	Unseen         []bd.Unseen      `json:"unseen"`
-	Changing       []bd.Changing    `json:"changing"`
-	Palette        []analyze.Colour `json:"palette"` // the film's colours; per scene in the task file
-	Sound          soundSummary     `json:"sound"`
-	Next           []string         `json:"next"`
+	Key            filmKey             `json:"key"`
+	Title          string              `json:"title"`
+	State          string              `json:"state"` // "needs-writing"
+	Video          videoFacts          `json:"video"`
+	Folder         string              `json:"folder"`
+	Task           string              `json:"task"`
+	Draft          string              `json:"draft"`
+	Sampled        string              `json:"sampled"`
+	SummaryOpening string              `json:"summaryOpening"`
+	SampledFrames  int                 `json:"sampledFrames"`
+	SceneCount     int                 `json:"sceneCount"`
+	Scenes         []compactScene      `json:"scenes"`
+	TitleCards     []analyze.TitleCard `json:"titleCards"`
+	Unseen         []bd.Unseen         `json:"unseen"`
+	Changing       []bd.Changing       `json:"changing"`
+	Palette        []analyze.Colour    `json:"palette"` // the film's colours; per scene in the task file
+	Sound          soundSummary        `json:"sound"`
+	Next           []string            `json:"next"`
 }
 
 // compactScene is a scene with the number of frames sampled in it.
@@ -115,7 +119,7 @@ func (p prepareResult) compact() compactResult {
 	out := compactResult{
 		Key: p.Key, Title: p.Title, State: p.State, Video: p.Video, Folder: p.Folder, Task: p.Task, Draft: p.Draft,
 		Sampled: p.Sampled, SummaryOpening: p.SummaryOpening, SampledFrames: p.SampledFrames, SceneCount: p.SceneCount,
-		Scenes: []compactScene{}, Unseen: p.Unseen, Changing: p.Changing, Palette: p.Palette.Colours, Next: p.Next,
+		Scenes: []compactScene{}, TitleCards: p.TitleCards, Unseen: p.Unseen, Changing: p.Changing, Palette: p.Palette.Colours, Next: p.Next,
 	}
 	for _, s := range p.Scenes {
 		out.Scenes = append(out.Scenes, compactScene{Index: s.Index, Start: s.Start, End: s.End,
@@ -207,13 +211,14 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		SceneCount:     len(scenes),
 		Sound:          sound,
 		Palette:        m.Palette(scenes),
+		TitleCards:     m.TitleCards(scenes),
 	}
 	res.Scenes = sceneItems(m, scenes, res.Frames)
 	task := bd.Task{
 		Title: film.Title, Film: filmArg(film), Video: film.Video, Folder: film.Dir, Draft: res.Draft,
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
-		Frames: res.Frames, Unseen: res.Unseen, Changing: rec.Changing, Sound: res.Sound, Palette: &res.Palette,
+		Frames: res.Frames, Unseen: res.Unseen, Changing: rec.Changing, Sound: res.Sound, Palette: &res.Palette, TitleCards: res.TitleCards,
 	}
 	if len(res.Frames) > 0 {
 		// Every still is scaled the same way: the first one gives their size.
@@ -224,7 +229,7 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 	for _, s := range res.Scenes {
 		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
 		if tr := s.Transition; tr != nil {
-			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence}
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
 		}
 		task.Scenes = append(task.Scenes, sc)
 	}

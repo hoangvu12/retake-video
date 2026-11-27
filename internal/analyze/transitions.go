@@ -68,7 +68,10 @@ const (
 	scaleAgree   = 0.75
 	moveExplains = 0.35
 
-	whipBlur  = 0.75
+	whipBlur = 0.75
+	// The still for a whip is the frame nearest its middle within blurNear of
+	// its least sharpness.
+	blurNear  = 1.05
 	whipAniso = 0.85
 
 	slideMin      = 1.5
@@ -90,6 +93,7 @@ type change struct {
 	from       int // the analysis frame where it began
 	confidence float64
 	evidence   string
+	at         int // the analysis frame the evidence names, -1 for none
 }
 
 // transition returns how the change at boundary b comes in; prev is the
@@ -97,7 +101,7 @@ type change struct {
 // A cut found inside a move moves b to the cut and makes it hard.
 func (m *Measure) transition(b *boundary, prev, minLen int) change {
 	if b.hard {
-		return change{KindCut, b.frame, 1, "the picture changed in one frame across most of it"}
+		return change{KindCut, b.frame, 1, "the picture changed in one frame across most of it", -1}
 	}
 	w := m.Whole
 	from := max(prev+1, min(b.first, b.frame-1))
@@ -139,23 +143,24 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 				break
 			}
 		}
-		return change{KindDissolve, from, 0.9, fmt.Sprintf("the picture passes through a plain ground (at %s s)", m.secs(at))}
+		return change{KindDissolve, from, 0.9, fmt.Sprintf("the picture passes through a plain ground (at %s s)", m.secs(at)), at}
 	}
 	if b.frame-from < 2 {
-		return change{KindCut, b.frame, 0.9, "the picture changed within one frame"}
+		return change{KindCut, b.frame, 0.9, "the picture changed within one frame", -1}
 	}
 	a, e := from-1, b.frame
 	if g := m.softGround(a, e); g >= 0 {
-		return change{KindDissolve, from, 0.75, fmt.Sprintf("the picture fades through a soft ground with no detail, held at %s s", m.secs(g))}
+		return change{KindDissolve, from, 0.75, fmt.Sprintf("the picture fades through a soft ground with no detail, held at %s s", m.secs(g)), g}
 	}
 	mv := m.motionOf(a, e, -1)
 	if k := m.loneJump(a, e); k >= 0 && k+1-prev >= minLen {
 		inner := m.motionOf(a, e, k)
 		b.frame, b.hard = k+1, true
 		return change{KindCut, k + 1, 0.85, fmt.Sprintf("a one-frame change at %s s (%.0f%% of the frame) inside %s over %s–%s s",
-			m.secs(k+1), 100*m.Cover[k], inner.describe(), m.secs(a+1), m.secs(e))}
+			m.secs(k+1), 100*m.Cover[k], inner.describe(), m.secs(a+1), m.secs(e)), -1}
 	}
 	span := fmt.Sprintf("over %s–%s s", m.secs(a+1), m.secs(e))
+	mid := (from + e) / 2
 	switch {
 	case mv.scale() >= pushScale && mv.agree >= scaleAgree && mv.explained >= moveExplains:
 		kind := KindPush
@@ -164,27 +169,36 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 		}
 		c := 0.4 + 0.3*min(1, (mv.scale()-1)/0.5) + 0.3*min(1, mv.explained/0.6)
 		return change{kind, from, round2(c), fmt.Sprintf("the picture %s by a whole-frame fit %s, carried through: the move explains %.0f%% of the change",
-			mv.scaling(), span, 100*mv.explained)}
+			mv.scaling(), span, 100*mv.explained), mid}
 	}
 	bl := m.blurOf(a, e)
 	if bl.ratio <= whipBlur && bl.ratio <= whipAniso*bl.other {
 		c := 0.5 + 0.5*min(1, (whipBlur-bl.ratio)/0.3)
 		return change{KindWhip, from, round2(c), fmt.Sprintf("strong motion blur along %s: the picture falls to %.0f%% of its sharpness along %s (%.0f%% along the other axis) %s",
-			bl.axis, 100*bl.ratio, bl.axis, 100*bl.other, span)}
+			bl.axis, 100*bl.ratio, bl.axis, 100*bl.other, span), bl.at}
 	}
 	// Whole-frame fits of moves that fill part of the frame misjudge their
 	// size, so a slide's evidence names its direction only.
 	if mv.shift() >= slideMin && mv.straight() >= slideAgree && mv.explained >= slideExplains && bl.ratio > whipBlur {
 		c := 0.3 + 0.3*min(1, mv.straight()) + 0.3*min(1, mv.explained/0.6) + 0.1*min(1, mv.shift()/4)
 		return change{KindSlide, from, round2(c), fmt.Sprintf("the picture moves %s %s without blur, carried through: the move explains %.0f%% of the change",
-			mv.direction(), span, 100*mv.explained)}
+			mv.direction(), span, 100*mv.explained), mid}
 	}
-	if left, ok := m.blendLeft(a, e); ok && left <= blendLeft {
+	if r, o, ok := m.regionScale(a, e, mv.explained); ok {
+		c := 0.4 + 0.3*min(1, (math.Exp(r.path())-1)/0.5) + 0.3*min(1, r.explained/0.6)
+		ev := fmt.Sprintf("part of the frame scales: %s %s %s, carried through: its own fit explains %.0f%% of its change, the whole frame's move %.0f%%",
+			r.name(), r.way(), span, 100*r.explained, 100*mv.explained)
+		if o != nil {
+			ev += fmt.Sprintf("; %s %s (%.0f%% explained)", o.name(), o.way(), 100*o.explained)
+		}
+		return change{KindScale, from, round2(c), ev, mid}
+	}
+	if left, even, ok := m.blendLeft(a, e); ok && left <= blendLeft {
 		c := 0.6 + 0.4*min(1, (blendLeft-left)/blendLeft)
-		return change{KindCrossfade, from, round2(c), fmt.Sprintf("a double image: the frames between are blends of the pictures before and after (%.0f%% left over) %s", 100*left, span)}
+		return change{KindCrossfade, from, round2(c), fmt.Sprintf("a double image: the frames between are blends of the pictures before and after (%.0f%% left over) %s", 100*left, span), even}
 	}
 	return change{KindChange, from, 0.3, fmt.Sprintf("no move, blur or blend explains it: %.0f%% of the frame changed, the camera's move explains %.0f%% of it (%s) %s",
-		100*m.cellCover(a, e), 100*mv.explained, mv.describe(), span)}
+		100*m.cellCover(a, e), 100*mv.explained, mv.describe(), span), mid}
 }
 
 // secs is analysis frame i's time as its still is labelled.
@@ -321,39 +335,49 @@ func (m *Measure) softGround(a, e int) int {
 type blurFacts struct {
 	axis         string
 	ratio, other float64
+	at           int // the frame where it is least sharp along axis
 }
 
 // blurOf measures the blur inside the change from frame a to frame e: the
 // frames between them against the settled pictures, two frames out either
 // side.
 func (m *Measure) blurOf(a, e int) blurFacts {
-	ratio := func(sh []float64) float64 {
+	ratio := func(sh []float64) (float64, int) {
 		ref := 0.0
 		for _, k := range []int{a - 2, a - 1, a, e, e + 1, e + 2} {
 			ref = max(ref, sh[m.clamp(k)])
 		}
-		least := math.Inf(1)
+		least, at := math.Inf(1), (a+e)/2
 		for k := a + 1; k < e; k++ {
 			least = min(least, sh[m.clamp(k)])
 		}
-		if ref <= 0 || math.IsInf(least, 1) {
-			return 1
+		// Of the frames about as blurred as the most, the one nearest the
+		// middle.
+		for k := a + 1; k < e; k++ {
+			if v := sh[m.clamp(k)]; v <= blurNear*least && (at == (a+e)/2 && sh[m.clamp(at)] > blurNear*least || abs(k-(a+e)/2) < abs(at-(a+e)/2)) {
+				at = k
+			}
 		}
-		return least / ref
+		if ref <= 0 || math.IsInf(least, 1) {
+			return 1, at
+		}
+		return least / ref, at
 	}
-	x, y := ratio(m.SharpX), ratio(m.SharpY)
+	x, xat := ratio(m.SharpX)
+	y, yat := ratio(m.SharpY)
 	if x <= y {
-		return blurFacts{"x", x, y}
+		return blurFacts{"x", x, y, xat}
 	}
-	return blurFacts{"y", y, x}
+	return blurFacts{"y", y, x, yat}
 }
 
 // blendLeft judges whether the frames between a and e are blends of frames a
 // and e: of each frame at least blendMid of the way from both ends (by
 // distance), what the best blend of the two leaves, over its distance to
-// the nearer end; the median of those. ok is false when no frame is that
-// far from both ends.
-func (m *Measure) blendLeft(a, e int) (float64, bool) {
+// the nearer end; the median of those, and the frame whose blend is most
+// even (nearest half of each). ok is false when no frame is that far from
+// both ends.
+func (m *Measure) blendLeft(a, e int) (float64, int, bool) {
 	A, B := m.channels(m.clamp(a), false), m.channels(m.clamp(e), false)
 	dist := func(x, y []float64) float64 {
 		s := 0.0
@@ -364,9 +388,10 @@ func (m *Measure) blendLeft(a, e int) (float64, bool) {
 	}
 	d := dist(A, B)
 	if d == 0 {
-		return 0, false
+		return 0, -1, false
 	}
 	var left []float64
+	even, evenBy := -1, math.Inf(1)
 	for j := a + 1; j < e; j++ {
 		X := m.channels(m.clamp(j), false)
 		near := min(dist(X, A), dist(X, B))
@@ -387,9 +412,12 @@ func (m *Measure) blendLeft(a, e int) (float64, bool) {
 			r += math.Abs(X[p] - (al*A[p] + (1-al)*B[p]))
 		}
 		left = append(left, r/float64(len(X))/near)
+		if by := math.Abs(al - 0.5); by < evenBy {
+			even, evenBy = j, by
+		}
 	}
 	if len(left) == 0 {
-		return 0, false
+		return 0, -1, false
 	}
-	return median(left), true
+	return median(left), even, true
 }

@@ -62,7 +62,7 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	for _, s := range sceneItems(ms.m, ms.scenes, nil) {
 		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
 		if tr := s.Transition; tr != nil {
-			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence}
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
 		}
 		in.Scenes = append(in.Scenes, sc)
 	}

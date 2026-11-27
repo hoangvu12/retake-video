@@ -22,7 +22,8 @@ import (
 //
 // Every scene start gets a frame first (or a sharper view of the same
 // picture within SampleSnap), and every transition longer than a few frames
-// one in its middle. Then every short state the frames so far don't show
+// one on the frame its evidence names (see Scene.Still), or in its middle.
+// Then every short state the frames so far don't show
 // gets one: a picture shown for ShortState seconds or less that rises and
 // falls (a box or brackets flashing up for a few frames just before a cut),
 // which the gap rule would otherwise keep from ever being picked; and so do
@@ -221,8 +222,8 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 	nearPick := func(i int) bool {
 		return slices.ContainsFunc(picked, func(p int) bool { return abs(i-p) < shortGapF })
 	}
-	// One frame in the middle of every transition longer than a few frames,
-	// so what it passes through (a plain ground, a blur) is seen; then on
+	// One frame inside every transition longer than a few frames, on what it
+	// passes through (a plain ground, a blur, a blend); then on
 	// the most changed state in the last lastSeconds before each scene
 	// change; then a frame inside every short state the frames so far don't
 	// show, most distinct first. These are short states all, up to shortMost
@@ -235,8 +236,20 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 		if s.Kind == "" || s.Kind == KindCut || start-s.first < transitionMin {
 			continue
 		}
-		if mid := (s.first + start) / 2; !nearPick(mid) {
-			add(mid)
+		// On the frame its evidence names (the plain ground, the peak blur,
+		// the blend), else its middle.
+		// A pick near it already (the scene start) moves it toward the
+		// middle.
+		mid := (s.first + start) / 2
+		at := mid
+		if s.at > s.first && s.at < start {
+			at = s.at
+		}
+		for at != mid && nearPick(at) {
+			at += (mid - at) / abs(mid-at)
+		}
+		if !nearPick(at) {
+			add(at)
 			shorts++
 		}
 	}

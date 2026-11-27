@@ -56,6 +56,21 @@ type Film struct {
 	// Moves are camera moves within one picture (pans, push-ins, speed
 	// changes): the picture keeps its content, so they are not scene changes.
 	Moves []Span
+	// Layers are stretches where part of the frame moves while a large part
+	// holds still (a card wall sliding under a fixed headline): no camera
+	// move. LayerHolds names where the still part is ("top").
+	Layers     []Span
+	LayerHolds string
+	// Scales are scene changes where part of the frame changes scale while
+	// the rest holds (a window shrinking away and the next growing from a
+	// corner); the new picture has settled at To.
+	Scales []Span
+	// Graphics are stretches where graphics fade in on a plain ground: the
+	// picture changes, but nothing moves.
+	Graphics []Span
+	// TitleCards are the times title cards (text on a plain ground, held)
+	// come on screen.
+	TitleCards []float64
 	// Static are stretches where the picture does not move at all.
 	Static []Span
 	// Reveals are small text appearing on a still ground: it starts to show
@@ -497,6 +512,80 @@ var (
 			":b='if(lt(X,48)*lt(Y,48),128,b(X,Y))',format=yuv420p[v]",
 		audio: steady(4),
 	}
+	// FilmLayer: the wall of cards slides left under a fixed band across the
+	// top of the frame (bars and a title), which holds still: it holds to
+	// 1.5 s, slides 1.5-3.5 s, then holds (as Timeless's cards sliding under
+	// its fixed headline and dial). Only part of the frame moves, so it is
+	// no camera move.
+	FilmLayer = Film{
+		Name: "layer", Duration: 5, FPS: 25, HasAudio: true,
+		Layers: []Span{{1.5, 3.5}}, LayerHolds: "top",
+		video: wall("l", 125) + ",zoompan=d=1:s=320x180:fps=25:z=2:x='120+260*" + ease(1.5, 3.5) + "':y=180[w];" +
+			"smptebars=s=320x60:d=0.04,loop=loop=124:size=1,setpts=N/25/TB" +
+			",drawtext=fontfile=" + fontFile + ":text='Fixed headline':fontsize=22:fontcolor=black:box=1:boxcolor=white:x=12:y=18[o];" +
+			"[w][o]overlay=0:0:shortest=1,trim=duration=5[v]",
+		audio: steady(5),
+	}
+	// FilmScale: a still phone (a frame of the test pattern) holds on the
+	// left of a light ground. On the right a panel (bars) grows from 0.6x to
+	// full size over 0.5-1.5 s while the rest holds, then swaps by scale:
+	// it shrinks away to its centre over 2.5-2.8 s and the next panel (the
+	// moving pattern, still) grows from its top-left corner over 2.8-3.2 s,
+	// settled at 3.2 s (as Codex's window swaps at 18.4 and 23.1 s).
+	FilmScale = Film{
+		Name: "scale", Duration: 5, FPS: 25, HasAudio: true,
+		Layers: []Span{{0.5, 1.5}}, LayerHolds: "left",
+		Scales: []Span{{2.5, 3.2}},
+		video: "color=c=0xdde2e6:" + size + ":d=5[g];" +
+			"testsrc=s=90x150:d=0.04,loop=loop=124:size=1,setpts=N/25/TB[ph];" +
+			"smptebars=s=140x110:d=0.04,loop=loop=124:size=1,setpts=N/25/TB" +
+			",scale=w='max(2,140*(0.6+0.4*" + easeT(0.5, 1.5) + ")*(1-0.98*" + easeT(2.5, 2.8) + "))'" +
+			":h='max(2,110*(0.6+0.4*" + easeT(0.5, 1.5) + ")*(1-0.98*" + easeT(2.5, 2.8) + "))':eval=frame[a];" +
+			"testsrc2=s=140x110:d=0.04,loop=loop=124:size=1,setpts=N/25/TB" +
+			",scale=w='max(2,140*(0.02+0.98*" + easeT(2.8, 3.2) + "))':h='max(2,110*(0.02+0.98*" + easeT(2.8, 3.2) + "))':eval=frame[b];" +
+			"[g][ph]overlay=25:15:shortest=1[g1];" +
+			"[g1][a]overlay=x='235-overlay_w/2':y='90-overlay_h/2':eval=frame:enable='lt(t,2.79)':shortest=1[g2];" +
+			"[g2][b]overlay=x=165:y=35:eval=frame:enable='gte(t,2.79)':shortest=1,trim=duration=5[v]",
+		audio: steady(5),
+	}
+	// FilmGraphics: a plain blue ground where white graphics (a box outline,
+	// a bar and a title) fade in over 1.5-3.0 s, then hold: nothing moves.
+	FilmGraphics = Film{
+		Name: "graphics", Duration: 5, FPS: 25, HasAudio: true,
+		Graphics: []Span{{1.5, 3}},
+		video: src(solid, 3) + "[g];" + src(solid, 3.5) +
+			",drawbox=x=40:y=30:w=240:h=120:color=white:t=4,drawbox=x=70:y=110:w=180:h=12:color=white:t=fill" +
+			",drawtext=fontfile=" + fontFile + ":text='Graphics':fontsize=28:fontcolor=white:x=(w-tw)/2:y=55[o];" +
+			"[g][o]xfade=transition=fade:duration=1.5:offset=1.5[v]",
+		audio: steady(5),
+	}
+	// FilmObject: a small picture (a crop of the wall) in the middle of a
+	// plain dark ground grows from 80 to 140 px wide over 1-4 s: no camera
+	// move, since most of the frame has nothing to show one (as Stampede's
+	// rocket on a black sky).
+	FilmObject = Film{
+		Name: "object", Duration: 5, FPS: 25, HasAudio: true,
+		video: "color=c=0x1a1d24:" + size + ":d=5[g];" +
+			wall("o", 125) + ",crop=640:360:80:40" +
+			",scale=w='2*trunc(40+30*clip((t-1)/3,0,1))':h=-2:eval=frame[o];" +
+			"[g][o]overlay=x='(W-w)/2':y='(H-h)/2':eval=frame:shortest=1,trim=duration=5[v]",
+		audio: steady(5),
+	}
+	// FilmTitleCards: three title cards, dark text typing on a plain light
+	// ground, each cut to and held 2 s, with the moving pattern between them:
+	// cards at 0, 4 and 8 s (as Codex's chapter cards).
+	FilmTitleCards = Film{
+		Name: "title-cards", Duration: 11, FPS: 25, HasAudio: true,
+		Cuts:       []float64{2, 4, 6, 8, 10},
+		TitleCards: []float64{0, 4, 8},
+		video: concat(lightCard(2)+typedAt("Use it anywhere", 0.2, 0.06, 70, 80, 22, "black"),
+			src(moving, 2),
+			lightCard(2)+typedAt("Control it all", 0.2, 0.06, 80, 80, 22, "black"),
+			src(moving, 2)+",negate",
+			lightCard(2)+typedAt("Ship today", 0.2, 0.06, 100, 80, 22, "black"),
+			src(moving, 1)),
+		audio: steady(11),
+	}
 	// FilmSquare: 4 s of the moving pattern in a 240x240 frame, for stills of
 	// a square film.
 	FilmSquare = Film{
@@ -583,7 +672,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmSlide, FilmRadial, FilmPush, FilmPull, FilmCutInMove, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmLongHold, FilmSquare, FilmCounter}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmSlide, FilmRadial, FilmPush, FilmPull, FilmCutInMove, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmBlip, FilmLastState, FilmTyping, FilmDriftTyping, FilmTurn, FilmPulse, FilmBuild, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmLongHold, FilmSquare, FilmCounter, FilmLayer, FilmScale, FilmGraphics, FilmObject, FilmTitleCards}
 }
 
 // CounterAt reads the frame number FilmCounter's corner block shows in a
@@ -691,3 +780,13 @@ func ensureFont(dir string) error {
 	})
 	return fontErr
 }
+
+// easeT is ease as a filter expression on the time t (for scale and
+// overlay, which have no input frame count).
+func easeT(from, to float64) string {
+	u := fmt.Sprintf("clip((t-%g)/%g,0,1)", from, to-from)
+	return fmt.Sprintf("(%s*%s*(3-2*%s))", u, u, u)
+}
+
+// lightCard is a plain light ground held d seconds, for title cards.
+func lightCard(d float64) string { return fmt.Sprintf("color=c=0xf6f5f2:"+size+":d=%g", d) }

@@ -34,6 +34,9 @@ type Rules struct {
 	// SceneChanges are the measured scenes after the first, each with how
 	// it comes in, for the uncertain transition warning.
 	SceneChanges []Scene
+	// TitleCards are the starts of the measured title cards: with two or
+	// more, an act starts at each one (see titleCardActs).
+	TitleCards []float64
 }
 
 // Hold is a stretch where the picture stands still.
@@ -516,7 +519,45 @@ func (c *checker) acts(path string, v any) []Act {
 		out = append(out, a)
 	}
 	c.covers(path, "act", spans)
+	c.titleCardActs(path, out)
 	return out
+}
+
+// titleCardActs checks that, with two or more title cards, an act starts
+// at each one, within EdgeTolerance. With more cards than acts can be, each
+// act starts at one instead.
+func (c *checker) titleCardActs(path string, acts []Act) {
+	cards := c.r.TitleCards
+	if len(cards) < 2 || len(acts) == 0 {
+		return
+	}
+	near := func(t float64, at []float64) bool {
+		return slices.ContainsFunc(at, func(x float64) bool { return math.Abs(x-t) <= EdgeTolerance+1e-9 })
+	}
+	list := make([]string, len(cards))
+	for i, t := range cards {
+		list[i] = secs(t)
+	}
+	all := strings.Join(list, ", ")
+	if len(cards) > MaxActs {
+		for i, a := range acts {
+			if !near(a.StartSeconds, cards) {
+				c.add(join(index(path, i), "startSeconds"), "%s is not at a title card; the film has %d title cards (at %s s), more than %d acts can start at, so each act starts at one",
+					secs(a.StartSeconds), len(cards), all, MaxActs)
+			}
+		}
+		return
+	}
+	starts := make([]float64, len(acts))
+	for i, a := range acts {
+		starts[i] = a.StartSeconds
+	}
+	for _, t := range cards {
+		if !near(t, starts) {
+			c.add(path, "no act starts at the title card at %s s; the film has %d title cards (at %s s), and an act starts at each one (within %g s)",
+				secs(t), len(cards), all, EdgeTolerance)
+		}
+	}
 }
 
 // covers checks that spans run in order, each after the last with no gap or

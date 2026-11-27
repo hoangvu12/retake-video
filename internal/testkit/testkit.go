@@ -99,7 +99,8 @@ func New(t testing.TB) *Env {
 }
 
 // OnlyPrograms makes the CLI see a PATH holding only the named programs
-// (looked up on the real PATH), e.g. OnlyPrograms("ffmpeg") hides ffprobe.
+// (looked up on the real PATH, each with the DLLs in its folder), e.g.
+// OnlyPrograms("ffmpeg") hides ffprobe.
 func (e *Env) OnlyPrograms(names ...string) {
 	e.t.Helper()
 	dir := filepath.Join(filepath.Dir(e.Dir), "bin")
@@ -111,10 +112,18 @@ func (e *Env) OnlyPrograms(names ...string) {
 		if err != nil {
 			e.t.Fatalf("testkit: %s not on PATH: %v", n, err)
 		}
-		dst := filepath.Join(dir, filepath.Base(src))
-		if err := os.Link(src, dst); err != nil {
-			if err := copyFile(src, dst); err != nil {
-				e.t.Fatal(err)
+		// The program with the DLLs beside it: a build that loads them from
+		// its own folder cannot start without them.
+		dlls, _ := filepath.Glob(filepath.Join(filepath.Dir(src), "*.dll"))
+		for _, f := range append([]string{src}, dlls...) {
+			dst := filepath.Join(dir, filepath.Base(f))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			if err := os.Link(f, dst); err != nil {
+				if err := copyFile(f, dst); err != nil {
+					e.t.Fatal(err)
+				}
 			}
 		}
 	}

@@ -39,6 +39,8 @@ type Task struct {
 	Sound any
 	// Palette is the measured colour palette. nil: not measured.
 	Palette *analyze.Palette
+	// TitleCards are the measured title cards.
+	TitleCards []analyze.TitleCard
 }
 
 // Scene is one measured scene.
@@ -54,7 +56,7 @@ type Scene struct {
 }
 
 // Transition is how a scene comes in: Kind is cut, dissolve, crossfade,
-// whip, push, pull, slide or change (no kind well supported); From is where
+// whip, push, pull, slide, scale or change (no kind well supported); From is where
 // the change begins and To where the new picture has settled (the scene's
 // start); Confidence (0..1) is how well the measurements support Kind and
 // Evidence what they show.
@@ -64,6 +66,8 @@ type Transition struct {
 	To         float64 `json:"to"`
 	Confidence float64 `json:"confidence"`
 	Evidence   string  `json:"evidence"`
+	// Still is the time of the frame the evidence names, 0 for none.
+	Still float64 `json:"still"`
 }
 
 // SureKind is the least confidence at which a transition's kind is well
@@ -71,9 +75,13 @@ type Transition struct {
 const SureKind = 0.6
 
 // midStill is the sampled frame inside the transition, to cite for it: the
-// one nearest its middle. "none" for a cut or when none falls inside.
+// one nearest the frame its evidence names, else its middle. "none" for a
+// cut or when none falls inside.
 func (t Task) midStill(tr Transition) string {
 	best, mid := -1, (tr.From+tr.To)/2
+	if tr.Still > tr.From && tr.Still < tr.To {
+		mid = tr.Still
+	}
 	for i, f := range t.Frames {
 		if f.Seconds > tr.From+1e-6 && f.Seconds < tr.To-1e-6 && (best < 0 || math.Abs(f.Seconds-mid) < math.Abs(t.Frames[best].Seconds-mid)) {
 			best = i
@@ -279,7 +287,7 @@ func (t Task) Markdown() string {
 	p("    %s\n\n", t.Opening)
 
 	p("## Scenes\n\n")
-	p("Each scene after the first comes in by the measured kind of change: cut (one frame to the next, also inside a camera move), dissolve (through a plain ground), crossfade (a double image: one picture fading into the next), whip (a move with strong motion blur), push (the picture grows: a push-in), pull (it shrinks: a pull-back), slide (it moves one way without blur) or change (no kind is well supported). ")
+	p("Each scene after the first comes in by the measured kind of change: cut (one frame to the next, also inside a camera move), dissolve (through a plain ground), crossfade (a double image: one picture fading into the next), whip (a move with strong motion blur), push (the picture grows: a push-in), pull (it shrinks: a pull-back), slide (it moves one way without blur), scale (part of the frame changes scale while the rest does not: a window shrinking away or growing in) or change (no kind is well supported). ")
 	p("`confidence` (0 to 1) is how well the measurements support the kind and `evidence` says what they show. ")
 	p("The change runs from `from` to `to`, where the new picture has settled (the scene's start). ")
 	p("Describe each scene change by its kind, cite the mid-change still for it and draw on its `evidence`: \"cut\" only where the table says cut, and never name a kind the table doesn't give. ")
@@ -296,13 +304,15 @@ func (t Task) Markdown() string {
 	p("\n")
 
 	p("### Camera (measured)\n\n")
-	p("The camera's motion over each scene, measured from a fit of the whole frame: hold, pan-left, pan-right, tilt-up, tilt-down, push-in, pull-out, drift (moving several ways at once) or unclear. ")
-	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out its change of scale in %% (25 is 1.25×), for a drift its shift in %% of the width. ")
-	p("A move of only part of the frame (a phone sliding over a still backdrop) shows smaller than it is, or as a drift. Cite camera motion from this table, not from the stills.\n\n")
-	p("| scene | from | to | camera | amount |\n|---|---|---|---|---|\n")
+	p("The camera's motion over each scene, measured region by region: hold, pan-left, pan-right, tilt-up, tilt-down, push-in, pull-out or drift (moving several ways at once) only when the whole frame moves; ")
+	p("layer when part of the frame moves while a large part holds still (cards sliding under a fixed headline, a thread scrolling in a still phone, a panel growing), its `note` saying what holds and how the rest moves; ")
+	p("unclear when the picture changes in ways no move explains (a fade, graphics appearing, things changing shape). ")
+	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out its change of scale in %% (25 is 1.25×), for a drift or a layer move its shift in %% of the width. ")
+	p("A layer move is no camera move: describe the part that moves, never a pan, tilt or zoom. Cite camera motion from this table, not from the stills.\n\n")
+	p("| scene | from | to | camera | amount | note |\n|---|---|---|---|---|---|\n")
 	for _, s := range t.Scenes {
 		for _, c := range s.Camera {
-			p("| %d | %s | %s | %s | %.1f |\n", s.Index, secs(c.From), secs(c.To), c.Move, c.Amount)
+			p("| %d | %s | %s | %s | %.1f | %s |\n", s.Index, secs(c.From), secs(c.To), c.Move, c.Amount, c.Note)
 		}
 	}
 	p("\n")
@@ -360,6 +370,7 @@ func (t Task) Markdown() string {
 		stretches(cs)
 	}
 
+	t.titleCards(p)
 	p("## Sound (measured)\n\n")
 	if t.Sound == nil {
 		p("Not measured yet. Don't describe sound from the frames.\n\n")
@@ -417,7 +428,7 @@ func (t Task) Markdown() string {
 	p("- `borrow[].idea`: concrete and numeric, e.g. \"swap the wireframe for the render within about 0.6 s\", and describing only what its cited stills show: no counts or mechanisms the stills don't prove (not \"grows into\" when it fades through the ground). The checker judges borrow ideas too.\n")
 	p("- `uncertainty`: plain strings, no `at`. Name every unseen stretch you did not look at, every uncertain scene change with its time, every text whose spelling stays unsure, and anything you could not tell from the frames. ")
 	p("A local file has no brand, author or post to credit; that is not an uncertainty.\n")
-	p("- `acts`: 1 to 4 titled acts. When the film has two or more chapter or title cards, each act starts at one. Otherwise use 2 to 4 acts that start at scene changes marking a change of purpose; a single act only for a film under about 10 s.\n")
+	p("- `acts`: 1 to 4 titled acts. When the film has two or more chapter or title cards (see Title cards), each act starts at one: `validate` fails otherwise. Otherwise use 2 to 4 acts that start at scene changes marking a change of purpose; a single act only for a film under about 10 s.\n")
 	p("- `model`: your model id, e.g. `claude-opus-5-5`.\n\n")
 
 	p("## Rules `validate` enforces\n\n")
@@ -514,4 +525,28 @@ func codeList(xs []string) string {
 		q[i] = "`" + x + "`"
 	}
 	return strings.Join(q, ", ")
+}
+
+// titleCards writes the Title cards section.
+func (t Task) titleCards(p func(string, ...any)) {
+	p("## Title cards\n\n")
+	if len(t.TitleCards) == 0 {
+		p("None measured: no text held on a plain ground.\n\n")
+		return
+	}
+	p("Measured title cards: text on a plain ground, held. Quote each one's text in its beat (typed text at its last legible state). ")
+	if len(t.TitleCards) >= 2 {
+		p("With %d of them, an act starts at each one, at its start as listed (within %g s); `validate` fails otherwise.\n\n", len(t.TitleCards), EdgeTolerance)
+	} else {
+		p("With only one, acts need not start at it.\n\n")
+	}
+	p("| start | end | types on |\n|---|---|---|\n")
+	for _, c := range t.TitleCards {
+		typed := "no"
+		if c.TypesOn {
+			typed = "yes"
+		}
+		p("| %s | %s | %s |\n", secs(c.Start), secs(c.End), typed)
+	}
+	p("\n")
 }

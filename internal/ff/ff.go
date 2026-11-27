@@ -4,6 +4,7 @@ package ff
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -33,9 +34,35 @@ func run(name string, args ...string) ([]byte, error) {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+		return nil, failed(name, args, err, errb.String())
 	}
 	return out.Bytes(), nil
+}
+
+// CouldNotStart is the error when a program on PATH fails to start (a file
+// that is no program, or a build missing a DLL), naming it and doctor.
+func CouldNotStart(name string, err error) error {
+	return fmt.Errorf("%s could not start (%v); run retake-video doctor to check it", name, err)
+}
+
+// NotStarted says whether err, with the program's stderr, is a program that
+// never got going: it failed to start, or Windows ended it while loading
+// (an NTSTATUS error code, 0xC0000000 or above, such as 0xc0000135 for a
+// missing DLL) before it printed anything.
+func NotStarted(err error, stderr string) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return true
+	}
+	return uint32(ee.ExitCode()) >= 0xC0000000 && strings.TrimSpace(stderr) == ""
+}
+
+// failed is the error for name args failing with err and stderr.
+func failed(name string, args []string, err error, stderr string) error {
+	if NotStarted(err, stderr) {
+		return CouldNotStart(name, err)
+	}
+	return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr))
 }
 
 // Probe reads size, frame rate, duration and whether the film has sound.
@@ -117,7 +144,7 @@ func EachFrame(src, vf string, w, h, ch int, fn func(i int, frame []byte)) error
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return CouldNotStart("ffmpeg", err)
 	}
 	buf := make([]byte, w*h*ch)
 	var readErr error
@@ -142,7 +169,7 @@ func EachFrame(src, vf string, w, h, ch int, fn func(i int, frame []byte)) error
 		return fmt.Errorf("reading frames from ffmpeg %s: %v (ffmpeg: %v: %s)", strings.Join(args, " "), readErr, err, strings.TrimSpace(errb.String()))
 	}
 	if err != nil {
-		return fmt.Errorf("ffmpeg %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+		return failed("ffmpeg", args, err, errb.String())
 	}
 	return nil
 }
@@ -185,7 +212,7 @@ func Loudness(src string) (lufs, peak float64, err error) {
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	if err = cmd.Run(); err != nil {
-		return 0, 0, err
+		return 0, 0, failed("ffmpeg", cmd.Args[1:], err, errb.String())
 	}
 	txt := errb.String()
 	if i := strings.LastIndex(txt, "Summary:"); i >= 0 {

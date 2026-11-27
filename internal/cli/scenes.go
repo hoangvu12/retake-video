@@ -54,7 +54,7 @@ type sceneItem struct {
 }
 
 // transition is how a scene comes in: kind is one of analyze's Kind*
-// values (cut, dissolve, crossfade, whip, push, pull, slide, or change when
+// values (cut, dissolve, crossfade, whip, push, pull, slide, scale, or change when
 // no kind is well supported); from is where the change begins, to where the
 // new picture has settled (the scene's start); confidence (0..1) is how
 // well the measurements support the kind and evidence says what they show.
@@ -64,13 +64,17 @@ type transition struct {
 	To         float64 `json:"to"`
 	Confidence float64 `json:"confidence"`
 	Evidence   string  `json:"evidence"`
+	// Still is the time of the frame the evidence names (the plain ground of
+	// a dissolve, the peak blur of a whip, the blend of a crossfade, else the
+	// middle of the change), 0 for a cut.
+	Still float64 `json:"still"`
 }
 
 func transitionOf(s analyze.Scene) *transition {
 	if s.Kind == "" {
 		return nil
 	}
-	return &transition{Kind: s.Kind, From: round(s.From, 3), To: round(s.To, 3), Confidence: round(s.Confidence, 2), Evidence: s.Evidence}
+	return &transition{Kind: s.Kind, From: round(s.From, 3), To: round(s.To, 3), Confidence: round(s.Confidence, 2), Evidence: s.Evidence, Still: s.Still}
 }
 
 type scenesResult struct {

@@ -141,12 +141,15 @@ func measured(film store.Film) (filmMeasures, error) {
 	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}
+	for _, c := range m.TitleCards(scenes) {
+		fm.rules.TitleCards = append(fm.rules.TitleCards, c.Start)
+	}
 	if from, to, ok := m.EndHold(scenes); ok {
 		fm.rules.EndHold = &bd.Hold{From: from, To: to}
 	}
 	for _, s := range scenes[min(1, len(scenes)):] {
 		fm.rules.SceneChanges = append(fm.rules.SceneChanges, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith,
-			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence}})
+			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence, Still: s.Still}})
 	}
 	return fm, nil
 }

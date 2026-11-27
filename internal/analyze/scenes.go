@@ -142,6 +142,7 @@ const (
 	KindPush      = "push"      // the picture scales up, carried through: a push-in
 	KindPull      = "pull"      // the picture scales down, carried through: a pull-back
 	KindSlide     = "slide"     // the picture moves one way, carried through, unblurred
+	KindScale     = "scale"     // part of the frame changes scale while the rest does not
 	KindChange    = "change"    // none of these is well supported
 )
 
@@ -160,8 +161,14 @@ type Scene struct {
 	// Evidence says what they show.
 	Confidence float64
 	Evidence   string
+	// Still is the time of the frame the evidence names, as its still is
+	// labelled (the plain ground of a dissolve, the peak blur of a whip, the
+	// blend of a crossfade; the middle of a move); 0 for a cut.
+	Still float64
 	// first is the analysis frame where the change began.
 	first int
+	// at is the analysis frame of Still, -1 for none.
+	at int
 }
 
 // boundary is the first frame of a new picture.
@@ -641,14 +648,18 @@ func (m *Measure) fold(bs []boundary) []Scene {
 	}
 	var out []Scene
 	start, opens := 0, OpensStart
-	var ch change
+	ch := change{at: -1}
 	for i := 0; i <= len(bs); i++ {
 		end := n
 		if i < len(bs) {
 			end = bs[i].frame
 		}
-		out = append(out, Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens,
-			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from})
+		sc := Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens,
+			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from, at: ch.at}
+		if ch.at >= 0 {
+			sc.Still = m.FrameSeconds(m.SourceFrameOf(ch.at))
+		}
+		out = append(out, sc)
 		if i < len(bs) {
 			start, opens, ch = bs[i].frame, OpensTransition, chs[i]
 			if bs[i].hard {
