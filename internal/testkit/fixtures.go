@@ -39,6 +39,8 @@ type Film struct {
 	Hits []float64
 	// Silences are stretches of digital silence in the sound.
 	Silences []Span
+	// BPM is the steady tempo of the hits, 0 when they keep no tempo.
+	BPM float64
 
 	video string // filtergraph ending in [v]
 	audio string // filtergraph ending in [a]; empty for no audio stream
@@ -143,6 +145,25 @@ var (
 		audio: "aevalsrc='if(between(t,3.5,4.5),0,0.02*(2*random(0)-1)+0.8*sin(2*PI*1000*t)*(" +
 			"between(t,0.5,0.6)+between(t,1.5,1.6)+between(t,3,3.1)+between(t,5,5.1)))':s=48000:d=6[a]",
 	}
+	// FilmBeat: tone bursts every 0.5 s (120 BPM) from 0.5 s to 7.5 s over
+	// faint noise; the picture cuts at 4 s, on a beat.
+	FilmBeat = Film{
+		Name: "beat", Duration: 8, FPS: 25, HasAudio: true,
+		Cuts:  []float64{4},
+		Hits:  beats(0.5, 7.5, 0.5),
+		BPM:   120,
+		video: concat(src(moving, 4), src(solid, 4)),
+		audio: "aevalsrc='0.02*(2*random(0)-1)+0.8*sin(2*PI*1000*t)*lt(mod(t,0.5),0.1)*gte(t,0.5)':s=48000:d=8[a]",
+	}
+	// FilmSilentTrack: moving pattern cut to bars at 2 s, with an audio
+	// stream of digital silence.
+	FilmSilentTrack = Film{
+		Name: "silent-track", Duration: 4, FPS: 25, HasAudio: true,
+		Cuts:     []float64{2},
+		Silences: []Span{{0, 4}},
+		video:    concat(src(moving, 2), src(bars, 2)),
+		audio:    "anullsrc=r=48000:cl=mono:d=4[a]",
+	}
 	// FilmNoAudio: moving pattern cut to bars at 2 s, with no audio stream.
 	FilmNoAudio = Film{
 		Name: "no-audio", Duration: 4, FPS: 25, HasAudio: false,
@@ -167,6 +188,15 @@ var (
 	}
 )
 
+// beats are the times from, from+step, ... up to to.
+func beats(from, to, step float64) []float64 {
+	var out []float64
+	for i := 0; from+float64(i)*step <= to+1e-9; i++ {
+		out = append(out, from+float64(i)*step)
+	}
+	return out
+}
+
 // alternating is n moving shots of d seconds each, cut between the moving
 // pattern and its negative.
 func alternating(n int, d float64) string {
@@ -182,7 +212,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmNoAudio, FilmLong, FilmVeryLong}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmNoAudio, FilmLong, FilmVeryLong}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext

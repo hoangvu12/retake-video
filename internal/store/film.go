@@ -20,6 +20,10 @@
 //	  sampled.json   those frames ({seconds, path} relative to the folder)
 //	                 and the unseen stretches, stamped with the source's
 //	                 fingerprint; sampled and requested frames are citable
+//	  sound.json     cached sound measurement (loudness, every detected hit,
+//	                 silences, tempo), stamped with the source's fingerprint;
+//	                 scene-change alignment is worked out on each use (see
+//	                 analyze/sound.go for the section's fields)
 //	  task.md        the task file the agent writes its draft from
 //	  draft.json     the agent's draft (breakdown, acts, model)
 //

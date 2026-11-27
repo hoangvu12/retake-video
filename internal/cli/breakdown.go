@@ -63,9 +63,9 @@ type prepareResult struct {
 	Unseen         []bd.Unseen `json:"unseen"`
 	SceneCount     int         `json:"sceneCount"`
 	Scenes         []sceneItem `json:"scenes"`
-	// Sound is the measured sound section, null until ticket #8 measures it.
-	Sound any      `json:"sound"`
-	Next  []string `json:"next"`
+	// Sound is the measured sound section (see analyze.Sound).
+	Sound *analyze.Sound `json:"sound"`
+	Next  []string       `json:"next"`
 }
 
 func runBreakdown(c *Ctx, args []string) (any, error) {
@@ -95,6 +95,11 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		return nil, err
 	}
 
+	sound, err := m.Sound(film, scenes)
+	if err != nil {
+		return nil, err
+	}
+
 	dur := m.Duration()
 	res := prepareResult{
 		Key:       filmKey{Kind: film.Kind, ID: film.ID},
@@ -114,6 +119,7 @@ func prepare(c *Ctx, film store.Film) (any, error) {
 		Unseen:         rec.Unseen,
 		SceneCount:     len(scenes),
 		Scenes:         []sceneItem{},
+		Sound:          sound,
 		Next:           bd.NextSteps(filmArg(film), film.Path(bd.DraftFile)),
 	}
 	for i, fr := range rec.Frames {
