@@ -41,6 +41,8 @@ type Task struct {
 	Palette *analyze.Palette
 	// TitleCards are the measured title cards.
 	TitleCards []analyze.TitleCard
+	// EndCard is the end-card candidate, nil for none.
+	EndCard *EndCandidate
 }
 
 // Scene is one measured scene.
@@ -443,6 +445,7 @@ func (t Task) Markdown() string {
 	}
 
 	t.titleCards(p)
+	t.endCard(p)
 	p("## Sound (measured)\n\n")
 	if t.Sound == nil {
 		p("Not measured yet. Don't describe sound from the frames.\n\n")
@@ -518,6 +521,9 @@ func (t Task) Markdown() string {
 		fmt.Sprintf("There are %d to %d acts, each with a title, in order, contiguous, from 0 to %s s, within %g s.", MinActs, MaxActs, secs(t.Duration), EdgeTolerance),
 		"`model` is a non-empty string.",
 	}
+	if k := t.EndCard; k != nil {
+		rules = append(rules, fmt.Sprintf("`endCard.present` is true, since the film has an end-card candidate (%s–%s s, see End card), unless the description names that span and says it is not a sign-off.", secs(k.From), secs(k.To)))
+	}
 	for i, r := range rules {
 		p("%d. %s\n", i+1, r)
 	}
@@ -525,7 +531,6 @@ func (t Task) Markdown() string {
 	p("- More than %g beats per scene (over %d here): the beats are finer than scene-level units of purpose; merge them as the warning says.\n",
 		BeatsPerScene, int(BeatsPerScene*float64(len(t.Scenes))))
 	p("- Too few type sizes: give the height, as a %% of the frame's height, of each kind of main text (up to %d), the first main title always, each measured with `look`.\n", TypeSizes)
-	p("- `endCard.present` false while the film's last picture holds still: look at the stills there. A held logo, wordmark or emblem, with or without words, is `present: true`; otherwise say in the description what the held picture is.\n")
 	p("- An uncertain scene change named as a sure kind: say \"uncertain\" in that sentence, or add an `uncertainty` entry naming its time, and describe what the mid-change still shows.\n")
 	p("- An onset (\"from X s\", \"appears at X s\", \"by X s\") dated at the earliest still its field cites while an uncited still earlier in the same scene exists: open that still; cite the earliest still that shows the thing, or write \"between a and X s\" and cite both. A beat may cite the nearest still before its start for this.\n")
 	p("- Text quoted in a changing stretch from a still earlier than the stretch's last: quote the text's last legible state, cited at the still that shows it.\n\n")
@@ -602,6 +607,22 @@ func codeList(xs []string) string {
 		q[i] = "`" + x + "`"
 	}
 	return strings.Join(q, ", ")
+}
+
+// endCard writes the End card section.
+func (t Task) endCard(p func(string, ...any)) {
+	p("## End card\n\n")
+	k := t.EndCard
+	if k == nil {
+		p("No candidate: the film's last picture doesn't hold still for %g s before it ends (or goes black).\n\n", analyze.EndHoldSeconds)
+		return
+	}
+	p("Candidate: the last held picture that isn't plain, from %s to %s s (%.1f s)", secs(k.From), secs(k.To), k.To-k.From)
+	if k.Still > 0 {
+		p(", still at %s s", secs(k.Still))
+	}
+	p(". Look at it: a held logo, emblem or wordmark, with or without words, is the end card, so `endCard.present` is true. ")
+	p("If it isn't a brand sign-off, set present to false and say so in the description, naming its span (%s–%s s), the words \"not a sign-off\", and what it is; `validate` fails otherwise.\n\n", secs(k.From), secs(k.To))
 }
 
 // titleCards writes the Title cards section.

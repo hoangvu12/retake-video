@@ -46,6 +46,7 @@ type prepareOut struct {
 	Changing       []unseenOut    `json:"changing"`
 	Scenes         []sceneOut     `json:"scenes"`
 	Sound          any            `json:"sound"`
+	EndCard        *endCardOut    `json:"endCard"`
 	Next           []string       `json:"next"`
 }
 

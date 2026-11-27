@@ -70,10 +70,12 @@ func regionFits(a, b []float64, t xform) [tilesX * tilesY]tileFit {
 			d0 := tileDist(a, b, xform{1, 0, 0}, x0, y0)
 			// A slow move changes a tile little: it is carried when the
 			// move fits it clearly better than standing still, or barely
-			// moves it (the middle of a push-in).
+			// moves it (the middle of a push-in) and fits it still. A tile
+			// the move would smear while it holds (a fixed title over
+			// cards settling) is no part of the move.
 			if moved {
 				sx, sy := shiftAt(t, x0, y0)
-				if dT := tileDist(a, b, t, x0, y0); dT <= tileExplain*d0 || d0 < tileStill && (dT < tileCloser*d0 || math.Hypot(sx, sy) < tileBarely) {
+				if dT := tileDist(a, b, t, x0, y0); dT <= tileExplain*d0 || d0 < tileStill && (dT < tileCloser*d0 || math.Hypot(sx, sy) < tileBarely && dT < tileStill) {
 					k.kind = tileCarried
 					k.sx, k.sy = shiftAt(t, x0, y0)
 					continue

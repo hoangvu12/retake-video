@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -145,14 +146,30 @@ func measured(film store.Film) (filmMeasures, error) {
 	for _, c := range m.TitleCards(scenes) {
 		fm.rules.TitleCards = append(fm.rules.TitleCards, c.Start)
 	}
-	if from, to, ok := m.EndHold(scenes); ok {
-		fm.rules.EndHold = &bd.Hold{From: from, To: to}
-	}
+	fm.rules.EndCard = endCandidate(m, scenes, rec.Frames)
 	for _, s := range scenes[min(1, len(scenes)):] {
 		fm.rules.SceneChanges = append(fm.rules.SceneChanges, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith,
 			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence, Still: s.Still}})
 	}
 	return fm, nil
+}
+
+// endCandidate is the film's end-card candidate (see analyze.EndCard), with
+// the sampled frame nearest its middle among frames inside it as its still;
+// nil when there is none.
+func endCandidate(m *analyze.Measure, scenes []analyze.Scene, frames []store.SeenFrame) *bd.EndCandidate {
+	from, to, ok := m.EndCard(scenes)
+	if !ok {
+		return nil
+	}
+	out := &bd.EndCandidate{From: from, To: to}
+	mid := (from + to) / 2
+	for _, f := range frames {
+		if f.Seconds >= from && f.Seconds < to && (out.Still == 0 || math.Abs(f.Seconds-mid) < math.Abs(out.Still-mid)) {
+			out.Still = f.Seconds
+		}
+	}
+	return out
 }
 
 // checkedBreakdown returns the film's checked breakdown while it still

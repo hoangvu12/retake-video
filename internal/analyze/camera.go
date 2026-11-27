@@ -18,13 +18,21 @@ import (
 //     still, and the whole frame's move carries at least wholeAgree of them,
 //     or, for a slow move over fine detail whose other tiles change by
 //     aliasing, carries slowAgree of them and explains cameraExplains of the
-//     frame's change;
+//     frame's change; a move that is mostly a change of scale (a push or
+//     pull) must explain moveExplains of it, as a push or pull between
+//     scenes must;
 //   - layer: some tile with detail holds still while at least layerMin of
 //     them move (carried by the frame's move or by a shift of their own): a
 //     layer moving under a fixed overlay, or part of the frame scaling;
-//   - hold: nothing moves, and at most changeMost of the tiles change;
+//   - hold: nothing moves, and every tile that changes does so by under
+//     shimmer of its detail (grain, a flicker of light);
 //   - unclear: the change is not motion (a fade, graphics appearing, a
-//     picture changing shape) or no move explains it.
+//     picture changing shape, text typing on) or no move explains it.
+//
+// Something appearing can seem to shift a tile its own way (a line typing
+// on seems to slide along): when no tile moves with the whole frame and
+// every tile that seems to move was plain before (or, when only one does,
+// gains appearMore times its detail), they change instead.
 //
 // A frame takes the judgement most of the steps within cameraSmooth seconds
 // either side share. On camera frames the move is read from those steps as
@@ -37,18 +45,32 @@ import (
 // cameraMinRun seconds joins the longer of its neighbours.
 //
 // With under two tiles of detail (a plain ground with one small thing on it)
-// a step holds when the picture changes under cameraStill and is unclear
-// otherwise. Steps in a dissolve, crossfade or change that ends the scene
-// are left out, and so are unclear steps in a push or pull that ends it (a
-// whole-frame move the transition measured, too fast for the tiles): a
-// stretch of the scene with none is part of its neighbours' stretches, and a
-// scene with none is one stretch, unclear.
+// a step holds when the picture changes under cameraStill and that thing
+// neither moves nor changes, and is unclear otherwise. Steps in a dissolve,
+// crossfade or change that ends the scene are left out, and so are unclear
+// steps in a push or pull that ends it (a whole-frame move the transition
+// measured, too fast for the tiles): a stretch of the scene with none is
+// part of its neighbours' stretches, and a scene with none is one stretch,
+// unclear.
+//
+// Where a scene change measured a move (see Scene's cam: a push, pull,
+// slide or whip into the next scene, part of the frame scaling into it, or
+// the move a cut sits inside, on both sides of the cut), its frames are one
+// stretch making that move, with a note saying so: a pull-out for a pull, a
+// pan or tilt for a slide or a whip (the way the picture goes; unclear for
+// a whip too blurred to tell), a layer move for part of the frame scaling.
+// Its amount is the whole frame's move over those frames. A short stretch
+// beside it making the same move joins it.
 //
 // Measured on Timeless, one drift over a wall of type specimens: its pan
 // runs at 4-25% of the width a second; it holds still from 8.9 to 11.7 s
-// (under 2% a second; still between 9.0 and 11.6 s). Its cards rise and
-// slide under a fixed headline and dial: one to three tiles of the top row
-// hold still in most steps.
+// (under 2% a second; still between 9.0 and 11.6 s), while chat bubbles
+// appear over 9.8-11.1 s (unclear). Its cards rise and slide under a fixed
+// headline and dial: one to three tiles of the top row hold still in most
+// steps, and as the cards settle (2.5-3.0 s) a slight move of the rest
+// would smear the headline. Codex's lines typing on (57.2-60.2 s) seem to
+// shift a plain tile or two their own way. Stampede's slow zoom over a
+// globe (16.1-17.0 s) explains 17-30% of the change, its push-ins 35-65%.
 const (
 	cameraSmooth   = 0.2 // seconds either side
 	holdRate       = 3.0 // % of the frame per second
@@ -62,8 +84,13 @@ const (
 	// A camera move needs detail along this many of the frame's four sides.
 	cameraEdges = 3
 	layerMin    = 0.2
-	changeMost  = 0.4
-	keepStill   = 0.3
+	// A tile seeming to move with this many times the detail it had is
+	// something appearing.
+	appearMore = 1.25
+	// A held picture's tiles may change by this share of their detail
+	// (grain, a flicker of light).
+	shimmer   = 0.15
+	keepStill = 0.3
 )
 
 // Camera moves, as a CameraMove's Move.
@@ -90,8 +117,10 @@ const (
 // of scale in % (25 is 1.25x), for a drift its shift in % of the frame's
 // width, for a layer move the moving part's shift (or, when it grows or
 // shrinks, its parts' travel) in % of the frame's width, for a hold or an
-// unclear stretch 0. Note says, for a layer move, which parts of the frame
-// hold still and how the rest moves, and for an unclear stretch why.
+// unclear stretch 0 (and for a layer move taken from a scene change).
+// Note says, for a layer move, which parts of the frame hold still and how
+// the rest moves, for an unclear stretch why, and for a stretch taken from
+// a scene change's measured move that it is.
 type CameraMove struct {
 	From   float64 `json:"from"`
 	To     float64 `json:"to"`
@@ -127,18 +156,37 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 	fps := m.FPS
 	a := m.clamp(int(math.Round(s.Start * fps)))
 	e := min(m.Frames, int(math.Round(s.End*fps)))
+	// The moves the scene changes measured over this scene's frames: the
+	// one a cut into this scene sits inside, running on, and the one into
+	// the next scene. Their rows are those moves.
+	var forced []camSpan
+	if c := s.cam; c.move != "" && c.e > a {
+		c.a, c.e = a, min(c.e, e)
+		forced = append(forced, c)
+	}
 	// The next scene's change, when it is a fade or a change no move
 	// explains, is no camera move: leave its frames out.
-	// When it is a push or a pull, a whole-frame move the transition has
-	// already measured, a step there too fast for the tiles to read is no
-	// evidence against it: such steps count for nothing.
+	// When it is a move the transition has already measured, a step running
+	// into it too fast for the tiles to read is no evidence against it:
+	// such steps count for nothing.
 	fade, zoom := e, e
 	if i+1 < len(scenes) {
-		switch next := scenes[i+1]; next.Kind {
+		next := scenes[i+1]
+		switch next.Kind {
 		case KindDissolve, KindCrossfade, KindChange:
 			fade = max(a, min(e, next.first))
-		case KindPush, KindPull:
-			zoom = max(a, min(e, next.first))
+		}
+		if c := next.cam; c.move != "" && c.a < e {
+			c.a, c.e = max(a, c.a), min(c.e, e)
+			if len(forced) > 0 {
+				c.a = max(c.a, forced[0].e)
+			}
+			if c.a < c.e {
+				forced = append(forced, c)
+			}
+			if next.Kind == KindPush || next.Kind == KindPull {
+				zoom = c.a
+			}
 		}
 	}
 	if e <= a {
@@ -219,25 +267,92 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		}
 	}
 
-	// Runs of one label, short ones joined to the longer neighbour.
-	type run struct {
-		lo, hi int // frames, [lo, hi)
-		move   string
-	}
-	var runs []run
-	for i, l := range labels {
-		if len(runs) > 0 && runs[len(runs)-1].move == l {
-			runs[len(runs)-1].hi = i + 1
-			continue
-		}
-		runs = append(runs, run{i, i + 1, l})
-	}
+	// Runs of one label between the measured moves, short ones joined to
+	// the longer neighbour; then the measured moves' own runs.
 	minRun := int(math.Round(cameraMinRun * fps))
+	var runs []camRun
+	pos, before := 0, ""
+	for k := range forced {
+		c := &forced[k]
+		runs = append(runs, labelRuns(labels, pos, c.a-a, minRun, before, c.move)...)
+		runs = append(runs, camRun{lo: c.a - a, hi: c.e - a, move: c.move, span: c})
+		pos, before = c.e-a, c.move
+	}
+	runs = append(runs, labelRuns(labels, pos, e-a, minRun, before, "")...)
+	// A camera move under a part that keeps holding still is a layer move.
+	for i, r := range runs {
+		if r.span == nil && slices.Contains(cameraMoves, r.move) && keepsStill(judged, lo, hi, a+r.lo-w, a+r.hi+w-per) {
+			runs[i].move = MoveLayer
+		}
+	}
+	runs = joinRuns(runs, minRun)
+	out := make([]CameraMove, len(runs))
+	for i, r := range runs {
+		// How far: the rates over its frames, each 1/fps seconds.
+		var pan, tilt, zoom float64
+		for i := r.lo; i < r.hi; i++ {
+			pan += rates[i][0] / fps
+			tilt += rates[i][1] / fps
+			zoom += rates[i][2] / fps
+		}
+		amount, note := 0.0, ""
+		switch {
+		case r.span != nil:
+			// A measured move: how far the picture goes over its frames.
+			note = r.span.note
+			if r.move != MoveLayer {
+				amount = m.motionOf(a+r.lo, a+r.hi, r.span.skip).amount(r.move)
+			}
+		case r.move == MovePanLeft, r.move == MovePanRight:
+			amount = math.Abs(pan)
+		case r.move == MoveTiltUp, r.move == MoveTiltDown:
+			amount = math.Abs(tilt)
+		case r.move == MovePushIn, r.move == MovePullOut:
+			amount = (math.Exp(math.Abs(zoom)*2/100) - 1) * 100
+		case r.move == MoveDrift:
+			amount = math.Hypot(pan, tilt)
+		case r.move == MoveLayer:
+			amount, note = layerOf(judged, lo, hi, a+r.lo-w, a+r.hi+w-per, per)
+		case r.move == MoveUnclear:
+			note = "the picture changes in ways no move explains: a fade, graphics appearing, or things changing shape"
+		case r.move == "":
+			r.move = MoveUnclear
+			note = "no step of the camera could be read here"
+		}
+		out[i] = CameraMove{From: sec3(float64(a+r.lo) / fps), To: sec3(float64(a+r.hi) / fps), Move: r.move, Amount: math.Round(amount*10) / 10, Note: note}
+	}
+	out[0].From = sec3(s.Start)
+	out[len(out)-1].To = sec3(s.End)
+	return out
+}
+
+// camRun is a stretch of a scene's frames [lo, hi) (from its start) with
+// one camera move; span is the scene change's measured move it is, if any.
+type camRun struct {
+	lo, hi int
+	move   string
+	span   *camSpan
+}
+
+// labelRuns are the runs of one label over labels[from:to], short ones
+// (under minRun frames) joined to the longer neighbour, stretches with no
+// label first; a short run at either end making the move of the measured
+// move beside it (before, after) stays, to join it.
+func labelRuns(labels []string, from, to, minRun int, before, after string) []camRun {
+	var runs []camRun
+	for i := from; i < to; i++ {
+		if l := labels[i]; len(runs) > 0 && runs[len(runs)-1].move == l {
+			runs[len(runs)-1].hi = i + 1
+		} else {
+			runs = append(runs, camRun{lo: i, hi: i + 1, move: l})
+		}
+	}
 	for len(runs) > 1 {
-		// Stretches with no step to read go first, whatever their length;
-		// then the shortest.
-		k := slices.IndexFunc(runs, func(r run) bool { return r.move == "" })
+		k := slices.IndexFunc(runs, func(r camRun) bool { return r.move == "" })
 		for i, r := range runs {
+			if i == 0 && r.move != "" && r.move == before || i == len(runs)-1 && r.move != "" && r.move == after {
+				continue
+			}
 			if k < 0 && r.hi-r.lo < minRun || k >= 0 && runs[k].move != "" && r.hi-r.lo < runs[k].hi-runs[k].lo && r.hi-r.lo < minRun {
 				k = i
 			}
@@ -251,60 +366,35 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		}
 		runs[into].lo, runs[into].hi = min(runs[into].lo, runs[k].lo), max(runs[into].hi, runs[k].hi)
 		runs = slices.Delete(runs, k, k+1)
-		// Neighbours with one move now join.
-		for i := 1; i < len(runs); i++ {
-			if runs[i].move == runs[i-1].move {
-				runs[i-1].hi = runs[i].hi
-				runs = slices.Delete(runs, i, i+1)
-				i--
+		runs = joinRuns(runs, 0)
+	}
+	return runs
+}
+
+// joinRuns joins neighbouring runs of one move, and joins a run of no
+// measured move, under minRun frames, that is all there is between measured
+// moves (or a measured move and the scene's edge) to the measured move
+// beside it.
+func joinRuns(runs []camRun, minRun int) []camRun {
+	for i := 0; i < len(runs); i++ {
+		r := runs[i]
+		short := len(runs) > 1 && r.span == nil && r.hi-r.lo < minRun &&
+			(i == 0 || runs[i-1].span != nil) && (i+1 == len(runs) || runs[i+1].span != nil)
+		switch {
+		case i > 0 && (runs[i-1].move == r.move || short):
+			runs[i-1].hi = r.hi
+			if r.span != nil {
+				runs[i-1].span, runs[i-1].move = r.span, r.move
 			}
+		case short:
+			runs[i+1].lo = r.lo
+		default:
+			continue
 		}
+		runs = slices.Delete(runs, i, i+1)
+		i--
 	}
-	// A camera move under a part that keeps holding still is a layer move.
-	for i, r := range runs {
-		if slices.Contains(cameraMoves, r.move) && keepsStill(judged, lo, hi, a+r.lo-w, a+r.hi+w-per) {
-			runs[i].move = MoveLayer
-		}
-	}
-	for i := 1; i < len(runs); i++ {
-		if runs[i].move == runs[i-1].move {
-			runs[i-1].hi = runs[i].hi
-			runs = slices.Delete(runs, i, i+1)
-			i--
-		}
-	}
-	out := make([]CameraMove, len(runs))
-	for i, r := range runs {
-		// How far: the rates over its frames, each 1/fps seconds.
-		var pan, tilt, zoom float64
-		for i := r.lo; i < r.hi; i++ {
-			pan += rates[i][0] / fps
-			tilt += rates[i][1] / fps
-			zoom += rates[i][2] / fps
-		}
-		amount, note := 0.0, ""
-		switch r.move {
-		case MovePanLeft, MovePanRight:
-			amount = math.Abs(pan)
-		case MoveTiltUp, MoveTiltDown:
-			amount = math.Abs(tilt)
-		case MovePushIn, MovePullOut:
-			amount = (math.Exp(math.Abs(zoom)*2/100) - 1) * 100
-		case MoveDrift:
-			amount = math.Hypot(pan, tilt)
-		case MoveLayer:
-			amount, note = layerOf(judged, lo, hi, a+r.lo-w, a+r.hi+w-per, per)
-		case MoveUnclear:
-			note = "the picture changes in ways no move explains: a fade, graphics appearing, or things changing shape"
-		case "":
-			r.move = MoveUnclear
-			note = "no step of the camera could be read here"
-		}
-		out[i] = CameraMove{From: sec3(float64(a+r.lo) / fps), To: sec3(float64(a+r.hi) / fps), Move: r.move, Amount: math.Round(amount*10) / 10, Note: note}
-	}
-	out[0].From = sec3(s.Start)
-	out[len(out)-1].To = sec3(s.End)
-	return out
+	return runs
 }
 
 // judgeStep judges the step st from luma frame fa to fb, n frames on (see
@@ -318,8 +408,32 @@ func (m *Measure) judgeStep(st Step, fa, fb []float64, n int) stepJudgement {
 	fits := regionFits(fa, fb, st.xform())
 	c := tileCounts(fits)
 	textured := len(fits) - c[tileFlat]
+	// Something appearing (text typing on, graphics drawing on) can seem to
+	// move a tile its own way. When nothing moves with the whole frame and
+	// every tile that seems to move was plain before (or, when only one
+	// does, has appearMore times the detail it had), it is no move.
+	if c[tileCarried] == 0 && c[tileMoving] > 0 {
+		appear := 0
+		for i, f := range fits {
+			x0, y0 := (i%tilesX)*tileW, (i/tilesX)*tileH
+			if ta, tb := texture(fa, x0, y0), texture(fb, x0, y0); f.kind == tileMoving && (ta < tileTexture || c[tileMoving] == 1 && tb >= appearMore*ta) {
+				appear++
+			}
+		}
+		if appear == c[tileMoving] {
+			for i, f := range fits {
+				if f.kind == tileMoving {
+					fits[i].kind = tileChanged
+				}
+			}
+			c[tileChanged] += appear
+			c[tileMoving] = 0
+		}
+	}
 	if textured < 2 {
-		if warpDist(fa, fb, xform{1, 0, 0}, 1, 0) < cameraStill {
+		// A plain ground with one small thing on it holds only when that
+		// thing does (not a title fading in or growing).
+		if warpDist(fa, fb, xform{1, 0, 0}, 1, 0) < cameraStill && c[tileChanged]+c[tileMoving] == 0 {
 			out.judge = judgeHold
 		}
 		return out
@@ -334,24 +448,47 @@ func (m *Measure) judgeStep(st Step, fa, fb []float64, n int) stepJudgement {
 			out.sx[i], out.sy[i] = f.sx, f.sy
 		}
 	}
+	explains := func(share float64) bool { return st.D <= (1-share)*warpDist(fa, fb, xform{1, 0, 0}, 1, 0) }
+	// A push or pull: the whole frame's move is mostly a change of scale.
+	zooms := math.Abs(out.rates[2]) > max(math.Abs(out.rates[0]), math.Abs(out.rates[1]))
 	switch {
-	case moving == 0 && float64(c[tileChanged]) <= changeMost*T:
+	case moving == 0 && m.shimmers(fits, fa, fb):
 		out.judge = judgeHold
+	case moving == 0:
+		// Something appears or changes on a frame that otherwise holds.
 	case c[tileStillK] > 0 && float64(moving) >= max(1, layerMin*T):
 		out.judge = judgeLayer
 	case edgesWithDetail(fits) < cameraEdges:
 		// The frame's edges show no move: a picture moving on a plain
 		// ground.
+	case zooms && !explains(moveExplains):
+		// A change of scale too slight for the tiles to show, explaining
+		// little of the change: no push or pull.
 	case c[tileStillK] == 0 && float64(c[tileCarried]) >= wholeAgree*T:
 		out.judge = judgeCamera
-	case c[tileStillK] == 0 && float64(c[tileCarried]) >= slowAgree*T &&
-		st.D <= (1-cameraExplains)*warpDist(fa, fb, xform{1, 0, 0}, 1, 0):
+	case c[tileStillK] == 0 && float64(c[tileCarried]) >= slowAgree*T && explains(cameraExplains):
 		// A slow move over fine detail: the tiles it does not carry
 		// change by aliasing or seem to shift their own way, none holds
 		// still, and the whole frame's move explains the change.
 		out.judge = judgeCamera
 	}
 	return out
+}
+
+// shimmers says whether every tile of fits that changes (from luma frame
+// fa to fb) changes by under shimmer of its detail: grain or a flicker on a
+// held picture, not something appearing, fading or changing shape.
+func (m *Measure) shimmers(fits [tilesX * tilesY]tileFit, fa, fb []float64) bool {
+	for i, f := range fits {
+		if f.kind != tileChanged {
+			continue
+		}
+		x0, y0 := (i%tilesX)*tileW, (i/tilesX)*tileH
+		if tileDist(fa, fb, xform{1, 0, 0}, x0, y0) >= shimmer*max(texture(fa, x0, y0), texture(fb, x0, y0)) {
+			return false
+		}
+	}
+	return true
 }
 
 // edgesWithDetail counts the frame's sides (left, right, top, bottom) with a

@@ -94,6 +94,19 @@ type change struct {
 	confidence float64
 	evidence   string
 	at         int // the analysis frame the evidence names, -1 for none
+	// cam is the camera's move the change measured, for the camera table.
+	cam camSpan
+}
+
+// camSpan is a camera move a scene change measured: move (a Move* value,
+// "" for none) over analysis frames [a, e), the step skip (-1: none) left
+// out of its amount, and a note for its camera row.
+type camSpan struct {
+	move   string
+	a, e   int
+	skip   int
+	note   string
+	amount float64
 }
 
 // transition returns how the change at boundary b comes in; prev is the
@@ -101,7 +114,7 @@ type change struct {
 // A cut found inside a move moves b to the cut and makes it hard.
 func (m *Measure) transition(b *boundary, prev, minLen int) change {
 	if b.hard {
-		return change{KindCut, b.frame, 1, "the picture changed in one frame across most of it", -1}
+		return change{KindCut, b.frame, 1, "the picture changed in one frame across most of it", -1, camSpan{}}
 	}
 	w := m.Whole
 	from := max(prev+1, min(b.first, b.frame-1))
@@ -143,21 +156,26 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 				break
 			}
 		}
-		return change{KindDissolve, from, 0.9, fmt.Sprintf("the picture passes through a plain ground (at %s s)", m.secs(at)), at}
+		return change{KindDissolve, from, 0.9, fmt.Sprintf("the picture passes through a plain ground (at %s s)", m.secs(at)), at, camSpan{}}
 	}
 	if b.frame-from < 2 {
-		return change{KindCut, b.frame, 0.9, "the picture changed within one frame", -1}
+		return change{KindCut, b.frame, 0.9, "the picture changed within one frame", -1, camSpan{}}
 	}
 	a, e := from-1, b.frame
 	if g := m.softGround(a, e); g >= 0 {
-		return change{KindDissolve, from, 0.75, fmt.Sprintf("the picture fades through a soft ground with no detail, held at %s s", m.secs(g)), g}
+		return change{KindDissolve, from, 0.75, fmt.Sprintf("the picture fades through a soft ground with no detail, held at %s s", m.secs(g)), g, camSpan{}}
 	}
 	mv := m.motionOf(a, e, -1)
 	if k := m.loneJump(a, e); k >= 0 && k+1-prev >= minLen {
 		inner := m.motionOf(a, e, k)
 		b.frame, b.hard = k+1, true
-		return change{KindCut, k + 1, 0.85, fmt.Sprintf("a one-frame change at %s s (%.0f%% of the frame) inside %s over %s–%s s",
-			m.secs(k+1), 100*m.Cover[k], inner.describe(), m.secs(a+1), m.secs(e)), -1}
+		ch := change{KindCut, k + 1, 0.85, fmt.Sprintf("a one-frame change at %s s (%.0f%% of the frame) inside %s over %s–%s s",
+			m.secs(k+1), 100*m.Cover[k], inner.describe(), m.secs(a+1), m.secs(e)), -1, camSpan{}}
+		if mv := inner.cameraMove(); mv != "" {
+			ch.cam = camSpan{move: mv, a: a + 1, e: e, skip: k, amount: inner.amount(mv),
+				note: fmt.Sprintf("the move the cut at %s s sits inside, as the scene table measures", m.secs(k+1))}
+		}
+		return ch
 	}
 	span := fmt.Sprintf("over %s–%s s", m.secs(a+1), m.secs(e))
 	mid := (from + e) / 2
@@ -168,21 +186,42 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 			kind = KindPull
 		}
 		c := 0.4 + 0.3*min(1, (mv.scale()-1)/0.5) + 0.3*min(1, mv.explained/0.6)
+		cam := MovePushIn
+		if kind == KindPull {
+			cam = MovePullOut
+		}
 		return change{kind, from, round2(c), fmt.Sprintf("the picture %s by a whole-frame fit %s, carried through: the move explains %.0f%% of the change",
-			mv.scaling(), span, 100*mv.explained), mid}
+			mv.scaling(), span, 100*mv.explained), mid, m.intoNext(cam, kind, from, e, mv)}
 	}
 	bl := m.blurOf(a, e)
 	if bl.ratio <= whipBlur && bl.ratio <= whipAniso*bl.other {
 		c := 0.5 + 0.5*min(1, (whipBlur-bl.ratio)/0.3)
+		// The whip's way along its blur, from the whole frame's fit when it
+		// moves the picture that way by slideMin or more; too blurred to
+		// tell otherwise.
+		var cam camSpan
+		switch way := map[string]float64{"x": mv.sx, "y": mv.sy}[bl.axis]; {
+		case math.Abs(way) < slideMin:
+			cam = camSpan{move: MoveUnclear, a: from, e: e, skip: -1, note: fmt.Sprintf(
+				"the whip into the next scene, as the scene table measures: a fast move blurred along %s, too blurred to tell which way it goes", bl.axis)}
+		case bl.axis == "x" && way > 0:
+			cam = m.intoNext(MovePanRight, KindWhip, from, e, mv)
+		case bl.axis == "x":
+			cam = m.intoNext(MovePanLeft, KindWhip, from, e, mv)
+		case way > 0:
+			cam = m.intoNext(MoveTiltDown, KindWhip, from, e, mv)
+		default:
+			cam = m.intoNext(MoveTiltUp, KindWhip, from, e, mv)
+		}
 		return change{KindWhip, from, round2(c), fmt.Sprintf("strong motion blur along %s: the picture falls to %.0f%% of its sharpness along %s (%.0f%% along the other axis) %s",
-			bl.axis, 100*bl.ratio, bl.axis, 100*bl.other, span), bl.at}
+			bl.axis, 100*bl.ratio, bl.axis, 100*bl.other, span), bl.at, cam}
 	}
 	// Whole-frame fits of moves that fill part of the frame misjudge their
 	// size, so a slide's evidence names its direction only.
 	if mv.shift() >= slideMin && mv.straight() >= slideAgree && mv.explained >= slideExplains && bl.ratio > whipBlur {
 		c := 0.3 + 0.3*min(1, mv.straight()) + 0.3*min(1, mv.explained/0.6) + 0.1*min(1, mv.shift()/4)
 		return change{KindSlide, from, round2(c), fmt.Sprintf("the picture moves %s %s without blur, carried through: the move explains %.0f%% of the change",
-			mv.direction(), span, 100*mv.explained), mid}
+			mv.direction(), span, 100*mv.explained), mid, m.intoNext(slideMove(mv.direction()), KindSlide, from, e, mv)}
 	}
 	if r, o, ok := m.regionScale(a, e, mv.explained); ok {
 		c := 0.4 + 0.3*min(1, (math.Exp(r.path())-1)/0.5) + 0.3*min(1, r.explained/0.6)
@@ -191,14 +230,15 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 		if o != nil {
 			ev += fmt.Sprintf("; %s %s (%.0f%% explained)", o.name(), o.way(), 100*o.explained)
 		}
-		return change{KindScale, from, round2(c), ev, mid}
+		return change{KindScale, from, round2(c), ev, mid, camSpan{move: MoveLayer, a: from, e: e, skip: -1,
+			note: fmt.Sprintf("part of the frame scales into the next scene: %s %s, as the scene table measures", r.name(), r.way())}}
 	}
 	if left, even, ok := m.blendLeft(a, e); ok && left <= blendLeft {
 		c := 0.6 + 0.4*min(1, (blendLeft-left)/blendLeft)
-		return change{KindCrossfade, from, round2(c), fmt.Sprintf("a double image: the frames between are blends of the pictures before and after (%.0f%% left over) %s", 100*left, span), even}
+		return change{KindCrossfade, from, round2(c), fmt.Sprintf("a double image: the frames between are blends of the pictures before and after (%.0f%% left over) %s", 100*left, span), even, camSpan{}}
 	}
 	return change{KindChange, from, 0.3, fmt.Sprintf("no move, blur or blend explains it: %.0f%% of the frame changed, the camera's move explains %.0f%% of it (%s) %s",
-		100*m.cellCover(a, e), 100*mv.explained, mv.describe(), span), mid}
+		100*m.cellCover(a, e), 100*mv.explained, mv.describe(), span), mid, camSpan{}}
 }
 
 // secs is analysis frame i's time as its still is labelled.
@@ -243,6 +283,48 @@ func (f moveFacts) direction() string {
 		return "up"
 	}
 	return "down"
+}
+
+// intoNext is the camera move cam over a transition of kind into the next
+// scene, frames [from, e), with mv its whole-frame move.
+func (m *Measure) intoNext(cam, kind string, from, e int, mv moveFacts) camSpan {
+	return camSpan{move: cam, a: from, e: e, skip: -1, amount: mv.amount(cam),
+		note: fmt.Sprintf("the %s into the next scene, as the scene table measures", kind)}
+}
+
+// slideMove is the camera move that makes the picture move dir on screen.
+func slideMove(dir string) string {
+	return map[string]string{"left": MovePanRight, "right": MovePanLeft, "up": MoveTiltDown, "down": MoveTiltUp}[dir]
+}
+
+// cameraMove is the camera move f makes when describe names one (a push,
+// a pull or a slide), "" otherwise.
+func (f moveFacts) cameraMove() string {
+	switch {
+	case f.explained < slideExplains:
+	case f.scale() >= innerScale && f.agree >= scaleAgree:
+		if f.logS > 0 {
+			return MovePullOut
+		}
+		return MovePushIn
+	case f.shift() >= slideMin && f.straight() >= slideAgree:
+		return slideMove(f.direction())
+	}
+	return ""
+}
+
+// amount is how far f goes as the camera move mv, as a CameraMove's Amount
+// (before rounding).
+func (f moveFacts) amount(mv string) float64 {
+	switch mv {
+	case MovePushIn, MovePullOut:
+		return (f.scale() - 1) * 100
+	case MovePanLeft, MovePanRight:
+		return math.Abs(f.sx) / rgbW * 100
+	case MoveTiltUp, MoveTiltDown:
+		return math.Abs(f.sy) / rgbH * 100
+	}
+	return 0
 }
 
 // describe names the move in a few words.

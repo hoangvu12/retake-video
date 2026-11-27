@@ -28,9 +28,9 @@ type Rules struct {
 	Opening  string    // the summary's measured first sentence
 	Frames   []float64 // every citable frame time: sampled and requested
 	Scenes   int       // the measured scene count
-	// EndHold is where the film's last picture holds still for a second or
-	// more (nil: it doesn't), for the end card warning.
-	EndHold *Hold
+	// EndCard is the film's end-card candidate (nil: none), for the end
+	// card check (see endCandidate).
+	EndCard *EndCandidate
 	// SceneChanges are the measured scenes after the first, each with how
 	// it comes in, for the uncertain transition warning.
 	SceneChanges []Scene
@@ -40,9 +40,6 @@ type Rules struct {
 	// Changing are the changing stretches, for the early quote warning.
 	Changing []Changing
 }
-
-// Hold is a stretch where the picture stands still.
-type Hold struct{ From, To float64 }
 
 // BeatsPerScene is how many beats per measured scene a draft may have before
 // validate warns that its beats are finer than scene-level units of purpose.
@@ -58,12 +55,6 @@ func Warnings(d Draft, r Rules) []Problem {
 			n, r.Scenes, BeatsPerScene)})
 	}
 	ws = append(ws, typeSizes(d)...)
-	if h := r.EndHold; h != nil && !d.Breakdown.EndCard.Present {
-		ws = append(ws, Problem{Path: "breakdown.endCard.present", Message: fmt.Sprintf(
-			"is false, but the film's last picture holds still from %s to %s s (%.1f s), which usually means an end card: a logo, name or line held as the sign-off. "+
-				"Look at the stills there: if it is one, set present to true and describe it; if not, say in the description what the held picture is.",
-			secs(h.From), secs(h.To), h.To-h.From)})
-	}
 	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
 	ws = append(ws, lateOnsets(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
@@ -405,6 +396,9 @@ func (c *checker) breakdown(path string, v any) Breakdown {
 			c.wrong(join(p, "present"), get(s, "present"), "true or false")
 		}
 		b.EndCard = EndCard{Present: present, Description: c.str(join(p, "description"), get(s, "description")), At: c.at(join(p, "at"), get(s, "at"))}
+		if isBool {
+			c.endCandidate(p, b.EndCard)
+		}
 	}
 	p = join(path, "borrow")
 	b.Borrow = []Borrow{}

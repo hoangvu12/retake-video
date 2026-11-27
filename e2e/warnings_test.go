@@ -76,7 +76,7 @@ func sceneDraft(t *testing.T, p prepareOut, texts ...any) map[string]any {
 			"beats":           bs,
 			"typeTreatment":   map[string]any{"description": "no type", "at": []any{first}},
 			"colourAndGround": map[string]any{"description": "saturated test colours", "at": []any{first, last}},
-			"endCard":         map[string]any{"present": false, "description": "no end card", "at": []any{last}},
+			"endCard":         noEndCard(p, "no end card", last),
 			"borrow":          []any{map[string]any{"idea": "hold each picture", "at": []any{first}}},
 			"uncertainty":     []any{},
 		},
@@ -115,27 +115,6 @@ func TestValidateWarnsWhenTheTypeTreatmentGivesNoSizeForTheText(t *testing.T) {
 	tt["description"] = "no type"
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("no text on screen: warnings %+v, want none", ws)
-	}
-}
-
-// A film whose last picture holds still for a second or more likely ends on
-// an end card.
-func TestValidateWarnsWhenAHeldLastPictureIsNotAnEndCard(t *testing.T) {
-	const path = "breakdown.endCard.present"
-	e, film, p, d := preparedCuts(t) // ends on still bars, 4-6 s
-	wantWarning(t, warningsAt(t, e, film, p, d, path), "still", "4.000", "6.000", "end card")
-
-	ec := d["breakdown"].(map[string]any)["endCard"].(map[string]any)
-	ec["present"] = true
-	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
-		t.Errorf("present: warnings %+v, want none", ws)
-	}
-
-	// FilmRadial ends moving: no warning.
-	film = testkit.FilmRadial.Path(t)
-	p = prepare(t, e, film)
-	if ws := warningsAt(t, e, film, p, sceneDraft(t, p, nil, nil), path); len(ws) != 0 {
-		t.Errorf("a film ending in motion: warnings %+v, want none", ws)
 	}
 }
 

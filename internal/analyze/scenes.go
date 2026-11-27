@@ -169,6 +169,11 @@ type Scene struct {
 	first int
 	// at is the analysis frame of Still, -1 for none.
 	at int
+	// cam is the camera move the change measured (a push, pull, slide or
+	// whip, part of the frame scaling, or the move a cut sits inside), over
+	// frames that end the scene before and, for a cut inside a move, may
+	// run on into this one.
+	cam camSpan
 }
 
 // boundary is the first frame of a new picture.
@@ -655,7 +660,7 @@ func (m *Measure) fold(bs []boundary) []Scene {
 			end = bs[i].frame
 		}
 		sc := Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens,
-			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from, at: ch.at}
+			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from, at: ch.at, cam: ch.cam}
 		if ch.at >= 0 {
 			sc.Still = m.FrameSeconds(m.SourceFrameOf(ch.at))
 		}

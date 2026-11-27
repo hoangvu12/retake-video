@@ -58,6 +58,100 @@ func TestTheCameraMovesOnlyWhenTheWholeFrameMoves(t *testing.T) {
 	}
 }
 
+// rowsOver are the camera rows of cam overlapping [from, to].
+func rowsOver(cam []cameraOut, from, to float64) []cameraOut {
+	var out []cameraOut
+	for _, c := range cam {
+		if c.To > from && c.From < to {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Something appearing or changing on a frame that otherwise holds (text
+// typing on, a title fading in and growing) is no move and no hold: its
+// rows are unclear.
+func TestNewContentOnAStillFrameIsUnclear(t *testing.T) {
+	for _, tc := range []struct {
+		f        testkit.Film
+		scene    int
+		from, to float64 // where things appear
+	}{
+		// Typing beside a still picture.
+		{testkit.FilmTypeOnPicture, 1, 1.2, 2.0},
+		// Typing on a plain card.
+		{testkit.FilmTyping, 2, 2.3, 3.4},
+		// A small title fading in while it grows and moves.
+		{testkit.FilmTitleGrow, 1, 0.5, 0.75},
+	} {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			t.Parallel()
+			sc := scenesOf(t, testkit.New(t), tc.f.Path(t)).Scenes[tc.scene-1]
+			for _, c := range rowsOver(sc.Camera, tc.from, tc.to) {
+				if c.Move != "unclear" {
+					t.Errorf("while things appear (%.1f-%.1f s) the camera lists %+v, want unclear (all %+v)", tc.from, tc.to, c, sc.Camera)
+				}
+			}
+			for _, c := range sc.Camera {
+				if slices.Contains(cameraKinds, c.Move) {
+					t.Errorf("nothing moves the whole frame, but the camera lists %+v", c)
+				}
+			}
+		})
+	}
+}
+
+// Where a scene change measures a move (a push, a pull, a slide, part of
+// the frame scaling, or the move a cut sits inside), the camera rows over
+// it make that move, whatever the frame's own steps would say.
+func TestTheCameraRowAgreesWithTheMeasuredTransition(t *testing.T) {
+	for _, tc := range []struct {
+		f     testkit.Film
+		scene int
+		at    float64
+		move  string
+	}{
+		// A pull-back towards the top edge, which also slides the picture.
+		{testkit.FilmPullTop, 1, 3.3, "pull-out"},
+		// A pull-back with a cut inside it: both sides of the cut.
+		{testkit.FilmCutInMove, 1, 3.0, "pull-out"},
+		{testkit.FilmCutInMove, 2, 3.4, "pull-out"},
+		// A slide left: the camera pans right.
+		{testkit.FilmSlide, 1, 3.15, "pan-right"},
+		// A swap by scale on the right while the left holds.
+		{testkit.FilmScale, 1, 2.9, "layer"},
+	} {
+		t.Run(fmt.Sprintf("%s-%g", tc.f.Name, tc.at), func(t *testing.T) {
+			t.Parallel()
+			sc := scenesOf(t, testkit.New(t), tc.f.Path(t)).Scenes[tc.scene-1]
+			got := moveAt(sc.Camera, tc.at)
+			if got.Move != tc.move || !strings.Contains(got.Note, "scene table") {
+				t.Fatalf("at %.2f s the camera %+v, want %s naming the scene table's move (all %+v)", tc.at, got, tc.move, sc.Camera)
+			}
+			if got.Move != "layer" && got.Amount <= 0 {
+				t.Errorf("a move goes some way: %+v", got)
+			}
+		})
+	}
+}
+
+// Part of the frame settling under a band that holds still is no pan or
+// tilt, however little the rest moves.
+func TestNoPanOrTiltWhileALargeRegionHolds(t *testing.T) {
+	t.Parallel()
+	f := testkit.FilmSettle
+	sc := scenesOf(t, testkit.New(t), f.Path(t)).Scenes[0]
+	for _, c := range sc.Camera {
+		if slices.Contains(cameraKinds, c.Move) {
+			t.Errorf("the top band holds still, but the camera lists %+v (all %+v)", c, sc.Camera)
+		}
+	}
+	if got := moveAt(sc.Camera, 1.3); got.Move != "layer" || !strings.Contains(got.Note, f.LayerHolds) {
+		t.Errorf("at 1.3 s the camera %+v, want a layer move with the %s holding", got, f.LayerHolds)
+	}
+}
+
 // The task file explains the layer move and lists it with its note.
 func TestTheTaskFilesCameraTableListsLayerMovesWithTheirNote(t *testing.T) {
 	t.Parallel()
