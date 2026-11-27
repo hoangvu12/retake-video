@@ -333,6 +333,20 @@ func TestTheTaskFileStatesTheWritingRulesForUncertainKindsSizesTextTimingEndCard
 		"no counts or mechanisms the stills don't prove",
 		"two or more chapter or title cards",
 		"Fetch a still for every time it lists as unresolved",
+		// Round 5: camera layer and unclear rows, a push or pull checked with
+		// look, scale changes, every named time shown, fade-ins, coverage,
+		// mixed-case heights, the first title's size, a moving wordmark, the
+		// checker given claims.md by path.
+		"At an unclear row claim no camera move",
+		"measure its subject with `look` at the move's two ends",
+		"Word a `scale` change",
+		"every time named in a sentence",
+		"the first still where it is fully there",
+		"every visible change of state",
+		"ascender to baseline",
+		"the first main title always",
+		"a wordmark seen only while the camera still moves",
+		"the claims list pasted or its full path",
 	} {
 		if !strings.Contains(task, s) {
 			t.Errorf("task file lacks %q", s)
