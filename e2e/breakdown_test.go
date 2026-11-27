@@ -191,6 +191,37 @@ func TestAStaticStretchIsUnseenWithItsScene(t *testing.T) {
 	}
 }
 
+func TestSmallTextAppearingOnAStillGroundIsSampled(t *testing.T) {
+	for _, f := range []testkit.Film{testkit.FilmTitleCard, testkit.FilmEndCard} {
+		t.Run(f.Name, func(t *testing.T) {
+			e := testkit.New(t)
+			p := prepare(t, e, f.Path(t))
+			checkSampling(t, f, p)
+			for _, r := range f.Reveals {
+				// The text shows until the next cut or the end.
+				until := f.Duration
+				for _, c := range f.Cuts {
+					if c > r.To {
+						until = min(until, c)
+					}
+				}
+				if !slices.ContainsFunc(p.Frames, func(fr sampledFrame) bool {
+					return fr.Seconds >= r.To-f.Frame()/2 && fr.Seconds < until
+				}) {
+					t.Errorf("no sampled frame shows the text in at %.2f s (until %.2f s); frames %v", r.To, until, p.Frames)
+				}
+				// The frame showing it may be a little after it is in (the
+				// sharpest nearby), but no unseen stretch runs on past that.
+				for _, u := range p.Unseen {
+					if u.From < r.To-1e-6 && u.To > r.To+0.25+1e-6 {
+						t.Errorf("unseen %+v covers the text appearing at %.2f-%.2f s", u, r.From, r.To)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestASingleSceneFilmSaysOneScene(t *testing.T) {
 	e := testkit.New(t)
 	p := prepare(t, e, testkit.FilmOverlay.Path(t))

@@ -35,6 +35,9 @@ type Film struct {
 	Flashes []Span
 	// Static are stretches where the picture does not move at all.
 	Static []Span
+	// Reveals are small text appearing on a still ground: it starts to show
+	// at From and is fully in at To, and stays until the next cut or the end.
+	Reveals []Span
 	// Hits are the onsets of 0.1 s, 1 kHz tone bursts.
 	Hits []float64
 	// Silences are stretches of digital silence in the sound.
@@ -56,6 +59,7 @@ const (
 	bars   = "smptebars=" + size + ":d=%g"
 	solid  = "color=c=0x2050c0:" + size + ":d=%g"
 	white  = "color=c=white:" + size + ":d=%g"
+	card   = "color=c=0x101418:" + size + ":d=%g" // a dark title card
 )
 
 // steady is a quiet constant tone, so a film has sound but no hits.
@@ -164,6 +168,28 @@ var (
 		video:    concat(src(moving, 2), src(bars, 2)),
 		audio:    "anullsrc=r=48000:cl=mono:d=4[a]",
 	}
+	// FilmTitleCard: a still dark card where the title "Ship faster." fades
+	// in from 0.6 s to 1.0 s, then a cut at 4 s to the moving pattern. The
+	// title is small: it moves the whole picture's mean by under 3/255.
+	FilmTitleCard = Film{
+		Name: "title-card", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts:    []float64{4},
+		Reveals: []Span{{0.6, 1.0}},
+		video: concat(src(card, 4)+",drawtext=fontfile="+fontFile+":text='Ship faster.':fontsize=20:fontcolor=white"+
+			":x=(w-tw)/2:y=(h-th)/2:alpha='clip((t-0.6)/0.4,0,1)'", src(moving, 2)),
+		audio: steady(6),
+	}
+	// FilmEndCard: the moving pattern, cut at 3 s to a still end card with
+	// the name ACME on it; its small link acme.dev appears at 7.0 s.
+	FilmEndCard = Film{
+		Name: "end-card", Duration: 9, FPS: 25, HasAudio: true,
+		Cuts:    []float64{3},
+		Reveals: []Span{{7, 7}},
+		video: concat(src(moving, 3), src(card, 6)+
+			",drawtext=fontfile="+fontFile+":text=ACME:fontsize=48:fontcolor=white:x=(w-tw)/2:y=50"+
+			",drawtext=fontfile="+fontFile+":text=acme.dev:fontsize=12:fontcolor=white:x=(w-tw)/2:y=130:enable='gte(t,4)'"),
+		audio: steady(9),
+	}
 	// FilmNoAudio: moving pattern cut to bars at 2 s, with no audio stream.
 	FilmNoAudio = Film{
 		Name: "no-audio", Duration: 4, FPS: 25, HasAudio: false,
@@ -212,7 +238,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmNoAudio, FilmLong, FilmVeryLong}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmNoAudio, FilmLong, FilmVeryLong}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext

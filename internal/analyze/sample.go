@@ -19,11 +19,12 @@ import (
 // budget.
 //
 // Every scene start gets a frame first. The rest are picked one at a time
-// where the picture differs most (rgb32x18 distance) from the picked frame
+// where the picture differs most (rgb32x18 distance, the mean or the most any
+// one cell moved, so small text appearing counts) from the picked frame
 // before it, and from the one after it when there is one (the smaller of the
 // two distances counts, so picks land mid-change rather than walking back
-// from the end of a long move), then moved to the least-blurred frame within
-// SampleSnap seconds. While any stretch longer than UnseenOver between
+// from the end of a long move), then moved to a clearly less blurred frame
+// within SampleSnap seconds that still shows what was new. While any stretch longer than UnseenOver between
 // picked frames still changes, the pick is made inside such a stretch first.
 // No two frames are closer than SampleGap. A frame that differs by less than
 // noveltyMin from a neighbouring picked frame would show nothing new, so
@@ -43,9 +44,20 @@ const (
 	// picture is under 1; a title appearing or a slow move over a second
 	// is several.
 	noveltyMin = 3.0
+	// localMin is the least change of any one 32x18 cell (0..255, mean of
+	// its rgb) that is worth a frame on its own, however still the rest of
+	// the picture: small text appearing moves its cells by tens. Encoder noise
+	// on a held picture moves a cell by a few at most.
+	localMin = 10.0
+	localCap = 2.0
 	// startPrefer: a scene start keeps its own frame (the first settled
 	// picture) unless one within SampleSnap after it is this much sharper.
 	startPrefer = 1.25
+	// A pick moves to a sharper frame within SampleSnap only when it is
+	// snapPrefer times as sharp, and that frame is still at least snapKeep
+	// as new (so a pick on text that has just appeared stays on it).
+	snapPrefer = 1.05
+	snapKeep   = 0.5
 
 	// Sharpness is the variance of the Laplacian of the grey frame at this
 	// size (squashed to 16:9 like the other measurements).
@@ -141,10 +153,10 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 			k, _ := slices.BinarySearch(picked, i+1) // picked[k-1] <= i < picked[k]
 			nov := math.Inf(1)
 			if k > 0 {
-				nov = m.Dist(picked[k-1], i)
+				nov = m.change(picked[k-1], i)
 			}
 			if k < len(picked) {
-				nov = min(nov, m.Dist(picked[k], i))
+				nov = min(nov, m.change(picked[k], i))
 			}
 			novelty[i] = nov
 		}
@@ -178,11 +190,19 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 		if best < 0 {
 			break
 		}
-		pick := best
+		// Move to a sharper frame nearby, but not one that has lost what made
+		// this frame new (text not yet in), and not for a sharpness gain
+		// that is only encoder noise.
+		sharpest := best
 		for j := max(0, best-snap); j <= min(n-1, best+snap); j++ {
-			if free(j) && (sharp[j] > sharp[pick] || sharp[j] == sharp[pick] && abs(j-best) < abs(pick-best)) {
-				pick = j
+			if free(j) && novelty[j] >= snapKeep*novelty[best] &&
+				(sharp[j] > sharp[sharpest] || sharp[j] == sharp[sharpest] && abs(j-best) < abs(sharpest-best)) {
+				sharpest = j
 			}
+		}
+		pick := best
+		if sharp[sharpest] > snapPrefer*sharp[best] {
+			pick = sharpest
 		}
 		add(pick)
 		// Frames between the neighbouring picks now have a new neighbour.
@@ -197,6 +217,34 @@ func (m *Measure) Sample(scenes []Scene, sharp []float64) []int {
 		update(lo, hi)
 	}
 	return picked
+}
+
+// change is how much frames i and j differ, for sampling: the mean picture
+// distance, or the most any one 32x18 cell moved scaled so that localMin
+// counts as noveltyMin (up to localCap times that), whichever is more. A
+// small title appearing on a still ground barely moves the mean but moves its
+// cells a lot. The cap keeps the mean in charge of ranking moving pictures,
+// where some cell always moves a lot; past it, a hair of the cell change
+// still counts, so a pick on text fading in lands where it is fully in.
+func (m *Measure) change(i, j int) float64 {
+	d, c := m.Dist(i, j), m.cellDist(i, j)
+	return max(d, min(c/localMin, localCap)*noveltyMin) + c*1e-6
+}
+
+// cellDist is the largest difference of one cell of frames i and j at 32x18
+// rgb (the mean over its three channels), 0..255.
+func (m *Measure) cellDist(i, j int) float64 {
+	i, j = m.clamp(i), m.clamp(j)
+	a, b := m.rgb[i*rgbBytes:(i+1)*rgbBytes], m.rgb[j*rgbBytes:(j+1)*rgbBytes]
+	most := 0
+	for p := 0; p < rgbBytes; p += 3 {
+		s := 0
+		for c := p; c < p+3; c++ {
+			s += abs(int(a[c]) - int(b[c]))
+		}
+		most = max(most, s)
+	}
+	return float64(most) / 3
 }
 
 // Unseen is a stretch of film longer than UnseenOver with no sampled frame,

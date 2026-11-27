@@ -23,7 +23,7 @@ func init() {
 
 // sampledVersion changes whenever sampling changes, so old samples are
 // redone.
-const sampledVersion = 1
+const sampledVersion = 2
 
 // sampledRecord is <film>/sampled.json: the frames picked at prepare time
 // and the stretches they leave unseen. Paths are relative to the film

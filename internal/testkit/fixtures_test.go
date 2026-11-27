@@ -203,6 +203,46 @@ func TestStaticStretchDoesNotMove(t *testing.T) {
 	}
 }
 
+func TestRevealsAreSmallTextOnAStillGround(t *testing.T) {
+	for _, f := range []Film{FilmTitleCard, FilmEndCard} {
+		m := measure(t, f)
+		for _, s := range f.Reveals {
+			from, to := m.frame(s.From), m.frame(s.To)
+			before, after := m.frames[from-1], m.frames[to+1]
+			// Small: the whole picture's mean moves under 3/255.
+			if d := meanAbs(before, after); d >= 3.0/255 || d == 0 {
+				t.Errorf("%s: reveal at %.2f s moves the mean by %.4f, want above 0 and under %.4f", f.Name, s.From, d, 3.0/255)
+			}
+			// But some pixels change a lot.
+			most := 0
+			for i := range before {
+				most = max(most, abs(int(after[i])-int(before[i])))
+			}
+			if most < 60 {
+				t.Errorf("%s: reveal at %.2f s changes no pixel by more than %d", f.Name, s.From, most)
+			}
+			// The ground holds still before the text starts and after it is in.
+			for i := from - 10; i < from; i++ {
+				if m.diff[i] > stillDiff {
+					t.Errorf("%s: frame %d moves %.4f before the reveal", f.Name, i, m.diff[i])
+				}
+			}
+			for i := to + 2; i < min(len(m.diff), to+12); i++ {
+				if m.diff[i] > stillDiff {
+					t.Errorf("%s: frame %d moves %.4f after the reveal", f.Name, i, m.diff[i])
+				}
+			}
+		}
+	}
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
 func TestSoundHasHitsAndASilentGap(t *testing.T) {
 	const sr = 8000
 	a, err := ff.Audio(FilmSound.Path(t), sr)
