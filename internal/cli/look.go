@@ -49,6 +49,19 @@ type content struct {
 	Clipped []string `json:"clipped"`
 	Note    string   `json:"note,omitempty"`
 	Ink     string   `json:"ink"`
+	// Lines are the rows of ink in the box, split at the gaps between them:
+	// one per line of text (none when the box's height is unknown).
+	Lines []textLine `json:"lines"`
+}
+
+// textLine is one line of text in a look box, in % of the frame: Y its
+// top, H its height to the baseline (cap height, or ascender to baseline),
+// and Descender how far its descenders (g, p, y) reach below the
+// baseline, 0 for none.
+type textLine struct {
+	Y         float64 `json:"y"`
+	H         float64 `json:"h"`
+	Descender float64 `json:"descender"`
 }
 
 type lookResult struct {
@@ -137,7 +150,7 @@ func runLook(c *Ctx, args []string) (any, error) {
 	}
 	res := lookResult{Seconds: sec, Width: r.Dx(), Height: r.Dy(), Crop: crop}
 	measureLook(img, r, W, H, ground, &res)
-	if res.Content != nil && len(res.Content.Clipped) > 0 {
+	if res.Content != nil && res.Content.Note != "" {
 		c.Note("%s", res.Content.Note)
 	}
 	if grid {
@@ -372,7 +385,11 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, ground *[3]float6
 		x, y := i%w, i/w
 		return diff[i] >= thr && x >= x0 && x <= x1 && y >= y0 && y <= y1
 	})
-	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh, Clipped: []string{}, Ink: hexOf(ink[0], ink[1], ink[2])}
+	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh, Clipped: []string{}, Ink: hexOf(ink[0], ink[1], ink[2]), Lines: []textLine{}}
+	for _, l := range splitLines(rows, y0, y1) {
+		res.Content.Lines = append(res.Content.Lines, textLine{Y: pc(r.Min.Y+l.top, H), H: pc(l.base-l.top, H), Descender: pc(l.bottom+1-l.base, H)})
+	}
+	defer linesNote(res.Content)
 	// An edge of the crop at the frame's own edge clips nothing.
 	edges := []string{}
 	for _, e := range []struct {

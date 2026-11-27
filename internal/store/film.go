@@ -49,11 +49,16 @@
 //	                 cites, and the measured scene changes, camera, sound and
 //	                 palette, written by `claims` for the blind re-check (the
 //	                 CLI never reads it)
-//	  claims.json    the last `claims` run's claims (heading, field, text,
-//	                 cited times), to tell which are new or changed since
+//	  claims.json    the claims last sent to the checker (heading, field,
+//	                 text, cited times): written by the first `claims` run
+//	                 and by each `claims --changed`, kept by later plain
+//	                 runs; a claim reworded or citing fewer stills since
+//	                 is a changed one
 //	  claims-changed.md
-//	                 only the claims new or changed since the run before,
-//	                 numbered as in claims.md, from `claims --changed`
+//	                 only the claims new or changed since that list,
+//	                 numbered as in claims.md, each heading with every
+//	                 still its claims need (act titles' too), from
+//	                 `claims --changed`
 //	  breakdown.json the checked breakdown: the draft completed with the
 //	                 measured parts by `validate` on a pass. It stands only
 //	                 while it is newer than draft.json and sampled.json and

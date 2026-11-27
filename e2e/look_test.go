@@ -32,13 +32,22 @@ type lookOut struct {
 // contentOut is look's content box; w is null when it is clipped at the
 // left or right, h when at the top or bottom.
 type contentOut struct {
-	X       float64  `json:"x"`
-	Y       float64  `json:"y"`
-	W       *float64 `json:"w"`
-	H       *float64 `json:"h"`
-	Clipped []string `json:"clipped"`
-	Note    string   `json:"note"`
-	Ink     string   `json:"ink"`
+	X       float64   `json:"x"`
+	Y       float64   `json:"y"`
+	W       *float64  `json:"w"`
+	H       *float64  `json:"h"`
+	Clipped []string  `json:"clipped"`
+	Note    string    `json:"note"`
+	Ink     string    `json:"ink"`
+	Lines   []lineOut `json:"lines"`
+}
+
+// lineOut is one line of text in a look box: its top and height to the
+// baseline, and the depth of its descenders below, in % of the frame.
+type lineOut struct {
+	Y         float64 `json:"y"`
+	H         float64 `json:"h"`
+	Descender float64 `json:"descender"`
 }
 
 // box is the content box when it is whole (not clipped, with its size).
@@ -191,6 +200,48 @@ func TestLookKeepsTheHeightOfABoxClippedOnlyAtTheSides(t *testing.T) {
 	c = ends.Content
 	if c == nil || !slices.Equal(c.Clipped, []string{"top", "bottom"}) || c.H != nil || c.W == nil || !near(*c.W, *whole.Content.W, 0.6) {
 		t.Fatalf("content %+v, want clipped [top bottom] with h null and the whole word's w %.2f %%", c, *whole.Content.W)
+	}
+}
+
+// A crop holding several lines of text (rows of ink with gaps between)
+// gives each line's own height in content.lines, and its note says the box
+// spans them. A line's height runs from its top to its baseline: the
+// descenders below (g, p, y) are left out and given apart.
+func TestLookSplitsACropIntoLinesAndLeavesOutDescenders(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmTypeLines.Path(t) // "TYPE" over "Typography", 48 px Arial on 360 px
+	both := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "2,5,90,80")
+	c := both.Content
+	if c == nil || c.H == nil || len(c.Lines) != 2 {
+		t.Fatalf("content %+v, want a whole box with two lines", c)
+	}
+	caps, mixed := c.Lines[0], c.Lines[1]
+	// Arial's cap height is 0.716 em: 34 px of 360, 9.5 %.
+	if !near(caps.H, 9.5, 0.8) || caps.Descender != 0 {
+		t.Errorf("TYPE: line %+v, want a cap height about 9.5 %% and no descender", caps)
+	}
+	if !near(mixed.H, caps.H, 0.6) || mixed.Descender < 2 {
+		t.Errorf("Typography: line %+v, want the height of TYPE (%.2f %%) to the baseline and descenders of 2 %% or more below", mixed, caps.H)
+	}
+	if mixed.Y < caps.Y+caps.H || !near(*c.H, mixed.Y+mixed.H+mixed.Descender-caps.Y, 0.6) {
+		t.Errorf("lines %+v in a box from %.2f %% %.2f %% tall: want the second below the first, the box around both", c.Lines, c.Y, *c.H)
+	}
+	if !strings.Contains(c.Note, "2 lines") || !strings.Contains(c.Note, "lines") {
+		t.Errorf("note %q should say the box spans 2 lines", c.Note)
+	}
+
+	// One line with descenders: its h is the box's, its line's height
+	// leaves the descenders out.
+	one := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "2,38,90,30").Content
+	if one == nil || one.H == nil || len(one.Lines) != 1 || !near(one.Lines[0].H, caps.H, 0.6) || !near(*one.H, one.Lines[0].H+one.Lines[0].Descender, 0.6) {
+		t.Errorf("Typography alone: content %+v, want one line of TYPE's height (%.2f %%) plus its descenders", one, caps.H)
+	} else if !strings.Contains(one.Note, "descender") {
+		t.Errorf("note %q should say the descenders are left out", one.Note)
+	}
+	// Capitals alone: one line, no note.
+	cap1 := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "2,5,90,30").Content
+	if cap1 == nil || len(cap1.Lines) != 1 || !near(cap1.Lines[0].H, *cap1.H, 0.01) || cap1.Note != "" {
+		t.Errorf("TYPE alone: content %+v, want one line as tall as the box and no note", cap1)
 	}
 }
 

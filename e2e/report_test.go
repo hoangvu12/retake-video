@@ -79,7 +79,7 @@ func TestReportWritesMarkdownWithEveryCitedFrameAsARelativeImage(t *testing.T) {
 
 	for _, want := range []string{
 		"# cuts", c.Breakdown.Summary, "feature-tour", "three held pictures", "a moving test pattern",
-		"BLUE", "Pattern", "Colour", "no type", "saturated test colours", "the film ends on bars",
+		"BLUE", "Pattern", "Colour", "cap height 12 %", "saturated test colours", "the film ends on bars",
 		"hold each picture for 2 s", "2.00–4.00 s", "claim", "Speech not yet transcribed",
 		"No stretch longer than 2 s went unseen", "claude-opus-5-5", "video-direction-v1-r2",
 	} {

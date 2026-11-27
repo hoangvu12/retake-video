@@ -18,7 +18,7 @@ import (
 func init() {
 	register("claims", command{
 		usage: "<film> [--changed]",
-		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also lists only the claims new or changed since the last run",
+		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also lists only the claims reworded or citing fewer stills since the list last sent to the checker (the first claims run, then each --changed run)",
 		run:   runClaims,
 	})
 }
@@ -26,8 +26,9 @@ func init() {
 type claimsResult struct {
 	Claims string `json:"claims"` // claims.md
 	Count  int    `json:"count"`  // numbered claims in it
-	// Changed is how many claims are new or changed since the last claims
-	// run; ChangedClaims is the file listing only them (with --changed).
+	// Changed is how many claims are new or changed since the list last sent
+	// to the checker (see runClaims); ChangedClaims is the file listing only
+	// them (with --changed).
 	Changed       int    `json:"changed"`
 	ChangedClaims string `json:"changedClaims,omitempty"`
 	// Unresolved are the cited times no still on disk shows.
@@ -113,8 +114,13 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		}
 		res.ChangedClaims = changedPath
 	}
-	if err := store.WriteJSON(listPath, keys); err != nil {
-		return nil, err
+	// The list sent to the checker: the whole claims.md the first time, then
+	// each claims-changed.md, which leaves every claim checked. A plain run
+	// after the first sends nothing new, so it keeps the list.
+	if _, err := os.Stat(listPath); onlyChanged || errors.Is(err, os.ErrNotExist) {
+		if err := store.WriteJSON(listPath, keys); err != nil {
+			return nil, err
+		}
 	}
 	task := filepath.Base(film.Path(bd.TaskFile))
 	give := path
@@ -125,7 +131,7 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	if len(res.Unresolved) > 0 {
 		res.Next = append([]string{"Fetch a still for every unresolved time (frames or look) or cite another, then run claims again."}, res.Next...)
 	}
-	c.Note("%d claims written to %s, %d new or changed since the last claims run", len(claims), path, res.Changed)
+	c.Note("%d claims written to %s, %d new or changed since the list last sent to the checker", len(claims), path, res.Changed)
 	return res, nil
 }
 
