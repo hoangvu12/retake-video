@@ -72,12 +72,12 @@ func brightness(f []byte) float64 {
 func (m measured) frame(t float64) int { return int(math.Round(t * m.film.FPS)) }
 
 // hardChanges are the frame indexes where the picture changes like a cut,
-// outside whips (whose every frame changes that much).
+// outside whips and camera moves (whose every frame can change that much).
 func (m measured) hardChanges() []int {
 	var out []int
 	for i, d := range m.diff {
 		inWhip := false
-		for _, s := range m.film.Whips {
+		for _, s := range append(append([]Span(nil), m.film.Whips...), m.film.Moves...) {
 			inWhip = inWhip || i > m.frame(s.From) && i <= m.frame(s.To)
 		}
 		if d > cutLevel && !inWhip {
@@ -172,6 +172,45 @@ func TestWhipIntoMoveLandsOnAShotMovingFasterThanTheOneItLeft(t *testing.T) {
 		if m.diff[i] < 10*stillDiff || m.diff[i] > slowest/2 {
 			t.Errorf("frame %d after the whip moves %.3f; want a steady pan, at most half the whip's %.3f", i, m.diff[i], slowest)
 		}
+	}
+}
+
+// The pan moves fast at times, holds still between its moves, and never
+// shows a plain frame: it stays on the wall.
+func TestPanMovesFastAndHoldsOverOnePicture(t *testing.T) {
+	m := measure(t, FilmPan)
+	fastest, still := 0.0, 0
+	for i := 1; i < len(m.diff); i++ {
+		fastest = max(fastest, m.diff[i])
+		if m.diff[i] < stillDiff {
+			still++
+		}
+	}
+	if fastest < cutLevel {
+		t.Errorf("the pan's fastest frame changes %.3f; want a whip-fast move, over %.3f", fastest, cutLevel)
+	}
+	if still < 25 {
+		t.Errorf("the pan holds still for %d frames; want it to hold between moves", still)
+	}
+	if d := meanAbs(m.frames[0], m.frames[len(m.frames)-1]); d < 0.15 {
+		t.Errorf("first and last frames differ by only %.3f; the camera should travel far", d)
+	}
+}
+
+// The dip fades both framings through a plain ground that holds between.
+func TestDipPassesThroughAPlainGround(t *testing.T) {
+	m := measure(t, FilmDip)
+	s := FilmDip.Fades[0]
+	mid := m.frames[m.frame((s.From+s.To)/2)]
+	lo, hi := byte(255), byte(0)
+	for _, v := range mid {
+		lo, hi = min(lo, v), max(hi, v)
+	}
+	if hi-lo > 4 {
+		t.Errorf("mid-dip frame spans %d..%d, want plain", lo, hi)
+	}
+	if d := meanAbs(m.frames[m.frame(s.From)-1], m.frames[m.frame(s.To)]); d < 0.05 {
+		t.Errorf("framings either side differ by only %.3f", d)
 	}
 }
 

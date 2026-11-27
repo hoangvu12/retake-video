@@ -37,6 +37,9 @@ type Film struct {
 	// Flashes are full-frame white flashes under half a second, which fold
 	// into a neighbouring scene. Their edges are hard changes but not Cuts.
 	Flashes []Span
+	// Moves are camera moves within one picture (pans, push-ins, speed
+	// changes): the picture keeps its content, so they are not scene changes.
+	Moves []Span
 	// Static are stretches where the picture does not move at all.
 	Static []Span
 	// Reveals are small text appearing on a still ground: it starts to show
@@ -149,6 +152,37 @@ var (
 		video: src(bars, 3.3) + "[a0];" + src(moving, 1.12) + ",negate[b0];" +
 			"[a0][b0]xfade=transition=slideleft:duration=0.3:offset=3[x];" +
 			src(bars, 2.48) + ",negate[y];[x][y]xfade=transition=slideleft:duration=0.6:offset=3.52[v]",
+		audio: steady(6),
+	}
+	// FilmPan: one big still picture (a frame of the moving pattern at
+	// 1280x720) under a camera that moves and holds, as in a launch film
+	// drifting over a wall of artwork (Timeless): it holds, pans right fast
+	// (1-1.6 s), holds, pushes in while drifting (2.5-4.5 s, speeding up),
+	// then pans down-left fast (4.5-5.1 s) and drifts to the end. Every
+	// move stays on the same picture, so the film is one scene.
+	FilmPan = Film{
+		Name: "pan", Duration: 7, FPS: 25, HasAudio: true,
+		Moves: []Span{{1, 1.6}, {2.5, 4.5}, {4.5, 5.1}, {5.1, 7}},
+		video: wall("p", 175) + ",zoompan=d=1:s=320x180:fps=25" +
+			":z='2+0.6*" + ease(2.5, 4.5) + "'" +
+			":x='120+300*" + ease(1, 1.6) + "+60*" + ease(2.5, 4.5) + "-110*" + ease(4.5, 5.1) + "+40*" + ease(5.1, 7) + "'" +
+			":y='80+40*" + ease(2.5, 4.5) + "+70*" + ease(4.5, 5.1) + "+20*" + ease(5.1, 7) + "'" +
+			",trim=duration=7[v]",
+		audio: steady(7),
+	}
+	// FilmDip: one framing of the wall fades out to its plain ground over
+	// 2.0-2.4 s, the ground holds to 2.8 s, and a closer framing of the same
+	// wall fades in over 2.8-3.2 s: a dissolve through the ground (Timeless
+	// at 4.5 s and 12.6 s). It is one transition, where the new picture
+	// settles, not a scene of ground, though both framings show the wall.
+	FilmDip = Film{
+		Name: "dip", Duration: 6, FPS: 25, HasAudio: true,
+		Fades: []Span{{2, 3.2}},
+		video: wall("a", 60) + ",zoompan=d=1:s=320x180:fps=25:z=2:x=100:y=60[a];" +
+			"color=c=0xdde2e6:" + size + ":d=1.2[g];" +
+			wall("b", 80) + ",zoompan=d=1:s=320x180:fps=25:z=2.6:x=200:y=120[b];" +
+			"[a][g]xfade=transition=fade:duration=0.4:offset=2[ag];" +
+			"[ag][b]xfade=transition=fade:duration=0.4:offset=2.8[v]",
 		audio: steady(6),
 	}
 	// FilmToBlack: moving pattern, cut at 2 s to black with a small white
@@ -295,6 +329,27 @@ func beats(from, to, step float64) []float64 {
 	return out
 }
 
+// wall is a filtergraph (labels prefixed with p) for one still 1280x720
+// frame, held for n frames: cards of different pictures laid out on a plain
+// light ground, like a wall of artwork a launch film drifts over.
+func wall(p string, n int) string {
+	return strings.NewReplacer("$", p).Replace("color=c=0xdde2e6:s=1280x720:d=0.04[$w0];"+
+		"testsrc2=s=360x200:d=0.04[$c1];smptebars=s=300x220:d=0.04[$c2];"+
+		"mandelbrot=s=320x320:end_pts=1[$c3];rgbtestsrc=s=280x200:d=0.04,hflip[$c4];"+
+		"testsrc=s=260x260:d=0.04[$c5];"+
+		"[$w0][$c1]overlay=80:70:shortest=1[$w1];[$w1][$c2]overlay=560:40:shortest=1[$w2];"+
+		"[$w2][$c3]overlay=920:330:shortest=1[$w3];[$w3][$c4]overlay=260:420:shortest=1[$w4];"+
+		"[$w4][$c5]overlay=620:380:shortest=1") +
+		fmt.Sprintf(",loop=loop=%d:size=1,setpts=N/25/TB", n-1)
+}
+
+// ease is a zoompan expression going smoothly from 0 at from seconds to 1 at
+// to (smoothstep on the input time).
+func ease(from, to float64) string {
+	u := fmt.Sprintf("clip((in/25-%g)/%g,0,1)", from, to-from)
+	return fmt.Sprintf("(%s*%s*(3-2*%s))", u, u, u)
+}
+
 // alternating is n moving shots of d seconds each, cut between the moving
 // pattern and its negative.
 func alternating(n int, d float64) string {
@@ -310,7 +365,7 @@ func alternating(n int, d float64) string {
 
 // Films lists every fixture film.
 func Films() []Film {
-	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
+	return []Film{FilmCuts, FilmFade, FilmWhip, FilmWhipIntoMove, FilmWhipChain, FilmPan, FilmDip, FilmToBlack, FilmOverlay, FilmFlash, FilmStatic, FilmSound, FilmBeat, FilmSilentTrack, FilmTitleCard, FilmEndCard, FilmColours, FilmNoAudio, FilmLong, FilmVeryLong, FilmSquare}
 }
 
 // fontFile is copied into the fixture folder, where ffmpeg runs, so drawtext
