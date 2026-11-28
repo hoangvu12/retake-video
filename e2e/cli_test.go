@@ -33,3 +33,24 @@ func TestNoCommandPrintsUsageAndFails(t *testing.T) {
 		t.Fatalf("exit %d, stderr:\n%s", r.Code, r.Stderr)
 	}
 }
+
+// --help, -h and help print the usage (every command) and exit 0, with the
+// commands as JSON on stdout.
+func TestHelpPrintsUsageAndSucceeds(t *testing.T) {
+	e := testkit.Fresh(t)
+	for _, arg := range []string{"--help", "-h", "help"} {
+		r := e.Run(arg)
+		if r.Code != 0 || !strings.Contains(r.Stderr, "usage: retake-video <command>") || !strings.Contains(r.Stderr, "validate") {
+			t.Errorf("%s: exit %d, stderr:\n%s", arg, r.Code, r.Stderr)
+			continue
+		}
+		var out struct {
+			Usage    string            `json:"usage"`
+			Commands map[string]string `json:"commands"`
+		}
+		r.Decode(t, &out)
+		if !strings.Contains(out.Usage, "retake-video <command>") || !strings.Contains(out.Commands["look"], "--crop") {
+			t.Errorf("%s: stdout %+v, want the usage and every command's arguments", arg, out)
+		}
+	}
+}

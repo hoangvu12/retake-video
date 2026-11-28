@@ -329,10 +329,13 @@ func TestTheTaskFileSaysHowToMeasureAndHowTheClaimsAreReChecked(t *testing.T) {
 		"in the background",
 		"re-open that still yourself",
 		"centred once complete",
-		"the last still before the text goes",
+		"the last still where it still reads",
+		"from the change's start to its end",
 		"one full-resolution `look` crop",
 		"after your last `claims --sent`",
 		"over about 90 s",
+		"(the folder task.md is in)",
+		"--ground '#",
 	} {
 		if !strings.Contains(string(skill), s) {
 			t.Errorf("SKILL.md lacks %q", s)
@@ -390,14 +393,17 @@ func TestTheTaskFileStatesTheWritingRulesForUncertainKindsSizesTextTimingEndCard
 		// Round 9: the checker runs in the background and every list is
 		// marked sent at once; a checker's contradiction is re-opened before
 		// the draft changes; typed centred lines; changing text from the
-		// last still before it goes; long text from one full-size crop; the
+		// last still where it still reads; long text from one full-size crop; the
 		// checker's unfinished:, long quote: and already-quoted lines.
 		"in the background",
 		"re-open that still yourself",
 		"centred once complete",
-		"the last still before the text goes",
+		"the last still where it still reads",
+		"from the change's start to its end",
 		"one full-resolution `look` crop",
-		`the still its "unfinished:" line names`,
+		`the stills its "unfinished:" line lists`,
+		"(the folder task.md is in)",
+		"--ground '#",
 		`Under a "long quote:" line`,
 		"Already quoted in this beat, don't check",
 		"after your last `claims --sent`",

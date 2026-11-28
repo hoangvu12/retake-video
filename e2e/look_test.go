@@ -284,11 +284,11 @@ func TestLookHintsAtTheGroundWhenClippedOnAGroundThatIsNotFlat(t *testing.T) {
 	e := testkit.New(t)
 	path := testkit.FilmGradientCard.Path(t) // grey 48 to 176 left to right, a white bar at 60-260 px
 	c := testkit.JSON[lookOut](e, "look", path, "1", "--crop", "30,35,40,30").Content
-	if c == nil || len(c.Clipped) == 0 || !strings.Contains(c.Note, "--ground #") {
+	if c == nil || len(c.Clipped) == 0 || !strings.Contains(c.Note, "--ground '#") {
 		t.Fatalf("content %+v, want it clipped with a hint to pass --ground", c)
 	}
-	i := strings.Index(c.Note, "--ground #")
-	hex := c.Note[i+len("--ground ") : i+len("--ground ")+7]
+	i := strings.Index(c.Note, "--ground '#")
+	hex := c.Note[i+len("--ground '") : i+len("--ground '")+7]
 	// The crop spans x 96-224 px: the corners' grey is about 48+128*0.5.
 	if !hexNear(t, hex, [3]float64{112, 112, 112}, 24) {
 		t.Errorf("suggested ground %s, want a grey near the crop's middle, about #707070", hex)
@@ -301,6 +301,46 @@ func TestLookHintsAtTheGroundWhenClippedOnAGroundThatIsNotFlat(t *testing.T) {
 	flat := testkit.JSON[lookOut](e, "look", testkit.FilmColours.Path(t), "4", "--crop", "25,25,50,50").Content
 	if flat == nil || len(flat.Clipped) == 0 || strings.Contains(flat.Note, "--ground") {
 		t.Errorf("flat ground: content %+v, want it clipped with no hint", flat)
+	}
+}
+
+// Text inside a filled shape (a pill, card or button) of one flat colour is
+// measured against the shape as its ground: the box and its line are the
+// text's, not the pill's, and the note says so. A filled shape with nothing
+// inside stays the box.
+func TestLookMeasuresTheTextInsideAFilledShape(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmPillText.Path(t) // a white pill 150-200 px down (13.9 %), dark 20 px type inside
+	out := testkit.JSON[lookOut](e, "look", path, "1", "--crop", "10,35,80,30")
+	c := out.Content
+	if c == nil || c.H == nil || c.W == nil || len(c.Lines) != 1 {
+		t.Fatalf("content %+v, want a whole box of one line", c)
+	}
+	// The box holds the descenders (of y); the line is the cap height.
+	if *c.H > 6.5 || !near(c.Lines[0].H, 4.0, 0.6) {
+		t.Errorf("box h %.2f, line %+v: want the text's (cap height about 4.0 %%), not the pill's 13.9 %%", *c.H, c.Lines[0])
+	}
+	if c.Y < 150.0/360*100 || c.Y+*c.H > 200.0/360*100 || c.X < 100.0/640*100 || *c.W > 400.0/640*100 {
+		t.Errorf("box %+v, want it inside the pill (x 15.6-84.4 %%, y 41.7-55.6 %%)", c)
+	}
+	if !hexNear(t, c.Ink, [3]float64{0x20, 0x20, 0x20}, 24) {
+		t.Errorf("ink %s, want the text's dark grey", c.Ink)
+	}
+	if !strings.Contains(c.Note, "filled shape") || !strings.Contains(c.Note, "ground") {
+		t.Errorf("note %q, want it to say the text was measured inside a filled shape, as its ground", c.Note)
+	}
+	// Inside the pill, on its white: the type and the send button side by
+	// side. The box is the type's, the button left out, and the note says so.
+	in := testkit.JSON[lookOut](e, "look", path, "1", "--crop", "18,42.5,65.5,12").Content
+	if in == nil || in.H == nil || len(in.Lines) != 1 || *in.H > 6.5 || !near(in.Lines[0].H, 4.0, 0.6) || in.X+*in.W > 494.0/640*100 {
+		t.Errorf("inside the pill: content %+v, want the type's box (cap height about 4.0 %%), not the 9.4 %% button", in)
+	} else if !strings.Contains(in.Note, "button") {
+		t.Errorf("inside the pill: note %q, want it to say the button beside the text was left out", in.Note)
+	}
+	// A white box with nothing inside it: the box itself.
+	empty := testkit.JSON[lookOut](e, "look", testkit.FilmGlowType.Path(t), "1", "--crop", "5,20,90,60").Content
+	if empty == nil || empty.H == nil || !near(*empty.H, 22.22, 1.5) || strings.Contains(empty.Note, "filled shape") {
+		t.Errorf("a filled bar with nothing inside: content %+v, want the bar (h about 22.2 %%)", empty)
 	}
 }
 

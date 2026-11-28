@@ -580,6 +580,60 @@ func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
 	}
 }
 
+// validate's output leads with a one-line summary (valid or not, how many
+// errors and warnings), then the errors, then the warnings, on stderr and in
+// the JSON's key order, so output cut short still shows the errors. A failing
+// draft that removes the breakdown.json of an earlier pass says so; a first
+// failure says nothing of one.
+func TestValidateSummarisesThenListsErrorsBeforeWarnings(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	writeDraft(t, p, d)
+	pass := e.MustRun("validate", film)
+	if lines := strings.Split(pass.Stderr, "\n"); !strings.Contains(lines[0], "valid") || !strings.Contains(lines[0], "0 errors") {
+		t.Errorf("a pass: first stderr line %q, want the summary", lines[0])
+	}
+	checked := filepath.Join(p.Folder, "breakdown.json")
+	if _, err := os.Stat(checked); err != nil {
+		t.Fatalf("a pass must write breakdown.json: %v", err)
+	}
+	beatAt(d, 0)["purpose"] = "intro"                                                                                         // an error
+	beatAt(d, 1)["onScreenText"] = "BLUE; Resistance to change is the enemy of intimate, meaningful, and lasting design work" // a warning
+	writeDraft(t, p, d)
+	r := e.Run("validate", film)
+	if r.Code != 1 {
+		t.Fatalf("exit %d, want 1:\n%s", r.Code, r.Stderr)
+	}
+	var v warnedOut
+	r.Decode(t, &v)
+	want := fmt.Sprintf("1 error, %d warnings", len(v.Warnings))
+	lines := strings.Split(r.Stderr, "\n")
+	if len(v.Warnings) < 1 || !strings.Contains(lines[0], "not valid") || !strings.Contains(lines[0], want) {
+		t.Errorf("first stderr line %q, want the summary: not valid, %s", lines[0], want)
+	}
+	errAt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "breakdown.beats[0].purpose") })
+	warnAt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "breakdown.beats[1].onScreenText") })
+	if errAt < 0 || warnAt < 0 || errAt > warnAt {
+		t.Errorf("stderr should list the error (line %d) before the warning (line %d):\n%s", errAt, warnAt, r.Stderr)
+	}
+	keys := []string{`"valid"`, `"summary"`, `"errors"`, `"warnings"`}
+	for i := 1; i < len(keys); i++ {
+		if a, b := strings.Index(r.Stdout, keys[i-1]), strings.Index(r.Stdout, keys[i]); a < 0 || b < 0 || a > b {
+			t.Errorf("JSON keys out of order: %s at %d, %s at %d:\n%s", keys[i-1], a, keys[i], b, r.Stdout)
+		}
+	}
+	const removed = "breakdown.json from the last pass was removed"
+	if !strings.Contains(r.Stderr, removed) || !strings.Contains(r.Stdout, removed) {
+		t.Errorf("a failure after a pass should say %q:\nstdout: %s\nstderr: %s", removed, r.Stdout, r.Stderr)
+	}
+	if _, err := os.Stat(checked); err == nil {
+		t.Errorf("the earlier checked breakdown should be removed")
+	}
+	again := e.Run("validate", film)
+	if strings.Contains(again.Stderr, removed) || strings.Contains(again.Stdout, removed) {
+		t.Errorf("with no breakdown.json to remove, nothing should be said of one:\n%s", again.Stderr)
+	}
+}
+
 func TestChangingTheDraftAfterAPassUnchecksIt(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
 	writeDraft(t, p, d)

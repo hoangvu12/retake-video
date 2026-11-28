@@ -19,7 +19,7 @@ stderr: read the JSON yourself, without python or jq, which may not be installed
 line on stderr, fix what it says, and run the command again. Run `retake-video` commands one after another, never two
 at once. `breakdown` and `frames` can take over 2 minutes on a one-minute film: give them a 10-minute timeout, or run
 them in the background and wait for them to finish. Write any scratch file of your own (an index dump) inside the
-film's own folder, never in the shared work folder above it.
+film's work folder (the folder task.md is in), never in the shared work folder above it.
 
 ## 1. Prepare
 
@@ -66,7 +66,7 @@ A shorter film stays with you, however many scenes and stills it has: splitting 
 ### Measure with `look`
 
 Stills are scaled down, and the eye misjudges size and place on them. **Measure, don't guess.**
-`retake-video look <film> <seconds> [--crop x,y,w,h] [--grid] [--ground #rrggbb]` writes the frame at `<seconds>`
+`retake-video look <film> <seconds> [--crop x,y,w,h] [--grid] [--ground '#rrggbb']` writes the frame at `<seconds>`
 at full resolution, or a crop of it (`--crop` in % of the frame: left, top, width, height), and prints the
 frame's exact `seconds` (citable as printed), the image's `path` (open it to see what you measured), the `content`
 box around what stands out from the ground in % of the frame, with `clipped` edges to widen, and hex colours. The
@@ -79,7 +79,7 @@ task file's Measuring with look section explains each field. Run `look` on the s
 - **Type size:** one measured height for the largest line of each kind of text the film shows: title or headline;
   interface, chat or typed text; poster or card title; wordmark or logo text. The largest, not the first you meet
   (a poster's big title, not a small card title), and the film's first main title always; never every string. Crop
-  the line with a margin on every side and check `clipped`; when a clipped box's note suggests `--ground #hex`, run
+  the line with a margin on every side and check `clipped`; when a clipped box's note suggests `--ground '#hex'`, run
   `look` again with it, then widen the crop. `content.lines` gives each line in the box, its `h` running to the
   baseline with descenders (g, p, y) left out: that `h` is the line's size in % of the frame (when the note says
   the box spans N lines, take the line's own `lines[i].h`). On capitals it is the cap height; on a mixed-case line
@@ -158,9 +158,10 @@ you guess it to be. Aim for posts.design's standard:
   - Cite each text at the first still where it can be read; when that is after the beat starts, the `shot` says
     when it lands. Quote each line complete, from the still where it is complete.
   - **Changing text:** for each `changing` stretch with text in it, quote the text's last state from
-    the last still before the text goes (the start of the dissolve or fade out of it, or its scene's end at a cut:
-    the dense stills before the scene change), read from a `look` crop on that still and cited with the claim. A line that
-    never completes is quoted as far as that still shows and marked "(never completes)":
+    the last still where it still reads: at a cut, the last still of its scene (the dense stills before the cut);
+    through a dissolve or fade, text may keep changing into it, so open the stills
+    from the change's start to its end and take the last where the text still reads. Read it from a `look` crop on
+    that still, cited with the claim. A line that never completes is quoted as far as that still shows and marked "(never completes)":
     `Everyone deserv (never completes)`. Any half-typed or running state (a word part, a count) comes from a `look`
     crop on its still.
   - **Paragraphs and long lines:** quote them from one full-resolution `look` crop holding the whole text, word for
@@ -276,10 +277,11 @@ Then answer with one line per claim, in the list's order:
 - Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
   with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
   shows>", any text in them quoted letter for letter as it stands there (half typed included).
-- A quote marked "(never completes)" must match the final state on the still its "unfinished:" line names; say
-  what that still shows. With no such line, it must match the fullest state its stills show.
-- Under a "long quote:" line, compare the quote word by word against the look crop it names, and give every word
-  missing, added or different.
+- A quote marked "(never completes)" must match the fullest state the stills its "unfinished:" line lists show,
+  on the last where the text still reads; say what each shows. With no such line, it must match the fullest state
+  its stills show.
+- Under a "long quote:" line, compare the quote word by word against the look crops it names (newest first), and
+  give every word missing, added or different.
 - After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
   with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's

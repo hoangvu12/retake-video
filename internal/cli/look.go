@@ -19,7 +19,7 @@ import (
 
 func init() {
 	register("look", command{
-		usage: "<film> <seconds> [--crop x,y,w,h] [--grid] [--ground #rrggbb]",
+		usage: "<film> <seconds> [--crop x,y,w,h] [--grid] [--ground '#rrggbb']",
 		help:  "write one exact frame at full size (or a crop, in % of the frame) and measure its content box and colours",
 		run:   runLook,
 	})
@@ -135,12 +135,27 @@ func runLook(c *Ctx, args []string) (any, error) {
 	if t > m.Duration()+0.0005 {
 		return nil, fmt.Errorf("%.3f s is past the end of %s (%.3f s)", t, film.Title, m.Duration())
 	}
+	res, err := writeLook(film, m, t, crop, grid, ground)
+	if err != nil {
+		return nil, err
+	}
+	if res.Content != nil && res.Content.Note != "" {
+		c.Note("%s", res.Content.Note)
+	}
+	c.Note("frame at %.3f s (frame %d), %dx%d px; it counts as seen: cite it as %.3f", res.Seconds, m.SourceFrame(t), res.Width, res.Height, res.Seconds)
+	return res, nil
+}
+
+// writeLook writes the exact frame at t at full size (or the crop of it),
+// measured against ground, with a grid drawn on when asked, into the look
+// folder, records it in look.json and makes its frame citable.
+func writeLook(film store.Film, m *analyze.Measure, t float64, crop *box, grid bool, ground *[3]float64) (lookResult, error) {
 	k := m.SourceFrame(t)
 	sec := m.FrameSeconds(k)
 	W, H := m.Info.Width, m.Info.Height
 	px, err := ff.Frame(film.Video, m.SourceFPS(), k, W, H)
 	if err != nil {
-		return nil, err
+		return lookResult{}, err
 	}
 
 	r := cropRect(crop, W, H)
@@ -150,9 +165,6 @@ func runLook(c *Ctx, args []string) (any, error) {
 	}
 	res := lookResult{Seconds: sec, Width: r.Dx(), Height: r.Dy(), Crop: crop}
 	measureLook(img, r, W, H, ground, &res)
-	if res.Content != nil && res.Content.Note != "" {
-		c.Note("%s", res.Content.Note)
-	}
 	if grid {
 		drawGrid(img, r, W, H)
 	}
@@ -167,7 +179,7 @@ func runLook(c *Ctx, args []string) (any, error) {
 	rel := lookDir + "/" + name + ".jpg"
 	res.Path = film.Path(filepath.FromSlash(rel))
 	if err := os.MkdirAll(film.Path(lookDir), 0o755); err != nil {
-		return nil, err
+		return lookResult{}, err
 	}
 	err = store.WriteVia(res.Path, func(tmp string) error {
 		fh, err := os.Create(tmp)
@@ -181,21 +193,20 @@ func runLook(c *Ctx, args []string) (any, error) {
 		return fh.Close()
 	})
 	if err != nil {
-		return nil, err
+		return lookResult{}, err
 	}
-	if err := film.AddLook(store.LookImage{Seconds: sec, Path: rel, Clipped: lookClipped(res.Content)}); err != nil {
-		return nil, err
+	if err := film.AddLook(store.LookImage{Seconds: sec, Path: rel, Clipped: lookClipped(res.Content), Empty: res.Content == nil}); err != nil {
+		return lookResult{}, err
 	}
 	// The frame is seen at its time, unless a sampled or fetched still of it
 	// already makes it citable.
 	if _, _, seen, err := seenStill(film, sec); err != nil {
-		return nil, err
+		return lookResult{}, err
 	} else if !seen {
 		if err := film.AddRequestedFrames([]store.SeenFrame{{Seconds: sec, Path: rel}}); err != nil {
-			return nil, err
+			return lookResult{}, err
 		}
 	}
-	c.Note("frame at %.3f s (frame %d), %dx%d px; it counts as seen: cite it as %.3f", sec, k, r.Dx(), r.Dy(), sec)
 	return res, nil
 }
 
@@ -379,13 +390,38 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, ground *[3]float6
 		return
 	}
 	pc := func(px, size int) float64 { return round(100*float64(px)/float64(size), 2) }
-	bw, bh := pc(x1-x0+1, W), pc(y1-y0+1, H)
 	// The ink: the main colour of what stands out, inside the box.
 	ink, _ := dominantOf(img, func(i int) bool {
 		x, y := i%w, i/w
 		return diff[i] >= thr && x >= x0 && x <= x1 && y >= y0 && y <= y1
 	})
-	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh, Clipped: []string{}, Ink: hexOf(ink[0], ink[1], ink[2]), Lines: []textLine{}}
+	// A whole box that is a filled shape with text inside: the text's box,
+	// measured against the shape as its ground.
+	shapeNote := ""
+	clippedAny := r.Min.X > 0 && x0 <= clipPx || r.Min.Y > 0 && y0 <= clipPx || r.Max.X < W && x1 >= w-1-clipPx || r.Max.Y < H && y1 >= h-1-clipPx
+	if !clippedAny {
+		mask := make([]bool, w*h)
+		for i, d := range diff {
+			mask[i] = d >= thr
+		}
+		var notes []string
+		if in, ok := textInShape(img, diff, thr, x0, x1, y0, y1, ink); ok {
+			notes = append(notes, fmt.Sprintf("the content is a filled shape (a pill, card or button, %s, %.2f %% × %.2f %% at %.2f, %.2f) with text inside: the box, ink and lines are the text's, measured against the shape as its ground",
+				hexOf(ink[0], ink[1], ink[2]), pc(x1-x0+1, W), pc(y1-y0+1, H), pc(r.Min.X+x0, W), pc(r.Min.Y+y0, H)))
+			x0, x1, y0, y1, rows, ink, mask = in.x0, in.x1, in.y0, in.y1, in.rows, in.ink, in.mask
+		}
+		// A filled button beside the text, taller than it: left out.
+		if in, bs, ok := dropButtons(img, mask, x0, x1, y0, y1); ok {
+			for _, b := range bs {
+				notes = append(notes, fmt.Sprintf("a filled shape beside the text (a button, %s, %.2f %% × %.2f %% at %.2f, %.2f) was left out: the box, ink and lines are the text's",
+					hexOf(b.ink[0], b.ink[1], b.ink[2]), pc(b.x1-b.x0+1, W), pc(b.y1-b.y0+1, H), pc(r.Min.X+b.x0, W), pc(r.Min.Y+b.y0, H)))
+			}
+			x0, x1, y0, y1, rows, ink = in.x0, in.x1, in.y0, in.y1, in.rows, in.ink
+		}
+		shapeNote = strings.Join(notes, "; ")
+	}
+	bw, bh := pc(x1-x0+1, W), pc(y1-y0+1, H)
+	res.Content = &content{X: pc(r.Min.X+x0, W), Y: pc(r.Min.Y+y0, H), W: &bw, H: &bh, Clipped: []string{}, Note: shapeNote, Ink: hexOf(ink[0], ink[1], ink[2]), Lines: []textLine{}}
 	for _, l := range splitLines(rows, y0, y1) {
 		res.Content.Lines = append(res.Content.Lines, textLine{Y: pc(r.Min.Y+l.top, H), H: pc(l.base-l.top, H), Descender: pc(l.bottom+1-l.base, H)})
 	}
@@ -430,9 +466,243 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, ground *[3]float6
 	}
 	if ground == nil {
 		if g, flat := cornerGround(img, dom); !flat {
-			c.Note += fmt.Sprintf("; the crop's ground isn't flat (a gradient, or its dominant colour %s is not its corners'), so the ground may be read as content: pass --ground %s (sampled from its corners) and look again", res.Dominant, hexOf(g[0], g[1], g[2]))
+			c.Note += fmt.Sprintf("; the crop's ground isn't flat (a gradient, or its dominant colour %s is not its corners'), so the ground may be read as content: pass --ground '%s' (sampled from its corners) and look again", res.Dominant, hexOf(g[0], g[1], g[2]))
 		}
 	}
+}
+
+// A content box is a filled shape when what stands out fills shapeFill of
+// it or more, shapeFlat of that within groundFlat of its ink on every
+// channel, and the box is shapeMinPx across and down at least. The text
+// inside is what stands out from the ink by contentMin (and half the most)
+// within each row's span of the shape, shapeEdgePx in from its edges.
+const (
+	shapeFill   = 0.7
+	shapeFlat   = 0.8
+	shapeMinPx  = 12
+	shapeEdgePx = 2
+)
+
+// inner is the box (in px of the crop) of the text inside a filled shape,
+// its rows' counts of text pixels, and its ink.
+type inner struct {
+	x0, x1, y0, y1 int
+	rows           []int
+	ink            [3]float64
+	mask           []bool // the text's pixels, over the crop
+}
+
+// textInShape finds the text inside the content box x0..x1, y0..y1 when the
+// box is a filled shape of colour fill (see the comment above); ok is false
+// when it is not one, or nothing stands out inside it.
+func textInShape(img *image.RGBA, diff []float64, thr float64, x0, x1, y0, y1 int, fill [3]float64) (inner, bool) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if x1-x0+1 < shapeMinPx || y1-y0+1 < shapeMinPx {
+		return inner{}, false
+	}
+	px := func(i int) [3]float64 {
+		p := img.Pix[4*i : 4*i+3]
+		return [3]float64{float64(p[0]), float64(p[1]), float64(p[2])}
+	}
+	near := func(a [3]float64) bool {
+		return math.Abs(a[0]-fill[0]) <= groundFlat && math.Abs(a[1]-fill[1]) <= groundFlat && math.Abs(a[2]-fill[2]) <= groundFlat
+	}
+	out, flat := 0, 0
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if i := y*w + x; diff[i] >= thr {
+				out++
+				if near(px(i)) {
+					flat++
+				}
+			}
+		}
+	}
+	area := (x1 - x0 + 1) * (y1 - y0 + 1)
+	if float64(out) < shapeFill*float64(area) || float64(flat) < shapeFlat*float64(out) {
+		return inner{}, false
+	}
+	// Inside the shape: each row from its first pixel that stands out to its
+	// last, shapeEdgePx in, and the rows shapeEdgePx in from the top and
+	// bottom.
+	fl := luma(fill[0], fill[1], fill[2])
+	d2 := make([]float64, w*h)
+	most := 0.0
+	for y := y0 + shapeEdgePx; y <= y1-shapeEdgePx; y++ {
+		lo, hi := -1, -1
+		for x := x0; x <= x1; x++ {
+			if diff[y*w+x] >= thr {
+				if lo < 0 {
+					lo = x
+				}
+				hi = x
+			}
+		}
+		if lo < 0 {
+			continue
+		}
+		for x := lo + shapeEdgePx; x <= hi-shapeEdgePx; x++ {
+			p := px(y*w + x)
+			d2[y*w+x] = math.Abs(luma(p[0], p[1], p[2]) - fl)
+			most = max(most, d2[y*w+x])
+		}
+	}
+	if most < contentMin {
+		return inner{}, false
+	}
+	thr2 := max(contentMin, most/2)
+	rows, cols := make([]int, h), make([]int, w)
+	for y := range h {
+		for x := range w {
+			if d2[y*w+x] >= thr2 {
+				rows[y]++
+				cols[x]++
+			}
+		}
+	}
+	mask := make([]bool, w*h)
+	for i, d := range d2 {
+		mask[i] = d >= thr2
+	}
+	in := inner{x0: -1, y0: -1, rows: rows, mask: mask}
+	for y, c := range rows {
+		if c >= contentPx {
+			if in.y0 < 0 {
+				in.y0 = y
+			}
+			in.y1 = y
+		}
+	}
+	for x, c := range cols {
+		if c >= contentPx {
+			if in.x0 < 0 {
+				in.x0 = x
+			}
+			in.x1 = x
+		}
+	}
+	if in.x0 < 0 || in.y0 < 0 {
+		return inner{}, false
+	}
+	in.ink, _ = dominantOf(img, func(i int) bool {
+		x, y := i%w, i/w
+		return d2[i] >= thr2 && x >= in.x0 && x <= in.x1 && y >= in.y0 && y <= in.y1
+	})
+	return in, true
+}
+
+// A run of columns of the box (split at empty columns) is a button beside
+// the text when it is a filled shape (see the comment on shapeFill, its fill
+// buttonFill or more, as a round button's), about as wide as tall (buttonWide
+// of its height at least, so no single letter l or I counts) and
+// buttonTaller times the height of the rest at least.
+const (
+	buttonFill   = 0.6
+	buttonWide   = 0.6
+	buttonTaller = 1.3
+)
+
+// dropButtons leaves the buttons beside the text out of the box x0..x1,
+// y0..y1 whose content pixels mask marks: the text's box, rows and ink, and
+// the buttons (each its box and ink); ok is false when there is none, or
+// nothing else.
+func dropButtons(img *image.RGBA, mask []bool, x0, x1, y0, y1 int) (inner, []inner, bool) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	type run struct {
+		inner
+		n      int
+		button bool
+	}
+	var runs []run
+	for x := x0; x <= x1; x++ {
+		on := false
+		for y := y0; y <= y1 && !on; y++ {
+			on = mask[y*w+x]
+		}
+		switch {
+		case !on:
+		case len(runs) > 0 && runs[len(runs)-1].x1 == x-1:
+			runs[len(runs)-1].x1 = x
+		default:
+			runs = append(runs, run{inner: inner{x0: x, x1: x}})
+		}
+	}
+	if len(runs) < 2 {
+		return inner{}, nil, false
+	}
+	in := func(r run) func(i int) bool {
+		return func(i int) bool { x, y := i%w, i/w; return mask[i] && x >= r.x0 && x <= r.x1 && y >= y0 && y <= y1 }
+	}
+	for k := range runs {
+		r := &runs[k]
+		r.y0, r.y1 = -1, -1
+		for y := y0; y <= y1; y++ {
+			for x := r.x0; x <= r.x1; x++ {
+				if mask[y*w+x] {
+					r.n++
+					if r.y0 < 0 {
+						r.y0 = y
+					}
+					r.y1 = y
+				}
+			}
+		}
+		rw, rh := r.x1-r.x0+1, r.y1-r.y0+1
+		if rw < shapeMinPx || rh < shapeMinPx || float64(rw) < buttonWide*float64(rh) || float64(r.n) < buttonFill*float64(rw*rh) {
+			continue
+		}
+		r.ink, _ = dominantOf(img, in(*r))
+		flat := 0
+		for y := r.y0; y <= r.y1; y++ {
+			for x := r.x0; x <= r.x1; x++ {
+				p := img.Pix[4*(y*w+x) : 4*(y*w+x)+3]
+				if mask[y*w+x] && math.Abs(float64(p[0])-r.ink[0]) <= groundFlat && math.Abs(float64(p[1])-r.ink[1]) <= groundFlat && math.Abs(float64(p[2])-r.ink[2]) <= groundFlat {
+					flat++
+				}
+			}
+		}
+		r.button = float64(flat) >= shapeFlat*float64(r.n)
+	}
+	// The rest's height: a button is taller than it by buttonTaller.
+	top, bottom := h, -1
+	for _, r := range runs {
+		if !r.button {
+			top, bottom = min(top, r.y0), max(bottom, r.y1)
+		}
+	}
+	if bottom < 0 {
+		return inner{}, nil, false
+	}
+	var text inner
+	var buttons []inner
+	text.x0, text.y0, text.y1 = -1, top, bottom
+	for _, r := range runs {
+		if r.button && float64(r.y1-r.y0+1) >= buttonTaller*float64(bottom-top+1) {
+			buttons = append(buttons, r.inner)
+			continue
+		}
+		if text.x0 < 0 {
+			text.x0 = r.x0
+		}
+		text.x1 = r.x1
+		text.y0, text.y1 = min(text.y0, r.y0), max(text.y1, r.y1)
+	}
+	if len(buttons) == 0 || text.x0 < 0 {
+		return inner{}, nil, false
+	}
+	keep := func(i int) bool {
+		x, y := i%w, i/w
+		return mask[i] && x >= text.x0 && x <= text.x1 && y >= text.y0 && y <= text.y1 &&
+			!slices.ContainsFunc(buttons, func(b inner) bool { return x >= b.x0 && x <= b.x1 })
+	}
+	text.rows = make([]int, h)
+	for i := range mask {
+		if keep(i) {
+			text.rows[i/w]++
+		}
+	}
+	text.ink, _ = dominantOf(img, keep)
+	return text, buttons, true
 }
 
 // The ground of a crop, from its corners: each corner's mean over a patch

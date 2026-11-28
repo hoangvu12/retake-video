@@ -67,6 +67,18 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A time only look crops show gets its full frame, for the checker.
+	stills, err := claimStills(film, ms)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range bd.CropOnly(stills) {
+		lk, err := writeLook(film, ms.m, t, nil, false, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.Note("wrote the full frame at %.3f s, which only look crops showed, for the checker: %s", lk.Seconds, lk.Path)
+	}
 	in, err := claimsInput(film, ms, true)
 	if err != nil {
 		return nil, err
@@ -103,7 +115,11 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	// exactly them the list sent to the checker, the first list too. Until a
 	// list is marked sent, --changed keeps listing every claim changed since
 	// the last one, so none goes unchecked.
-	if err := store.WriteJSON(film.Path(bd.WrittenFile), writtenList{List: filepath.Base(give), Claims: keys}); err != nil {
+	handed := len(claims)
+	if onlyChanged {
+		handed = res.Changed
+	}
+	if err := store.WriteJSON(film.Path(bd.WrittenFile), writtenList{List: filepath.Base(give), Handed: &handed, Claims: keys}); err != nil {
 		return nil, err
 	}
 	q := quoteArg(filmArg(film))
@@ -126,10 +142,21 @@ func runClaims(c *Ctx, args []string) (any, error) {
 }
 
 // writtenList is claims-written.json: the claims as they stood when the
-// list (claims.md or claims-changed.md) was last written.
+// list (claims.md or claims-changed.md) was last written, every claim of the
+// draft, and Handed, how many of them that list holds (nil: written before
+// it was kept, the whole list).
 type writtenList struct {
 	List   string        `json:"list"`
+	Handed *int          `json:"handed,omitempty"`
 	Claims []bd.ClaimKey `json:"claims"`
+}
+
+// handed is how many claims the list written holds: those handed over.
+func (w writtenList) handed() int {
+	if w.Handed != nil {
+		return *w.Handed
+	}
+	return len(w.Claims)
 }
 
 // readWritten reads claims-written.json (ok false: none written yet). A
@@ -239,10 +266,13 @@ func unsent(film store.Film, ms filmMeasures, before []bd.ClaimKey) ([]string, e
 }
 
 type claimsSentResult struct {
-	// Sent is how many claims the list marked sent holds; the next claims
+	// Sent is how many claims the list marked sent holds (those handed over:
+	// only the changed ones for claims-changed.md); Total is every claim of
+	// the draft as it stood then, all of them now marked. The next claims
 	// --changed lists only claims changed since.
-	Sent int    `json:"sent"`
-	List string `json:"list"`
+	Sent  int    `json:"sent"`
+	Total int    `json:"total"`
+	List  string `json:"list"`
 	// Of is the list that was marked: claims.md or claims-changed.md, as it
 	// was last written.
 	Of string `json:"of"`
@@ -273,7 +303,7 @@ func claimsSent(c *Ctx, arg string) (any, error) {
 	if err := store.WriteJSON(list, w.Claims); err != nil {
 		return nil, err
 	}
-	res := claimsSentResult{Sent: len(w.Claims), List: list, Of: w.List, ChangedSince: []string{}}
+	res := claimsSentResult{Sent: w.handed(), Total: len(w.Claims), List: list, Of: w.List, ChangedSince: []string{}}
 	if ms, err := measured(film); err == nil {
 		since, err := unsent(film, ms, w.Claims)
 		if err != nil {
@@ -283,7 +313,10 @@ func claimsSent(c *Ctx, arg string) (any, error) {
 			res.ChangedSince = since
 		}
 	}
-	marked := fmt.Sprintf("Marked the %d claims of %s, as it was last written, as sent to the checker; edits to the draft after it was written are not covered.", len(w.Claims), w.List)
+	marked := fmt.Sprintf("Marked the %d claims of %s, as it was last written, as sent to the checker; edits to the draft after it was written are not covered.", w.handed(), w.List)
+	if w.handed() != len(w.Claims) {
+		marked += fmt.Sprintf(" (The draft had %d claims in total then; the others were as sent before.)", len(w.Claims))
+	}
 	c.Note("%s", marked)
 	if len(res.ChangedSince) > 0 {
 		res.Next = []string{marked, fmt.Sprintf("%s changed since that list was written, so the checker has not seen them: %s. The next retake-video claims %s --changed lists them.",
@@ -331,7 +364,7 @@ func claimStills(film store.Film, ms filmMeasures) ([]bd.Still, error) {
 		}
 		across := slices.Contains(clipped, "left") || slices.Contains(clipped, "right")
 		down := slices.Contains(clipped, "top") || slices.Contains(clipped, "bottom")
-		s.Sizeless = across && down
+		s.Clipped, s.Sizeless, s.Empty = clipped, across && down, lk.Empty
 		ds = append(ds, dated{s, st.ModTime().UnixNano()})
 	}
 	slices.SortStableFunc(ds, func(a, b dated) int { return int(min(max(a.mod-b.mod, -1), 1)) })

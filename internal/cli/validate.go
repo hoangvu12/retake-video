@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,15 +23,28 @@ func init() {
 	})
 }
 
+// validateResult leads with the summary, then the errors, then the warnings,
+// so output cut short still shows the errors.
 type validateResult struct {
-	Valid   bool         `json:"valid"`
-	Draft   string       `json:"draft"`
-	Checked string       `json:"checked,omitempty"` // the checked breakdown, on a pass
+	Valid bool `json:"valid"`
+	// Summary is one line: valid or not, how many errors and warnings.
+	Summary string       `json:"summary"`
 	Errors  []bd.Problem `json:"errors"`
 	// Warnings are likely problems that don't fail the draft.
 	Warnings []bd.Problem `json:"warnings"`
-	Error    string       `json:"error,omitempty"` // every problem as text, on a failure
+	Draft    string       `json:"draft"`
+	Checked  string       `json:"checked,omitempty"` // the checked breakdown, on a pass
+	Error    string       `json:"error,omitempty"`   // every problem as text, on a failure
 	Next     []string     `json:"next"`
+}
+
+// validateSummary is validate's first line.
+func validateSummary(draftPath string, errs, warnings int) string {
+	verdict := "is valid"
+	if errs > 0 {
+		verdict = "is not valid"
+	}
+	return fmt.Sprintf("%s %s: %s, %s", filepath.Base(draftPath), verdict, plural(errs, "error"), plural(warnings, "warning"))
 }
 
 func runValidate(c *Ctx, args []string) (any, error) {
@@ -67,12 +81,26 @@ func runValidate(c *Ctx, args []string) (any, error) {
 			warnings = append(warnings, *w)
 		}
 	}
+	summary := validateSummary(draftPath, len(problems), len(warnings))
+	// The summary first, then the errors, then the warnings.
+	c.Note("%s", summary)
+	for _, p := range problems {
+		c.Note("error: %s", p)
+	}
 	for _, w := range warnings {
 		c.Note("warning: %s", w)
 	}
 	if len(problems) > 0 {
-		// A checked breakdown from an earlier draft no longer stands.
-		if err := os.Remove(checked); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A checked breakdown from an earlier draft no longer stands: removed,
+		// and said so.
+		next := []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}
+		err := os.Remove(checked)
+		switch {
+		case err == nil:
+			removed := fmt.Sprintf("%s from the last pass was removed; fix the errors and validate again", bd.CheckedFile)
+			c.Note("%s", removed)
+			next = append([]string{removed + "."}, next...)
+		case !errors.Is(err, os.ErrNotExist):
 			return nil, err
 		}
 		lines := make([]string, len(problems))
@@ -80,8 +108,8 @@ func runValidate(c *Ctx, args []string) (any, error) {
 			lines[i] = "  " + p.String()
 		}
 		msg := fmt.Sprintf("%s has %s:\n%s", draftPath, plural(len(problems), "problem"), strings.Join(lines, "\n"))
-		return validateResult{Draft: draftPath, Errors: problems, Warnings: warnings, Error: msg,
-			Next: []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}}, errors.New(msg)
+		return validateResult{Summary: summary, Draft: draftPath, Errors: problems, Warnings: warnings, Error: msg, Next: next},
+			fmt.Errorf("%s (listed above)", summary)
 	}
 
 	ms.parts.CreatedAt = time.Now()
@@ -96,7 +124,7 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	c.Note("%s passed; the checked breakdown is %s", draftPath, checked)
-	return validateResult{Valid: true, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Warnings: warnings, Next: q[len(q)-1:]}, nil
+	return validateResult{Valid: true, Summary: summary, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Warnings: warnings, Next: q[len(q)-1:]}, nil
 }
 
 func quoteArg(s string) string {

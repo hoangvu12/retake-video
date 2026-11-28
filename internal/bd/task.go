@@ -262,7 +262,7 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 			"Then run retake-video frames " + q + " --index once: it lists every still you may cite (sampled or fetched, each with its seconds, scene and path) in one list, instead of reading each run's output. " +
 			"Open the stills inside the unseen and changing stretches, the dense ones and those of the hook and the end card; cite a still by its seconds exactly as printed. " +
 			"retake-video frames " + q + " <scene> --from <seconds> --to <seconds> fetches one stretch of a scene; for a move no still shows, retake-video clip " + q + " <scene> writes a silent MP4 (not citable). " +
-			"Write any scratch file of your own (an index dump) inside the film folder, never in the shared work folder above it.",
+			"Write any scratch file of your own (an index dump) inside the film's work folder (the folder task.md is in), never in the shared work folder above it.",
 		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look), and so does one height for the largest line of each kind of text (" + kindList() + "), the first main title always.",
 		"Write the draft breakdown to " + draft + ", describing only what the cited stills show: all the legible text each beat's stills show quoted in its `onScreenText`, camera moves only as the Camera section allows, every time named in a sentence shown by a cited still, every changing stretch, arrival and visible change of state in some beat, and acts at the title cards when there are two or more.",
 		"Blind re-check before validating, as the Blind re-check section says: retake-video claims " + q + " writes " + claimsPath(draft) + " for a checker who sees only it and its stills; start the checker in the background and run claims --sent at once, for every list, the first claims.md too; act on every answer, then run claims --changed and give the checker only " + ChangedFile + "; repeat until the checker confirms every claim it gets, with no edit after your last `claims --sent`.",
@@ -273,7 +273,7 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 
 // lookCmd is the `look` command line for the film q (quoted).
 func lookCmd(q string) string {
-	return "retake-video look " + q + " <seconds> [--crop x,y,w,h] [--grid] [--ground #rrggbb]"
+	return "retake-video look " + q + " <seconds> [--crop x,y,w,h] [--grid] [--ground '#rrggbb']"
 }
 
 // claimsPath is where the agent writes the claims list for the blind
@@ -308,10 +308,11 @@ Then answer with one line per claim, in the list's order:
 - Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
   with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
   shows>", any text in them quoted letter for letter as it stands there (half typed included).
-- A quote marked "(never completes)" must match the final state on the still its "unfinished:" line names; say
-  what that still shows. With no such line, it must match the fullest state its stills show.
-- Under a "long quote:" line, compare the quote word by word against the look crop it names, and give every word
-  missing, added or different.
+- A quote marked "(never completes)" must match the fullest state the stills its "unfinished:" line lists show,
+  on the last where the text still reads; say what each shows. With no such line, it must match the fullest state
+  its stills show.
+- Under a "long quote:" line, compare the quote word by word against the look crops it names (newest first), and
+  give every word missing, added or different.
 - After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
   with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
@@ -428,10 +429,10 @@ func (t Task) Markdown() string {
 	p("## Measuring with look\n\n")
 	p("Stills are scaled down and the eye misjudges size and place on them: measure, don't guess. ")
 	p("`%s` writes the frame at `<seconds>` at full resolution, or the crop of it, and prints `seconds` (the exact frame's time), `path`, `width` and `height` (px of the image), `crop`, ", lookCmd(quote(t.Film)))
-	p("`content` (the box around what stands out from the ground: `x`, `y`, `w`, `h` in %% of the frame; `clipped` names the edges of the crop it runs into, with `w` null when one is left or right, `h` null when one is top or bottom, and a `note`: widen the crop at those edges and look again, and when the note suggests `--ground #hex`, run it with that first; never quote a size from a clipped box, but a box clipped only at the left and right keeps its `h`; `ink`, the hex of its main colour), ")
+	p("`content` (the box around what stands out from the ground: `x`, `y`, `w`, `h` in %% of the frame; `clipped` names the edges of the crop it runs into, with `w` null when one is left or right, `h` null when one is top or bottom, and a `note`: widen the crop at those edges and look again, and when the note suggests `--ground '#hex'`, run it with that first; never quote a size from a clipped box, but a box clipped only at the left and right keeps its `h`; `ink`, the hex of its main colour), ")
 	p("`mean`, `dominant` and `ground` (hex; the box is measured against `ground`, the dominant colour unless `--ground` names another). ")
 	p("`--crop` takes the left, top, width and height of a region in %% of the frame (`--crop 30,40,40,20`) and measures inside it; `--grid` draws a labelled 10 %% grid; ")
-	p("`--ground #rrggbb` names the ground when the thing fills most of the crop (a white window on a near-white ground, a white phone on violet) and the box comes out around the wrong side. ")
+	p("`--ground '#rrggbb'` (the hex quoted: Bash reads an unquoted # as a comment) names the ground when the thing fills most of the crop (a white window on a near-white ground, a white phone on violet) and the box comes out around the wrong side. ")
 	p("Run it on the seconds of a still you cite. The frame becomes citable at the `seconds` it prints: cite it as printed.\n\n")
 	p("- Every size, extent or position claim (spans, above centre, moved down, N %% tall) comes from `look` on the cited frame, with a crop around the thing or the grid, and gives the measured numbers from `content` (\"spans 36–64 %% of the width\" is `x` to `x`+`w`). Without a measured %%, use a softer word (\"a close shot of the phone\", \"a large headline\"), never \"fills\", \"covers\" or \"takes up half\".\n")
 	p("- Type size: one measured height for the largest line of each kind of text (%s), the first main title always, never every string: the largest, not the first you meet (a poster's big title, not a small card title). Crop around one line with a margin on every side, check `clipped`, and `content.h` is its height in %% of the frame: the cap height on capitals; on a mixed-case line whose box takes in ascenders, call it \"ascender to baseline\", not cap height. ", kindList())
@@ -528,7 +529,7 @@ func (t Task) Markdown() string {
 	p("Read small text with a `look` crop. Text is left out only when that crop shows it illegible, blurred or cut off, and then an `uncertainty` entry says so and names the crop's still. ")
 	p("Cite each text at the first still where it can be read, and claim it no earlier. ")
 	p("Quote each line complete, from the still where it is complete (for typed text, find it with `frames` on the changing stretch). ")
-	p("Text that changes (typing on, counting) is quoted at its last state, from the last still before the text goes (the start of the dissolve or fade out of it, or its scene's end at a cut: the dense `--step` stills before a scene change), read from a `look` crop on that still, cited with the claim; a line the film never completes is quoted as far as that still shows and marked \"(never completes)\". Any half-typed or running state is quoted from a `look` crop on its still. ")
+	p("Text that changes (typing on, counting) is quoted at its last state, from the last still where it still reads: at a cut, the last still of its scene (the dense `--step` stills before the cut); through a dissolve or fade, text may keep changing into it, so open the stills from the change's start to its end and take the last where the text still reads. Read it from a `look` crop on that still, cited with the claim; a line the film never completes is quoted as far as that still shows and marked \"(never completes)\". Any half-typed or running state is quoted from a `look` crop on its still. ")
 	p("Typing on is usually a few letters at a time: write \"word by word\" only when stills show whole words arriving. A centred line grows from left of centre as it types: call it \"centred once complete\". ")
 	p("When the checker rejects a text, correct it to what the still shows; never drop it. If a spelling stays unsure (a space you can't settle), quote the best reading and add an `uncertainty` entry for it.\n")
 	p("- `typeTreatment.description`: fonts, case, weight, colour, position, and the height in %% of the frame of the largest line of each kind of text (%s), the first main title always, each in a sentence naming its kind and measured with `look` on a cited still (cap height, or \"ascender to baseline\" on mixed case).\n", kindList())
@@ -556,7 +557,7 @@ func (t Task) Markdown() string {
 		"With text on screen, `typeTreatment.description` gives at least one height in % of the frame.",
 		"An onset (\"from X s\", \"appears at X s\", \"arrives at X s\", \"complete at X s\", \"by X s\") is dated at a still only when its field cites the still just before X in the same scene (sampled or fetched) or an earlier one of that scene, or the sentence says \"between a and X s\": otherwise the thing may already show there. A state that begins at its scene's start (within a frame) needs no earlier still. " +
 			"Open that still: cite the earliest still that shows the thing, or write \"between a and X s\" and cite both.",
-		fmt.Sprintf("A quote marked unfinished (\"(never completes)\", \"(typing)\", \"unfinished\", \"cut off mid-word\") is cited at a still within %g s before its text goes: the end of its scene at a cut, or the start of a dissolve or fade out of it, within its beat. The error names that still and the `frames` command that fetches it; quote what it shows.", LastStillSpan),
+		fmt.Sprintf("A quote marked unfinished (\"(never completes)\", \"(typing)\", \"unfinished\", \"cut off mid-word\") is cited at a still of its final state, within its beat: at a cut, one within %g s before its scene ends; through a dissolve or fade out of the scene, any from the change's start to its end, the last where the text still reads. The error names the span, the stills of it on disk and the `frames` command that fetches the stills through it; quote the fullest state those stills show.", LastStillSpan),
 	}
 	if k := t.EndCard; k != nil {
 		rules = append(rules, fmt.Sprintf("`endCard.present` is true, since the film has an end-card candidate (%s–%s s, see End card), unless the description names that span and says it is not a sign-off.", secs(k.From), secs(k.To)))

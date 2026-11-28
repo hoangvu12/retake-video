@@ -52,6 +52,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return fail(stdout, stderr, usagef("no command given"), "")
 	}
 	name := args[0]
+	if name == "--help" || name == "-h" || name == "help" {
+		return help(stdout, stderr)
+	}
 	cmd, ok := commands[name]
 	if !ok {
 		return fail(stdout, stderr, usagef("unknown command %q", name), "")
@@ -91,6 +94,23 @@ func fail(stdout, stderr io.Writer, err error, name string) int {
 	b, _ := json.Marshal(map[string]string{"error": err.Error()})
 	fmt.Fprintln(stdout, string(b))
 	return 1
+}
+
+// help prints the usage of every command (stderr) and, as JSON on stdout,
+// the usage line and each command's arguments and help.
+func help(stdout, stderr io.Writer) int {
+	fmt.Fprint(stderr, usage(""))
+	cmds := map[string]string{}
+	for n, c := range commands {
+		cmds[n] = strings.TrimSpace(c.usage + ": " + c.help)
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(map[string]any{"usage": "retake-video <command> [arguments]", "commands": cmds}); err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
 }
 
 // usage returns the usage text for one command, or for all when name is "".

@@ -20,8 +20,9 @@
 //	                 a sampled frame already shows is not written again)
 //	  look/<seconds>[_crop-<x>-<y>-<w>-<h>][_grid].jpg
 //	                 full-resolution stills (or crops) from `look`
-//	  look.json      the record of the look images and the crop edges each
-//	                 one's content box ran into, so a claim citing a time
+//	  look.json      the record of the look images, the crop edges each
+//	                 one's content box ran into and whether it holds no
+//	                 content at all (empty), so a claim citing a time
 //	                 names those still in use (see looks.go), stamped with
 //	                 the source's fingerprint; look.json.lock exists while a
 //	                 process is adding to it
@@ -61,10 +62,11 @@
 //	                 one (a still added to a field changes only the
 //	                 claims naming its time, when one does)
 //	  claims-written.json
-//	                 {list, claims}: the list last written (claims.md or
-//	                 claims-changed.md) and the claims as they stood
-//	                 then: `claims --sent` copies its claims to
-//	                 claims.json
+//	                 {list, handed, claims}: the list last written
+//	                 (claims.md or claims-changed.md), how many claims
+//	                 it holds, and every claim as it stood then:
+//	                 `claims --sent` copies its claims to claims.json
+//	                 and reports `handed` as the count sent
 //	  claims-changed.md
 //	                 only the claims new or changed since claims.json,
 //	                 numbered as in claims.md, each heading with every

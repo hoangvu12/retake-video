@@ -35,23 +35,26 @@ type Claims struct {
 	// Before are the claims last sent to the checker (nil: none), to tell
 	// which claims are new or changed since.
 	Before []ClaimKey
-	// Frame is one frame's length, seconds, for the last still before a
-	// half-typed text goes (see unfinishedEnd).
+	// Frame is one frame's length, seconds, for the span where a
+	// half-typed text goes (see endOfText).
 	Frame float64
 }
 
 // Still is one still of the film on disk. A look image (Look) has its crop
-// in % of the frame (nil: the whole frame), says whether it carries a grid
-// and whether its content box was clipped both across and down (Sizeless:
-// no size stands on it), and Order ranks look images by when they were
-// written (higher is later).
+// in % of the frame (nil: the whole frame), says whether it carries a grid,
+// the crop edges its content box ran into (Clipped), whether those were both
+// across and down (Sizeless: no size stands on it, though its text still
+// reads) and whether it holds no content at all (Empty), and Order ranks
+// look images by when they were written (higher is later).
 type Still struct {
 	Seconds  float64
 	Path     string
 	Look     bool
 	Crop     *[4]float64
 	Grid     bool
+	Clipped  []string
 	Sizeless bool
+	Empty    bool
 	Order    int
 }
 
@@ -319,6 +322,13 @@ func (c Claims) resolve(at []float64) (stills []string, missing []float64) {
 				of = append(of, s)
 			}
 		}
+		// A time only crops show gets the full frame too: the still nearest
+		// it within AtTolerance, else a full-frame look (claims writes one).
+		if !slices.ContainsFunc(of, fullFrame) {
+			if s, ok := c.nearestFull(t); ok {
+				of = append(of, s)
+			}
+		}
 		for _, p := range inUse(of) {
 			if !slices.Contains(stills, p) {
 				stills = append(stills, p)
@@ -326,6 +336,43 @@ func (c Claims) resolve(at []float64) (stills []string, missing []float64) {
 		}
 	}
 	return stills, missing
+}
+
+// fullFrame says a still shows the whole frame plainly: sampled, fetched
+// with frames, or a look with no crop and no grid.
+func fullFrame(s Still) bool { return !s.Look || s.Crop == nil && !s.Grid }
+
+// nearestFull is the still showing the whole frame plainly nearest t, within
+// AtTolerance: a sampled or fetched one before a look.
+func (c Claims) nearestFull(t float64) (Still, bool) {
+	var out Still
+	best := math.Inf(1)
+	for _, s := range c.Stills {
+		d := math.Abs(s.Seconds - t)
+		if s.Look {
+			d += AtTolerance // a look counts only when no still is as near
+		}
+		if fullFrame(s) && math.Abs(s.Seconds-t) <= AtTolerance+1e-9 && d < best {
+			out, best = s, d
+		}
+	}
+	return out, !math.IsInf(best, 1)
+}
+
+// CropOnly are the times of look crops (or grids) no still showing the whole
+// frame plainly lies within AtTolerance of: claims writes the full frame
+// there, so a claim citing one gets a full still.
+func CropOnly(stills []Still) []float64 {
+	var out []float64
+	for _, s := range stills {
+		if !s.Look || fullFrame(s) || slices.ContainsFunc(out, func(t float64) bool { return math.Abs(t-s.Seconds) < 0.0005 }) {
+			continue
+		}
+		if !slices.ContainsFunc(stills, func(o Still) bool { return fullFrame(o) && math.Abs(o.Seconds-s.Seconds) <= AtTolerance+1e-9 }) {
+			out = append(out, s.Seconds)
+		}
+	}
+	return out
 }
 
 // SameCrop is how much two look crops of one frame must overlap (the share
@@ -336,11 +383,12 @@ const SameCrop = 0.5
 // inUse picks the stills of one frame a claim needs: its still (sampled or
 // fetched with frames) and the look images still in use, latest first among
 // the looks: the latest crop of each place (a crop overlapping a later one
-// by SameCrop or more was abandoned for it), never a crop clipped both
-// across and down unless it carries a grid (a grid measures positions), the
-// latest grid of each place (the whole frame for a grid with no crop), and
-// the plain full frame only when no still shows the frame. When every look of a frame no still shows was
-// dropped, the latest stays, so the frame keeps an image.
+// by SameCrop or more was abandoned for it; a crop clipped both across and
+// down still shows its text, so it is listed, but abandons no crop a size
+// stands on), the latest grid of each place (the whole frame for a grid with
+// no crop), and the plain full frame only when no still shows the frame.
+// When every look of a frame no still shows was dropped, the latest stays,
+// so the frame keeps an image.
 func inUse(of []Still) []string {
 	var base []string
 	var looks []Still
@@ -369,12 +417,13 @@ func inUse(of []Still) []string {
 			if !slices.ContainsFunc(kept, func(k Still) bool { return k.Grid && overlap(place(k), place(s)) >= SameCrop }) {
 				kept = append(kept, s)
 			}
-		case s.Sizeless:
 		case s.Crop == nil:
 			if len(base) == 0 && !slices.ContainsFunc(kept, func(k Still) bool { return k.Crop == nil && !k.Grid }) {
 				kept = append(kept, s)
 			}
-		case !slices.ContainsFunc(kept, func(k Still) bool { return k.Crop != nil && !k.Grid && overlap(*k.Crop, *s.Crop) >= SameCrop }):
+		case !slices.ContainsFunc(kept, func(k Still) bool {
+			return k.Crop != nil && !k.Grid && (s.Sizeless || !k.Sizeless) && overlap(*k.Crop, *s.Crop) >= SameCrop
+		}):
 			kept = append(kept, s)
 		}
 	}
@@ -412,6 +461,44 @@ func (c Claims) Markdown(d Draft) (string, []Claim) {
 // each heading with every still its claims need.
 func (c Claims) ChangedMarkdown(claims []Claim) string { return c.render(claims, true) }
 
+// clipMark marks a look still whose content box ran into its crop's edges:
+// the sizes it can't give, its text still readable.
+func (c Claims) clipMark(path string) string {
+	i := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == path })
+	if i < 0 || !c.Stills[i].Look || len(c.Stills[i].Clipped) == 0 {
+		return ""
+	}
+	e := c.Stills[i].Clipped
+	across := slices.Contains(e, "left") || slices.Contains(e, "right")
+	down := slices.Contains(e, "top") || slices.Contains(e, "bottom")
+	lost := "height doesn't"
+	switch {
+	case across && down:
+		lost = "width and height don't"
+	case across:
+		lost = "width doesn't"
+	}
+	return fmt.Sprintf(" (clipped at the %s: its content's %s stand; its text still reads)", strings.Join(e, ", "), lost)
+}
+
+// textCrops are the look crops (no grid) of the times at that hold content,
+// newest first, each relative to the film folder.
+func (c Claims) textCrops(at []float64) []string {
+	var crops []Still
+	for _, s := range c.Stills {
+		if s.Look && s.Crop != nil && !s.Grid && !s.Empty &&
+			slices.ContainsFunc(at, func(t float64) bool { return math.Abs(s.Seconds-t) <= AtTolerance+1e-9 }) {
+			crops = append(crops, s)
+		}
+	}
+	sort.SliceStable(crops, func(i, j int) bool { return crops[i].Order > crops[j].Order })
+	out := make([]string, len(crops))
+	for i, s := range crops {
+		out[i] = c.rel(s.Path)
+	}
+	return out
+}
+
 // rel is a still's path relative to the film folder, when it lies in it.
 func (c Claims) rel(path string) string {
 	if c.Folder == "" {
@@ -436,8 +523,9 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	p("Each heading is the part of the draft its claims come from, with every still that part cites listed once under it: ")
 	p("for each cited second, its still (sampled or fetched with `frames`) and the `look` images of it still in use. ")
 	p("Under a claim that says \"between a and b s\", the stills at a and at b are listed again, first: the checker says what each end shows. ")
-	p("Under a quote marked unfinished, the last still before its text goes is listed: the checker judges the quote against what that still shows, its final state. ")
-	p("Under a long quote, the checker compares it word by word against the look crop listed and gives every word missing, added or different. ")
+	p("Under a quote marked unfinished, the stills where its text goes are listed (the last of its scene at a cut, every still through a dissolve or fade): the checker judges the quote against the fullest state they show, its final state. ")
+	p("A look crop marked clipped gives no size its clip cuts off, but its text still reads. ")
+	p("Under a long quote, the checker compares it word by word against the look crops listed (newest first) and gives every word missing, added or different. ")
 	if changedOnly {
 		p("Under each beat, the text it already quotes is given as context (\"Already quoted in this beat, don't check\"); after the beat's last claim here, the checker also answers `unquoted:` with the legible text the beat's stills show that neither its on-screen claims here nor that context gives. ")
 	} else {
@@ -466,7 +554,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 				p("- (the same stills as above)\n")
 			default:
 				for _, s := range cl.Stills {
-					p("- %s\n", c.rel(s))
+					p("- %s%s\n", c.rel(s), c.clipMark(s))
 				}
 				for _, t := range cl.Missing {
 					p("- (no still shows %s s: fetch it with frames or look, or cite another)\n", secs(t))
@@ -500,7 +588,24 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 		}
 		// A quote marked unfinished: the still where its text goes, for its
 		// final state.
-		if ls := cl.Last; ls != nil {
+		if ls := cl.Last; ls != nil && ls.through != "" {
+			// Through a dissolve or fade: every still of the span, for the
+			// last where the text still reads.
+			var rel []string
+			for _, s := range c.Stills {
+				if ls.in(s.Seconds) && fullFrame(s) && !slices.Contains(rel, c.rel(s.Path)) {
+					rel = append(rel, c.rel(s.Path))
+				}
+			}
+			slices.SortFunc(rel, func(a, b string) int { return strings.Compare(filepath.Base(a), filepath.Base(b)) })
+			if len(rel) > 0 {
+				p("   - unfinished: the stills through the %s from %s to %s s, where the text goes: %s (say what each shows; the quote must be the fullest state they show, from the last where the text still reads)\n",
+					ls.through, secs(ls.from), secs(ls.last), strings.Join(rel, ", "))
+			} else {
+				p("   - unfinished: no still shows the %s from %s to %s s, where the text goes (fetch them with frames --from %s --to %s, or say the quote is unchecked)\n",
+					ls.through, secs(ls.from), secs(ls.last), secs(ls.from), secs(ls.last))
+			}
+		} else if ls != nil {
 			if stills, missing := c.resolve([]float64{ls.last}); len(missing) == 0 {
 				rel := make([]string, len(stills))
 				for k, s := range stills {
@@ -513,14 +618,9 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 		}
 		// A long quote: compared word by word against the look crops.
 		if cl.Long {
-			var crops []string
-			for _, s := range cl.Stills {
-				if strings.Contains(filepath.Base(s), "_crop-") {
-					crops = append(crops, c.rel(s))
-				}
-			}
+			crops := c.textCrops(cl.At)
 			if len(crops) > 0 {
-				p("   - long quote: compare it word by word against the look crop %s, and give every word missing, added or different\n", strings.Join(crops, ", "))
+				p("   - long quote: compare it word by word against the look crops (newest first) %s, and give every word missing, added or different\n", strings.Join(crops, ", "))
 			} else {
 				p("   - long quote: no look crop is listed; compare it word by word against the stills above, and give every word missing, added or different\n")
 			}

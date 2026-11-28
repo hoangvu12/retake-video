@@ -10,10 +10,11 @@ import (
 )
 
 // Checks on the quotes of a beat's onScreenText: a half-typed quote stands
-// on the last still before its text goes, and a long one on a look crop.
+// on a still of its final state, where its text goes, and a long one on a
+// look crop.
 
-// LastStillSpan is how close before the text goes a still must be for a
-// quote marked unfinished to stand on it: the text's final state.
+// LastStillSpan is how close before its scene ends at a cut a still must be
+// for a quote marked unfinished to stand on it: the text's final state.
 const LastStillSpan = 0.2
 
 // LongQuote is how many words make a quote long: it is read from a look crop
@@ -54,14 +55,19 @@ func quotes(bt Beat) []string {
 	return strings.Split(*bt.OnScreenText, "; ")
 }
 
-// lastStill is where a beat's text goes: the scene its latest cited still
-// lies in, and the last frame before the scene ends at a cut, or before a
-// dissolve, fade or other change out of it begins, within the beat; from is
-// LastStillSpan before the text goes, where a still of its final state may
-// start.
+// lastStill is where a beat's text goes, in the scene its latest cited still
+// lies in (a still inside a dissolve or fade into the next scene counts as
+// the scene it leaves): from..last is the span a still of its final state
+// lies in, within the beat. At a cut, that is the last LastStillSpan of the
+// scene, to its last frame. Through a dissolve, fade or other change out of
+// the scene (Through, its kind), the text may go on changing into it and
+// fades as it goes: the span runs from the change's start to its end, and
+// the text's final state is on the last still where it still reads.
 type lastStill struct {
 	scene      int
 	from, last float64
+	through    string
+	plain      float64 // the change's plain-ground still (0: none)
 }
 
 func endOfText(bt Beat, scenes []Scene, frame float64) (lastStill, bool) {
@@ -78,20 +84,27 @@ func endOfText(bt Beat, scenes []Scene, frame float64) (lastStill, bool) {
 			k = i
 		}
 	}
+	// A still inside the change into scene k belongs to the scene it leaves.
+	if tr := scenes[k].Transition; k > 0 && tr != nil && tr.Kind != "cut" && t <= tr.To+0.0005 {
+		k--
+	}
 	s := scenes[k]
-	end := s.End
 	if k+1 < len(scenes) {
-		if tr := scenes[k+1].Transition; tr != nil && tr.Kind != "cut" && tr.From > s.Start && tr.From < end {
-			end = tr.From
+		if tr := scenes[k+1].Transition; tr != nil && tr.Kind != "cut" && tr.From > s.Start && tr.From < s.End && bt.EndSeconds >= tr.From-0.0005 {
+			return lastStill{scene: s.Index, from: tr.From, last: min(max(tr.To, s.End), bt.EndSeconds), through: tr.Kind, plain: tr.Still}, true
 		}
 	}
-	end = min(end, bt.EndSeconds)
+	end := min(s.End, bt.EndSeconds)
 	last := math.Round((end-frame)/frame) * frame
 	if last < s.Start {
 		return lastStill{}, false
 	}
 	return lastStill{scene: s.Index, from: max(s.Start, end-LastStillSpan), last: last}, true
 }
+
+// in says whether a still at t lies in the span a still of the text's final
+// state may lie in.
+func (ls lastStill) in(t float64) bool { return t >= ls.from-AtTolerance && t <= ls.last+AtTolerance }
 
 // filmScenes are every scene of the film, the first included, from the
 // scene changes after it.
@@ -106,9 +119,19 @@ func filmScenes(r Rules) []Scene {
 // stepArg is a frame's length as a --step value.
 func stepArg(frame float64) string { return strconv.FormatFloat(frame, 'g', 4, 64) }
 
-// halfTyped fails a quote marked unfinished whose beat cites no still within
-// LastStillSpan before its text goes (see endOfText): the quote is the text's
-// final state, read on that still.
+// throughStills is about how many stills the frames command an unfinished
+// quote's error names fetches through a dissolve or fade.
+const throughStills = 20
+
+// throughStep is the step for those stills: a whole number of frames, one
+// at least.
+func throughStep(ls lastStill, frame float64) float64 {
+	return frame * max(1, math.Round((ls.last-ls.from)/throughStills/frame))
+}
+
+// halfTyped fails a quote marked unfinished whose beat cites no still in the
+// span where its text goes (see endOfText): the quote is the text's final
+// state, read on that still.
 func halfTyped(d Draft, r Rules) []Problem {
 	ps := []Problem{}
 	scenes := filmScenes(r)
@@ -118,13 +141,35 @@ func halfTyped(d Draft, r Rules) []Problem {
 				continue
 			}
 			ls, ok := endOfText(bt, scenes, r.Frame)
-			if !ok || slices.ContainsFunc(bt.At, func(t float64) bool { return t >= ls.from-AtTolerance && t <= ls.last+AtTolerance }) {
+			if !ok || slices.ContainsFunc(bt.At, ls.in) {
 				continue
 			}
-			ps = append(ps, Problem{Path: fmt.Sprintf("breakdown.beats[%d].onScreenText", i), Message: fmt.Sprintf(
-				"%q is marked unfinished, but this beat cites no still of its final state: the last still before the text goes is at %s s (scene %d). "+
+			var msg string
+			if ls.through != "" {
+				var have []string
+				for _, t := range slices.Sorted(slices.Values(r.Frames)) {
+					if ls.in(t) && !slices.Contains(have, secs(t)) {
+						have = append(have, secs(t))
+					}
+				}
+				on := "none yet"
+				if len(have) > 0 {
+					on = strings.Join(have, ", ") + " s"
+				}
+				plain := ""
+				if ls.plain > 0 {
+					plain = fmt.Sprintf(", plain ground at %s s", secs(ls.plain))
+				}
+				msg = fmt.Sprintf("%q is marked unfinished, but this beat cites no still of its final state: the text goes through the %s from %s to %s s (scene %d%s), "+
+					"and it may keep changing into it, so its final state is on the last still where it still reads. Stills of that span on disk: %s. "+
+					"Fetch the stills through it with retake-video frames %s %d --from %s --to %s --step %s, cite the latest where the text still reads, and quote the fullest state those stills show.",
+					q, ls.through, secs(ls.from), secs(ls.last), ls.scene, plain, on, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(throughStep(ls, r.Frame)))
+			} else {
+				msg = fmt.Sprintf("%q is marked unfinished, but this beat cites no still of its final state: the last still before the text goes is at %s s (scene %d). "+
 					"Fetch it with retake-video frames %s %d --from %s --to %s --step %s, cite it, and quote what it shows, as far as the text has typed there.",
-				q, secs(ls.last), ls.scene, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(r.Frame))})
+					q, secs(ls.last), ls.scene, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(r.Frame))
+			}
+			ps = append(ps, Problem{Path: fmt.Sprintf("breakdown.beats[%d].onScreenText", i), Message: msg})
 			break
 		}
 	}

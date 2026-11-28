@@ -26,11 +26,13 @@ type lookRecord struct {
 
 // LookImage is one look image: the frame's time, the image's path relative
 // to the film folder, and the edges of the crop its content box ran into
-// (empty: none; nil in records written before look named them).
+// (empty: none; nil in records written before look named them). Empty says
+// look found no content in it (nothing stands out from the ground).
 type LookImage struct {
 	Seconds float64  `json:"seconds"`
 	Path    string   `json:"path"`
 	Clipped []string `json:"clipped"`
+	Empty   bool     `json:"empty,omitempty"`
 }
 
 const lookFile = "look.json"

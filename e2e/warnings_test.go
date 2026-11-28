@@ -673,29 +673,56 @@ func TestAHalfTypedQuoteCitesTheLastStillBeforeItsTextGoes(t *testing.T) {
 	}
 }
 
-// Before a dissolve, the text goes where the dissolve starts, not where the
-// next scene settles.
-func TestAHalfTypedQuoteBeforeADissolveCitesTheStillBeforeItStarts(t *testing.T) {
+// Text cut off by a dissolve or fade may keep typing into it: its last state
+// is on the last still where it still reads, anywhere from the change's
+// start to its end. A still before the change fails; the error gives the
+// span, the stills of it on disk and the frames command that fetches the
+// stills through it, and asks for the fullest state they show. Any still in
+// the span stands, and claims.md lists the stills through it under the
+// quote.
+func TestAHalfTypedQuoteBeforeADissolveCitesAStillThroughIt(t *testing.T) {
 	e := testkit.New(t)
-	film := testkit.FilmDip.Path(t) // fades out to its ground from 2.0 s
+	f := testkit.FilmTypingDissolve // types a letter every 0.1 s, on into a cross-fade over 3.0-3.6 s
+	film := f.Path(t)
 	p := prepare(t, e, film)
-	if len(p.Scenes) != 2 || p.Scenes[1].Transition == nil {
+	if len(p.Scenes) != 2 || p.Scenes[1].Transition == nil || p.Scenes[1].Transition.Kind == "cut" {
 		t.Fatalf("scenes %+v, want two, the second by a dissolve", p.Scenes)
 	}
-	from := p.Scenes[1].Transition.From
-	d := sceneDraft(t, p, "WAL (never completes)", nil)
-	last := from - 0.04
-	// The still on the plain ground (mid-dissolve) shows no text: not its
-	// final state.
-	beatAt(d, 0)["at"] = []any{0.0, p.Scenes[1].Transition.Still}
-	wantProblem(t, invalid0(t, e, film, p, d), "breakdown.beats[0].onScreenText", fmt.Sprintf("%.3f", last), fmt.Sprintf("--from %.3f --to %.3f", from-0.2, last))
-	if !slices.ContainsFunc(p.Frames, func(f sampledFrame) bool { return near(f.Seconds, last, 0.005) }) {
-		t.Fatalf("no sampled frame at %.3f: %+v", last, p.Frames)
+	tr := p.Scenes[1].Transition
+	const path = "breakdown.beats[0].onScreenText"
+	d := sceneDraft(t, p, "Everyone deserves beau (never completes)", nil)
+	// The still just before the change: the text types on after it.
+	before := fetched(t, e, film, 1, "--from", fmt.Sprintf("%.3f", tr.From-0.2), "--to", fmt.Sprintf("%.3f", tr.From-0.03), "--step", strconv.FormatFloat(f.Frame(), 'f', -1, 64))
+	beatAt(d, 0)["at"] = []any{0.0, before[len(before)-1]}
+	wantProblem(t, invalid0(t, e, film, p, d), path,
+		fmt.Sprintf("%.3f", tr.From), fmt.Sprintf("%.3f", tr.To), fmt.Sprintf("%.3f", tr.Still), "fullest",
+		fmt.Sprintf("retake-video frames %s 1 --from %.3f --to %.3f --step %s", filepath.ToSlash(film), tr.From, tr.To, strconv.FormatFloat(f.Frame(), 'g', 4, 64)))
+	// A still inside the dissolve, while the text still reads, stands.
+	through := fetched(t, e, film, 1, "--from", fmt.Sprintf("%.3f", tr.From), "--to", fmt.Sprintf("%.3f", tr.To), "--step", "0.08")
+	if len(through) < 4 {
+		t.Fatalf("stills through the dissolve %v, want several", through)
 	}
-	beatAt(d, 0)["at"] = []any{0.0, last}
+	beatAt(d, 0)["at"] = []any{0.0, through[2]}
 	writeDraft(t, p, d)
 	if v := testkit.JSON[validateOut](e, "validate", film); !v.Valid {
-		t.Errorf("the last still before the dissolve cited: %+v, want a pass", v)
+		t.Errorf("a still inside the dissolve cited: %+v, want a pass", v)
+	}
+	_, md := claimsMD(t, e, film)
+	lines := strings.Split(md, "\n")
+	at := slices.IndexFunc(lines, func(l string) bool {
+		return strings.HasSuffix(l, `on screen: "Everyone deserves beau (never completes)"`)
+	})
+	if at < 0 {
+		t.Fatalf("no claim for the quote:\n%s", md)
+	}
+	un := lines[at+1]
+	for _, x := range []float64{through[0], through[len(through)-1], tr.Still} {
+		if !strings.Contains(un, fmt.Sprintf("%08.3f.jpg", x)) {
+			t.Errorf("unfinished line %q should list the still at %.3f, through the dissolve", un, x)
+		}
+	}
+	if !strings.Contains(un, "unfinished:") || !strings.Contains(un, "fullest") {
+		t.Errorf("unfinished line %q should ask for the fullest state the stills show", un)
 	}
 }
 
@@ -719,7 +746,8 @@ func TestALongQuoteIsReadFromALookCrop(t *testing.T) {
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("an 11-word quote: warnings %+v, want none", ws)
 	}
-	crop := testkit.JSON[lookOut](e, "look", film, "2.000", "--crop", "10,10,80,40")
+	// Against a black ground the blue is content: a crop that holds some.
+	crop := testkit.JSON[lookOut](e, "look", film, "2.000", "--crop", "10,10,80,40", "--ground", "#000000")
 	beatAt(d, 1)["onScreenText"] = "BLUE; " + long
 	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 		t.Errorf("with a look crop cited: warnings %+v, want none", ws)

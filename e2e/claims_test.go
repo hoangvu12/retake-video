@@ -50,7 +50,7 @@ func claimLines(t *testing.T, md string) map[string][]string {
 		case head != "" && strings.HasPrefix(l, "- ("):
 			stills = append(stills, strings.TrimPrefix(l, "- "))
 		case head != "" && strings.HasPrefix(l, "- "):
-			p := strings.TrimPrefix(l, "- ")
+			p, _, _ := strings.Cut(strings.TrimPrefix(l, "- "), " (clipped") // a clipped crop's mark
 			if filepath.IsAbs(p) {
 				t.Errorf("still %s should be relative to the film folder %s", p, folder[1])
 			}
@@ -323,9 +323,9 @@ func TestClaimsListsAFieldsStillsOnceUnderTheField(t *testing.T) {
 
 // For each cited second, a claim gets its still (sampled or fetched with
 // frames) and the look images of it still in use: the latest crop of each
-// place, never a crop clipped both across and down (no size stands on it),
-// the latest grid, and no plain full frame where a still shows it already.
-// A second only a clipped look shows keeps that look.
+// place, a crop clipped both across and down too (no size stands on it, but
+// its text reads), the latest grid, and no plain full frame where a still
+// shows it already. A second only a clipped look shows keeps that look.
 func TestClaimsAttachesOnlyTheLookImagesStillInUse(t *testing.T) {
 	e := testkit.New(t)
 	film := testkit.FilmColours.Path(t)
@@ -363,15 +363,92 @@ func TestClaimsAttachesOnlyTheLookImagesStillInUse(t *testing.T) {
 			sampled = fr.Path
 		}
 	}
-	for _, s := range []string{sampled, late, sides, cropGrid, lone.Path} {
+	for _, s := range []string{sampled, late, sides, cropGrid, lone.Path, clipped} {
 		if !slices.Contains(stills, s) {
 			t.Errorf("stills %v should hold %s", stills, s)
 		}
 	}
-	for _, s := range []string{clipped, early, fullGrid, full} {
+	for _, s := range []string{early, fullGrid, full} {
 		if slices.Contains(stills, s) {
 			t.Errorf("stills %v should not hold %s", stills, s)
 		}
+	}
+}
+
+// A clipped look crop still shows text: it is listed (marked clipped, for
+// sizes), and a long quote is compared against every crop of its times that
+// holds content, newest first, never an empty one. A time only crops show
+// gets its full frame too, written into the film folder by claims.
+func TestClaimsListsClippedCropsAndAFullFrameForATimeOnlyCropsShow(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmPillText.Path(t) // a white pill 150-200 px down a 640x360 frame, dark type inside
+	p := prepare(t, e, film)
+	at := p.Frames[len(p.Frames)/2].Seconds
+	sec := fmt.Sprintf("%.3f", at)
+	look := func(t0 string, args ...string) lookOut {
+		return testkit.JSON[lookOut](e, append([]string{"look", film, t0}, args...)...)
+	}
+	wide := look(sec, "--crop", "10,35,80,30")   // the whole pill
+	narrow := look(sec, "--crop", "20,40,20,20") // inside the pill, through the type: clipped
+	empty := look(sec, "--crop", "0,0,10,10")    // the grey ground: nothing in it
+	if narrow.Content == nil || len(narrow.Content.Clipped) == 0 || empty.Content != nil {
+		t.Fatalf("narrow %+v, empty %+v: want the narrow crop clipped and the corner empty", narrow.Content, empty.Content)
+	}
+	// A frame no sampled still shows, seen only through a crop.
+	lone := -1.0
+	for k := 1; k < 75; k++ {
+		x := float64(k) / 25
+		if !slices.ContainsFunc(p.Frames, func(f sampledFrame) bool { return near(f.Seconds, x, 0.02) }) {
+			lone = x
+			break
+		}
+	}
+	if lone < 0 {
+		t.Fatalf("every frame is sampled: %+v", p.Frames)
+	}
+	loneCrop := look(fmt.Sprintf("%.3f", lone), "--crop", "10,35,80,30")
+
+	d := oneBeatDraft(p)
+	long := "Everyone deserves beautiful type everywhere they look and every single day of the week"
+	beatAt(d, 0)["onScreenText"] = long
+	beatAt(d, 0)["at"] = []any{at, loneCrop.Seconds}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	_, stills := claimWith(t, claimLines(t, md), `on screen: "`+long+`"`)
+	if !slices.Contains(stills, narrow.Path) {
+		t.Errorf("stills %v should hold the clipped crop %s", stills, narrow.Path)
+	}
+	lines := strings.Split(md, "\n")
+	mark := slices.IndexFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "- ") && strings.Contains(l, filepath.Base(narrow.Path))
+	})
+	if mark < 0 || !strings.Contains(lines[mark], "clipped") {
+		t.Errorf("the clipped crop's line should say it is clipped: %q", lines[max(mark, 0)])
+	}
+	// The full frame of the time only a crop shows.
+	full := slices.IndexFunc(stills, func(s string) bool {
+		b := filepath.Base(s)
+		return strings.HasPrefix(b, fmt.Sprintf("%08.3f", loneCrop.Seconds)) && !strings.Contains(b, "_crop-") && !strings.Contains(b, "_grid")
+	})
+	if full < 0 {
+		t.Fatalf("stills %v should hold a full frame of %.3f s, which only a crop showed", stills, loneCrop.Seconds)
+	}
+	if _, err := os.Stat(stills[full]); err != nil {
+		t.Errorf("the full frame %s should be on disk: %v", stills[full], err)
+	}
+	// The long quote: the crops holding content, newest first, not the empty one.
+	q := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "`+long+`"`) })
+	ask := ""
+	for _, l := range lines[q+1:] {
+		if strings.Contains(l, "long quote:") {
+			ask = l
+			break
+		}
+	}
+	iw, in, il := strings.Index(ask, filepath.Base(wide.Path)), strings.Index(ask, filepath.Base(narrow.Path)), strings.Index(ask, filepath.Base(loneCrop.Path))
+	if iw < 0 || in < 0 || il < 0 || il > in || in > iw || strings.Contains(ask, filepath.Base(empty.Path)) {
+		t.Errorf("long quote line %q: want the crops with content newest first (%s, %s, %s), not the empty %s",
+			ask, filepath.Base(loneCrop.Path), filepath.Base(narrow.Path), filepath.Base(wide.Path), filepath.Base(empty.Path))
 	}
 }
 
@@ -575,13 +652,17 @@ func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	if changed := numbered(string(b)); !hasLine(changed, "The blue fills the frame.") || !hasLine(changed, "The blue holds still.") {
 		t.Errorf("second --changed before --sent: %v, want the earlier claims and the reworded one", changed)
 	}
-	// Marked as sent: only what changes after.
+	// Marked as sent: only what changes after. The count is the claims of
+	// the list handed over (claims-changed.md), the draft's total labelled
+	// as such.
 	var sent struct {
-		Sent int `json:"sent"`
+		claimsSentOut
+		Total int `json:"total"`
 	}
 	e.MustRun("claims", film, "--sent").Decode(t, &sent)
-	if sent.Sent != second.Count {
-		t.Errorf("--sent marked %d claims, want the %d of the list", sent.Sent, second.Count)
+	marked := fmt.Sprintf("Marked the %d claims of claims-changed.md", second.Changed)
+	if sent.Sent != second.Changed || sent.Total != second.Count || !strings.Contains(strings.Join(sent.Next, "\n"), marked) {
+		t.Errorf("--sent %+v: want %q, sent %d, total %d", sent, marked, second.Changed, second.Count)
 	}
 	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed != 0 {
 		t.Errorf("after --sent: changed %d, want 0", out.Changed)

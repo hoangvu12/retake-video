@@ -104,6 +104,26 @@ var FilmGlowType = Film{
 	audio: steady(4),
 }
 
+// FilmPillText: a still grey (0x808080) 640x360 card with a white rounded
+// box (a pill, its corners stepped) 440 px wide and 50 px tall (13.9 % of
+// the height) from (100, 150), and inside it dark (0x202020) 20 px Arial
+// type "Everyone deserv" from (124, 165): cap height about 14 px, 4.0 %, and
+// at its right end a dark send button 34 px square (9.4 %) from (494, 158)
+// with a white arrow bar in it (as Timeless's typed field in its white
+// pill). A crop around the pill holds one line of text inside a filled
+// shape; a crop inside the pill, text and button side by side on white.
+var FilmPillText = Film{
+	Name: "pill-text", Duration: 3, FPS: 25, HasAudio: true,
+	video: "color=c=0x808080:s=640x360:r=25:d=3" +
+		",drawbox=x=108:y=150:w=424:h=50:color=white:t=fill" +
+		",drawbox=x=100:y=158:w=440:h=34:color=white:t=fill" +
+		",drawbox=x=103:y=153:w=434:h=44:color=white:t=fill" +
+		",drawtext=fontfile=" + fontFile + ":text='Everyone deserv':fontsize=20:fontcolor=0x202020:x=124:y=165" +
+		",drawbox=x=494:y=158:w=34:h=34:color=0x202020:t=fill" +
+		",drawbox=x=509:y=164:w=4:h=22:color=white:t=fill[v]",
+	audio: steady(3),
+}
+
 // FilmEdgeCut: 4 s at 24 fps, still bars cut at frame 56 (2.333333 s,
 // written 2.333: a scene start whose 3-decimal time falls a hair before
 // it, as Stampede's 25.333) to solid blue.
