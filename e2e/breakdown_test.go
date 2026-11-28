@@ -324,6 +324,20 @@ func TestTheTaskFileSaysHowToMeasureAndHowTheClaimsAreReChecked(t *testing.T) {
 	if !strings.Contains(task, brief) {
 		t.Errorf("task file lacks the skill's checker brief:\n%s", brief)
 	}
+	// Round 9: the skill's own steps carry the same rules as the task file.
+	for _, s := range []string{
+		"in the background",
+		"re-open that still yourself",
+		"centred once complete",
+		"the last still before the text goes",
+		"one full-resolution `look` crop",
+		"after your last `claims --sent`",
+		"over about 90 s",
+	} {
+		if !strings.Contains(string(skill), s) {
+			t.Errorf("SKILL.md lacks %q", s)
+		}
+	}
 }
 
 // The task file states the writing rules from round 4's judging: an
@@ -373,6 +387,20 @@ func TestTheTaskFileStatesTheWritingRulesForUncertainKindsSizesTextTimingEndCard
 		"the first main title always",
 		"a wordmark seen only while the camera still moves",
 		"the claims list pasted or its full path",
+		// Round 9: the checker runs in the background and every list is
+		// marked sent at once; a checker's contradiction is re-opened before
+		// the draft changes; typed centred lines; changing text from the
+		// last still before it goes; long text from one full-size crop; the
+		// checker's unfinished:, long quote: and already-quoted lines.
+		"in the background",
+		"re-open that still yourself",
+		"centred once complete",
+		"the last still before the text goes",
+		"one full-resolution `look` crop",
+		`the still its "unfinished:" line names`,
+		`Under a "long quote:" line`,
+		"Already quoted in this beat, don't check",
+		"after your last `claims --sent`",
 	} {
 		if !strings.Contains(task, s) {
 			t.Errorf("task file lacks %q", s)

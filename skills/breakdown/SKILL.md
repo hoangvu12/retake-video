@@ -18,8 +18,8 @@ with forward slashes. Every `retake-video` command prints pure JSON on stdout, w
 stderr: read the JSON yourself, without python or jq, which may not be installed. On exit 1, read the `error` and the
 line on stderr, fix what it says, and run the command again. Run `retake-video` commands one after another, never two
 at once. `breakdown` and `frames` can take over 2 minutes on a one-minute film: give them a 10-minute timeout, or run
-them in the background and wait for them to finish. Write any scratch file of your own (an index dump, a montage)
-inside the film's own folder, never in the shared work folder above it.
+them in the background and wait for them to finish. Write any scratch file of your own (an index dump) inside the
+film's own folder, never in the shared work folder above it.
 
 ## 1. Prepare
 
@@ -41,8 +41,8 @@ the cookie in the chat.
 Before you write anything, and before any helper starts, run every `retake-video frames` command listed under the
 task file's step 2, one at a time, in order. They fetch stills between the sampled frames: whole scenes, dense runs
 before scene changes that cut off changing text, and every frame of the last 0.5 s before each scene change, where
-short states fall between stills. `--sheet` also writes contact sheets (`sheets`: 25 stills each with their seconds
-printed, not citable) for reading many stills at a glance.
+short states fall between stills. Each run's `--sheet` writes its contact sheets (`sheets`: 25 stills each with their
+seconds printed, not citable) for reading many stills at a glance.
 
 Then run `retake-video frames <film> --index` once. It lists every still you may cite (sampled or fetched) with its
 seconds, scene and path: take paths from it, not from each run's output. Cite every still by its seconds exactly as
@@ -60,9 +60,8 @@ printed, never rounded.
 
 You read stills; you never watch the film. Say so if asked, and never claim to have watched it.
 
-If the film runs over 60 s, or the sampled frames plus the stills you must open from step 3.2 come to more than 60,
-split the reading across helper agents now (see [Helper agents](#helper-agents)). A film just over that line that
-you can read comfortably yourself may stay with you, and so does a short film with many scenes.
+If the film runs over about 90 s, split the reading across helper agents now (see [Helper agents](#helper-agents)).
+A shorter film stays with you, however many scenes and stills it has: splitting costs more time than it saves.
 
 ### Measure with `look`
 
@@ -79,11 +78,13 @@ task file's Measuring with look section explains each field. Run `look` on the s
   headline"), never "fills", "covers" or "takes up half".
 - **Type size:** one measured height for the largest line of each kind of text the film shows: title or headline;
   interface, chat or typed text; poster or card title; wordmark or logo text. The largest, not the first you meet
-  (a poster's big title, not a small card title), and the film's first main title always; never every string. Crop the line with a margin on every side and check `clipped`. `content.lines` gives each
-  line in the box, its `h` running to the baseline with descenders (g, p, y) left out: that `h` is the line's size
-  in % of the frame. On capitals it is the cap height; on a mixed-case line whose box takes in ascenders (b, d, h,
-  l), call it "ascender to baseline". A box over several lines (its note says so) is no line's size. On glowing or
-  blurred type, crop a single clean capital, measure it twice, and give the smaller of the two readings.
+  (a poster's big title, not a small card title), and the film's first main title always; never every string. Crop
+  the line with a margin on every side and check `clipped`; when a clipped box's note suggests `--ground #hex`, run
+  `look` again with it, then widen the crop. `content.lines` gives each line in the box, its `h` running to the
+  baseline with descenders (g, p, y) left out: that `h` is the line's size in % of the frame (when the note says
+  the box spans N lines, take the line's own `lines[i].h`). On capitals it is the cap height; on a mixed-case line
+  whose box takes in ascenders (b, d, h, l), call it "ascender to baseline". On glowing or blurred type, crop a
+  single clean capital, measure it twice, and give the smaller of the two readings.
 - **Colour of one element:** its hex is the `dominant` of a `look` crop that holds mostly that element (for type,
   a crop inside a heavy stroke) on the cited frame. The film's `palette` describes the overall ground and mood,
   never one element.
@@ -93,7 +94,8 @@ task file's Measuring with look section explains each field. Run `look` on the s
 
 Write `draft.json` at the `draft` path with only `breakdown`, `acts` and `model` (your own model id), in the task
 file's format. Describe only what the cited still shows: write each claim with its still open, not from memory of
-it. Aim for posts.design's standard:
+it. Name a thing by what the still shows (an orange wireframe, a white render, a grey shape), never as an object
+you guess it to be. Aim for posts.design's standard:
 
 - **Hook:** the opening seconds up to the first change of purpose (cards starting to rise, a line starting to
   type), never a whole scene: what they show with the sound off, and why a viewer keeps watching. The first beat is
@@ -112,7 +114,8 @@ it. Aim for posts.design's standard:
     elsewhere in the draft, up to the start.
   - **Cover every change:** every `changing` stretch and every visible change of state (a title's colour
     flashing, a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills
-    before and after it.
+    before and after it; at a swap, open the stills on both sides. That includes states lasting one frame or a few
+    (a black frame, corner brackets flashing on): the every-frame stills before each scene change show them.
   - **Arrivals:** for each row of the task file's Arrivals table, the beat it falls in cites a still just after it
     and says what arrived (its text quoted, read with the row's crop). If that still shows no real change (some
     arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time.
@@ -135,7 +138,8 @@ it. Aim for posts.design's standard:
     `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and
     for a layer one around the part that should hold, whose box stays within about 0.5 %. If either end doesn't
     bear it out, leave the row out of the draft; never state a layer, pan or tilt from the table alone. A layer is
-    no camera move: describe what moves and what holds.
+    no camera move: describe what moves and what holds. A layer whose note says a part moves up, down, left or
+    right is a move of that part: write that it moves that way, at its size.
   - `unclear`: claim no camera move there; describe what changes.
 - **When things happen:** every time named in a sentence ("cards at 0, 10.5 and 21 s") is a time whose cited still
   shows what the sentence says happens there. An onset is "between a and b s": before you write it, open both
@@ -144,7 +148,7 @@ it. Aim for posts.design's standard:
   there. Never date it at the first still you happened to have: open the stills before it. A state that begins at
   its scene's start needs no earlier still.
   - **Typing on** usually adds a few letters at a time: write "types on", not "word by word", unless stills show
-    whole words arriving.
+    whole words arriving. A centred line grows from left of centre as it types: call it "centred once complete".
 - **On-screen text: quote every legible text.** Each beat's `onScreenText` quotes all the legible text its stills
   show, not a selection: headlines, card texts, sidebar and list items, names, body and recap lines, counters and
   countdown digits. Letter for letter, with its case, punctuation and spelling ("Let's goo!"); read small text
@@ -153,11 +157,14 @@ it. Aim for posts.design's standard:
   texture or too small.
   - Cite each text at the first still where it can be read; when that is after the beat starts, the `shot` says
     when it lands. Quote each line complete, from the still where it is complete.
-  - **Changing text:** for each `changing` stretch with text in it, quote the text's last legible state, from the
-    latest `frames` still that shows it (the dense `--step` stills before the scene change). A line that never
-    completes is quoted as far as it gets and marked "(never completes)": `Everyone deserv (never completes)`.
-    A half-typed or changing state (a word part typed, a count still running) is quoted only from a `look` crop on
-    its still, cited with the claim.
+  - **Changing text:** for each `changing` stretch with text in it, quote the text's last state from
+    the last still before the text goes (the start of the dissolve or fade out of it, or its scene's end at a cut:
+    the dense stills before the scene change), read from a `look` crop on that still and cited with the claim. A line that
+    never completes is quoted as far as that still shows and marked "(never completes)":
+    `Everyone deserv (never completes)`. Any half-typed or running state (a word part, a count) comes from a `look`
+    crop on its still.
+  - **Paragraphs and long lines:** quote them from one full-resolution `look` crop holding the whole text, word for
+    word, and cite that crop's still.
   - When a spelling stays unsure (a space you can't settle), quote the best reading and add an `uncertainty` entry.
 - **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the measured height of
   the largest line of each kind of text (see Measure with `look`), each in a sentence naming its kind ("In the
@@ -171,9 +178,9 @@ it. Aim for posts.design's standard:
   ("logo only, no line or link"), and when it lands. `present: false` when the film ends with no held sign-off,
   a wordmark seen only while the camera still moves included; the description says what the last shot shows.
   - The task file's End card section gives the candidate: where the picture stops changing, a still, and any
-    scale-in before it. A logo that grows and then holds is described as growing (with those times and the
-    measured box sizes the section gives at both ends) and then holding from the candidate's start, never as held
-    from when it first appears.
+    scale-in before it. A logo that grows and then holds is described as growing (with those times, its factor and
+    the measured box sizes the section gives at both ends) and then holding from the candidate's start, citing the
+    still at that start (fetch it with the command the section gives when no sampled still falls in the hold).
   - A held emblem or logo there is `present: true` even when black follows it; `validate` fails `present: false`
     against it unless the description names its span and says it is not a sign-off.
 - **Borrow ideas:** concrete, timed and numeric ("hold the plain-ground title 2.4 s before the first scene change",
@@ -212,25 +219,28 @@ and the stills, catches that.
    checkable statement, and cite every still it needs: the checker judges a sentence only by its field's `at` (the
    summary by the structure's), the picture before a change included. For every time in its `unresolved` list,
    fetch a still (`frames` or `look`) or cite another, and run `claims` again until `unresolved` is empty.
-2. **Run the checker.** Start one helper agent on your own model (see [Helpers' model](#helpers-model)) with the
-   brief below and, under it, the full path of `claims.md` (or its contents), and nothing else: not the draft, not
-   your notes. If you can't start helpers, be the checker yourself in a fresh step: put the draft aside, reread
-   only the claims file and the brief, and open every still it lists.
+2. **Run the checker, then mark the list sent.** Start one helper agent in the background on your own model (see
+   [Helpers' model](#helpers-model)) with the brief below and, under it, the full path of `claims.md` (or its
+   contents), and nothing else: not the draft, not your notes. At once, before its answer and before any edit, run
+   `retake-video claims <film> --sent`: it marks exactly the list last written as sent. Every list needs it, this
+   first one too; until then `claims` prints `needsSent`. If you can't start helpers, be the checker yourself in a
+   fresh step (run `--sent` first): put the draft aside, reread only the claims file and the brief, and open every
+   still it lists.
 3. **Act on every answer.**
-   - Contradicted or not visible: rewrite the claim to what the still shows, cite a still that does show it, or
-     move it to `uncertainty`. A rejected on-screen text is corrected and stays in `onScreenText`.
+   - Contradicted or not visible: when the answer differs from what you read, re-open that still yourself before
+     you change the draft; checkers misread too. Then rewrite the claim to what the still shows, cite a still that
+     does show it, or move it to `uncertainty`. A rejected on-screen text is corrected and stays in `onScreenText`.
    - "Between a and b s": if the still at a already shows the thing, or the one at b doesn't show it complete,
      re-date it.
    - `unquoted:` quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or
      add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.
-4. **Check what you changed:**
-   1. `retake-video claims <film> --changed` writes `claims-changed.md` (its `changedClaims` path): only the
-      claims new or changed since the checker last got a list, numbered as in `claims.md`, with their stills.
-   2. Give the checker that file with the brief, as in 2.
-   3. Right after handing it over, before you edit the draft again, run `retake-video claims <film> --sent`.
-      Without it, the next `--changed` sends the confirmed claims again.
+4. **Check what you changed:** `retake-video claims <film> --changed` writes `claims-changed.md` (its
+   `changedClaims` path): only the claims new or changed since the last list marked sent, numbered as in
+   `claims.md`, with their stills and each changed beat's text already quoted. Hand it over and run `--sent` as in
+   2. `--sent` names any claim edited after the list was written (`changedSince`); the next `--changed` lists it.
 
-   Repeat 3 and 4 until the checker confirms every claim it gets.
+   Repeat 3 and 4 until the checker confirms every claim it gets. Make no edit after your last `claims --sent`:
+   `validate` warns at `claims` when you do; then run `--changed` and re-check again.
 5. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix the cause in `draft.json`: a time that isn't a frame you were shown becomes
    the listed frame that shows the claim, or a still you fetch with `frames`; an onset dated at the first still you
@@ -266,11 +276,14 @@ Then answer with one line per claim, in the list's order:
 - Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
   with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
   shows>", any text in them quoted letter for letter as it stands there (half typed included).
-- A quote marked "(never completes)" must match the fullest state its stills show, with no listed still showing
-  more of it.
+- A quote marked "(never completes)" must match the final state on the still its "unfinished:" line names; say
+  what that still shows. With no such line, it must match the fullest state its stills show.
+- Under a "long quote:" line, compare the quote word by word against the look crop it names, and give every word
+  missing, added or different.
 - After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
   with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
-  that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none".
+  that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
+  "Already quoted in this beat, don't check" line counts as quoted: don't check it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.
@@ -300,8 +313,7 @@ posts.design film, name the brand, the author and the post's link.
 
 ## Helper agents
 
-For a film over 60 s, or with more than 60 sampled-plus-fetched stills to read (a film just over the line that you
-can read comfortably yourself may stay with you):
+For a film over about 90 s:
 
 1. Finish step 2 yourself first. Helpers run no `retake-video` commands: two `frames` or `look` runs at once can
    drop each other's stills from the record of frames you may cite.
