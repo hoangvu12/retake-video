@@ -43,7 +43,10 @@ rather than borrowing from a weak match.
 Read the breakdown of the two or three closest with `retake-video breakdown <link>`: timed beats, hook, type, colour
 and the end card, each tied to a still, with the film's `url` and `sourceUrl`. If `breakdown` returns needs-writing,
 follow the `breakdown` skill to write and validate it, then run `breakdown` again. Writing one takes a while: when
-several are needed, hand each film to a helper agent on your own model and read their checked breakdowns. To see one
+several are needed, hand each film to a helper agent on your own model and read their checked breakdowns. The
+closest reference, the one the plan follows most, needs its checked breakdown (`state: ready`): its beats and type
+are what the plan copies. The others may get a lighter read from `scenes` and `frames` stills (scenes, hook, beats,
+type and end card); say in the plan which references had a checked breakdown and which only a read. To see one
 move up close, `retake-video scenes <link>` lists the scenes and `retake-video frames <link> <scene>` writes one scene
 as stills (`frames[].path`, a quarter second apart); look closer only at a move you will borrow.
 

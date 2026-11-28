@@ -74,16 +74,6 @@ func filmArrivals(film store.Film, m *analyze.Measure, scenes []analyze.Scene) [
 			j++
 		}
 		last := rec.Frames[j]
-		// From the first frame its ink shows in, which may come before it
-		// settles (a caption fading in, a first letter typed).
-		shows := first
-		if len(rec.Shows) == len(rec.Frames) {
-			for _, s := range rec.Shows[i : j+1] {
-				if s >= int(math.Ceil(sc.Start*m.FPS-1e-6)) {
-					shows = min(shows, s)
-				}
-			}
-		}
 		// Leaving when more ink went than came over most of its frames.
 		goes := 0
 		for _, k := range rec.Frames[i : j+1] {
@@ -91,7 +81,19 @@ func filmArrivals(film store.Film, m *analyze.Measure, scenes []analyze.Scene) [
 				goes++
 			}
 		}
-		a := bd.Arrival{Scene: sc.Index, From: m.FrameSeconds(m.SourceFrameOf(shows)), To: m.FrameSeconds(m.SourceFrameOf(last)), Leaving: 2*goes > j+1-i}
+		leaving := 2*goes > j+1-i
+		// From the first frame its ink shows in, which may come before it
+		// settles (a caption fading in, a first letter typed), or, leaving,
+		// starts to go; a frame of the other kind dates nothing.
+		shows := first
+		if len(rec.Shows) == len(rec.Frames) {
+			for x, s := range rec.Shows[i : j+1] {
+				if s >= int(math.Ceil(sc.Start*m.FPS-1e-6)) && slices.Contains(rec.Leaving, rec.Frames[i+x]) == leaving {
+					shows = min(shows, s)
+				}
+			}
+		}
+		a := bd.Arrival{Scene: sc.Index, From: m.FrameSeconds(m.SourceFrameOf(shows)), To: m.FrameSeconds(m.SourceFrameOf(last)), Leaving: leaving}
 		if luma != nil {
 			lo := int(math.Ceil(sc.Start * m.FPS))
 			hi := min(m.Frames-1, int(math.Floor(sc.End*m.FPS))-1)

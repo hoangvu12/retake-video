@@ -30,8 +30,10 @@ what it says, and run the command again.
 - HyperFrames needs Node.js 22 or later and FFmpeg, and downloads a headless Chrome on its first render. Tell your
   person what will download before anything installs, and ask once. Turn its usage telemetry off for every command:
   `export HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1`. Start with `npx hyperframes init film --skip-skills` and copy
-  the video into the project. If the HyperFrames skills are installed, follow them for how compositions, timelines
-  and assets are written; this skill decides what the film shows.
+  the video into the project. The project's `AGENTS.md` says to load the `/hyperframes` skills, which `--skip-skills`
+  didn't install: if they aren't installed, read `npx hyperframes docs` (and `npx hyperframes docs <topic>`) for how
+  compositions, timelines and assets are written instead, and install the skills only if your person agrees. This
+  skill decides what the film shows.
 
 ## 2. Measure the original
 
@@ -41,7 +43,8 @@ how it opens (`cut` or `transition`). `retake-video frames <file> <scene>` write
 measure as below.
 
 1. **Its frame.** `ffprobe` its width, height, frame rate and frame count. The root composition is that size and rate
-   exactly (a fractional rate such as `30000/1001` stays a fraction), and its duration is frames ÷ rate. A file can
+   exactly: set its `data-fps` to the original's rate, since the default is 30 (a fractional rate such as
+   `30000/1001` stays a fraction), and its duration is frames ÷ rate. A file can
    carry a cover image as a second video stream: use the first (`0:v:0`). Frame 0 may be a poster, a still of
    another moment: compare it with frame 1.
 2. **Every cut, to the frame.** A scene score misses jump cuts and hard switches between graphics, so measure the
@@ -69,7 +72,9 @@ measure as below.
   241 is set there, not faded in; tween only what you saw move over several frames. A dissolve, wipe or blur flash at
   a cut is part of the cut: rebuild it over its measured frames.
 - **Type.** Their font files first; otherwise match the family by its traits (geometry, contrast, x-height,
-  terminals), try two or three at the measured size and keep the closest. Size each line from its ink: crop the line
+  terminals), try two or three at the measured size and keep the closest. Either way, put the font file in the
+  project (`assets/fonts/`) with its licence beside it and load it with `@font-face` from there, never from a system
+  font or a web link. Size each line from its ink: crop the line
   in a source frame and in a still of yours, compare the ink's height and width, and adjust the size, then the letter
   spacing, until both agree within a few pixels. Compare darkness for weight, and look for an outline or shadow. Keep
   the original's small text: this is a copy, not a redesign.
@@ -82,6 +87,8 @@ measure as below.
   graphics over it are rebuilt on top. Text burned into the footage comes along with it: say so.
 - **Backdrops** cover most of the frame: sample the empty background at several moments and match its colour,
   gradient and brightness over time. Grain and noise: match the look, not the pixels.
+- **A tilted or perspective camera** over a flat canvas: track it (four corners per frame, fit as a CSS
+  `matrix3d` or a homography over time), or approximate it with a simpler move and list it as approximate.
 - **Fast moves** are blurred in the original; sharp shapes at speed look wrong. Blur along the move while it is fast:
   an SVG `feGaussianBlur` on the moving wrapper with its `stdDeviation` tweened (`"24 0"` smears sideways); CSS
   `blur()` blurs every way.
@@ -102,7 +109,9 @@ measure as below.
    `ssim.txt` scores each frame.
 3. Look at the ten lowest-scoring moments and every cut beside the original's frame (`hstack` the two): a missing
    or extra element, a cut early or late, a wrong size, position, weight or colour.
-4. Fix what you can see, render with `--quality delivery`, score again, and stop there: two rounds.
+4. Fix what you can see, render with `--quality delivery`, score again, and stop there: two rounds, the draft render
+   the first and the delivery render the second. After that, fix only a plain data mistake (a wrong word, time or
+   colour) and render once more; anything else goes in the hand-over as approximate.
 
 ## Hand over
 

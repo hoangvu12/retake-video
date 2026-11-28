@@ -584,6 +584,11 @@ func TestClaimsListsTheMeasuredSoundAndPalette(t *testing.T) {
 			t.Errorf("measured block should give the %s:\n%s", w, block)
 		}
 	}
+	// Each scene change on a hit, by its time, as the task file lists it: a
+	// sentence naming one is judged against the block.
+	if !regexp.MustCompile(`(?m)^- Scene changes on a hit: 1 of 1: 3\.000 s \(hit at \d\.\d{3} s\)$`).MatchString(block) {
+		t.Errorf("measured block should list the scene change at 3.000 s on its hit:\n%s", block)
+	}
 	if len(full.Palette.Colours) == 0 {
 		t.Fatal("no palette measured")
 	}
@@ -1007,4 +1012,52 @@ func hasLine(lines map[string]string, text string) bool {
 		}
 	}
 	return false
+}
+
+// A still a beat cites from before its start, to date an onset ("between a
+// and b s"), is marked so under the beat: the checker lists no text from it
+// as unquoted in that beat. The brief says so, and asks for unquoted text
+// only where claims.md asks for it (after a beat's last on-screen text),
+// never after a type or colour claim.
+func TestClaimsMarksAStillBeforeTheBeatAsForDating(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // scenes at 0, 2, 4 s; beat 1 shows BLUE
+	var before, after string
+	b := -1.0
+	for _, fr := range p.Frames {
+		if fr.Seconds < 2-0.0005 {
+			b, before = fr.Seconds, fr.Path
+		}
+		if fr.Seconds == 2 {
+			after = fr.Path
+		}
+	}
+	if b < 0 || after == "" {
+		t.Fatalf("frames %v: want one before 2.000 and one at it", p.Frames)
+	}
+	beatAt(d, 1)["shot"] = fmt.Sprintf("The blue comes in between %.3f and 2.000 s.", b)
+	beatAt(d, 1)["at"] = []any{b, 2.0}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	// The beat's still list: from under its heading to its first claim.
+	_, sec, _ := strings.Cut(md, "### breakdown.beats[1]")
+	_, sec, _ = strings.Cut(sec, "\n\n")
+	sec, _, _ = strings.Cut(sec, "\n\n")
+	var mark, plain bool
+	for _, l := range strings.Split(sec, "\n") {
+		if strings.Contains(l, filepath.Base(before)) {
+			mark = strings.Contains(l, "(before this beat, for dating)")
+		}
+		if strings.Contains(l, filepath.Base(after)) {
+			plain = !strings.Contains(l, "before this beat")
+		}
+	}
+	if !mark || !plain {
+		t.Errorf("under beat 1, the still before 2.000 s should be marked before this beat, for dating, and the one at 2.000 s not:\n%s", sec)
+	}
+	task := readTask(t, p)
+	for _, w := range []string{"before this beat, for dating", "and only there"} {
+		if !strings.Contains(task, w) || !strings.Contains(md, w) {
+			t.Errorf("the checker brief and claims.md should say %q", w)
+		}
+	}
 }

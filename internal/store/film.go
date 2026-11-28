@@ -140,7 +140,8 @@ const KindLocal = "local-file"
 // OpenFilm resolves a command's film argument (a local video file, or a
 // posts.design link or slug) to a Film and creates its folder. Every video
 // command resolves its film here, and only here. An existing file always wins
-// over a slug of the same name.
+// over a slug of the same name, and a film folder's own video (a post's
+// downloaded video.mp4) is that film.
 func OpenFilm(arg string) (Film, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -164,6 +165,9 @@ func OpenFilm(arg string) (Film, error) {
 				return Film{}, err
 			}
 		}
+	}
+	if f.ID == "" {
+		f, _ = filmOfVideo(work, arg)
 	}
 	if f.ID == "" {
 		if f, err = localFilm(arg); err != nil {
@@ -192,6 +196,26 @@ func makeWork(work string) error {
 		return err
 	}
 	return WriteFile(filepath.Join(work, ".gitignore"), []byte("# made by retake-video: films and frames never go into git\n*\n"))
+}
+
+// filmOfVideo is the film whose folder in the work folder holds arg as the
+// video it analyses (a post's downloaded video.mp4): that film, not a new
+// local one. ok is false for any other path.
+func filmOfVideo(work, arg string) (f Film, ok bool) {
+	abs, err := filepath.Abs(arg)
+	if err != nil {
+		return Film{}, false
+	}
+	dir := filepath.Dir(abs)
+	wabs, err := filepath.Abs(work)
+	if err != nil || !strings.EqualFold(filepath.Dir(dir), wabs) {
+		return Film{}, false
+	}
+	if err := ReadJSON(filepath.Join(dir, "film.json"), &f); err != nil || f.ID == "" || !strings.EqualFold(filepath.Clean(f.Video), abs) {
+		return Film{}, false
+	}
+	f.Dir = dir
+	return f, true
 }
 
 func localFilm(arg string) (Film, error) {

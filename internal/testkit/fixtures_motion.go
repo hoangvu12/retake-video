@@ -1,6 +1,9 @@
 package testkit
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Fixtures for telling a layer from a camera move, fades and typing from
 // holds, and where an end card starts.
@@ -222,4 +225,46 @@ var (
 			"[ag][b]xfade=transition=fade:duration=0.4:offset=3.6[v]",
 		audio: steady(6),
 	}
+	// FilmPanelJump: a dark card with a small caption holds; at 1.5 s a
+	// slate panel with three lines of grey text lands in one frame over the
+	// right half (a quarter of the frame), and at 3.5 s it goes in one frame
+	// (as Codex's Finder window landing at 16.833 s and its phone thread
+	// swapping at 45.933 s). The picture changes too much in that frame to
+	// pass as a step of ink, too little to be a cut: each gets a row, the
+	// second a leaving one.
+	FilmPanelJump = Film{
+		Name: "panel-jump", Duration: 5, FPS: 25, HasAudio: true,
+		video: fmt.Sprintf(card, 5.0) +
+			",drawtext=fontfile=" + fontFile + ":text='Inbox':fontsize=14:fontcolor=0xc0c0c0:x=16:y=16" +
+			",drawbox=x=160:y=45:w=160:h=90:color=0x2c3138:t=fill:enable='between(t,1.5,3.5-0.001)'" +
+			",drawtext=fontfile=" + fontFile + ":text='Finder':fontsize=14:fontcolor=0xa0a0a0:x=172:y=56:enable='between(t,1.5,3.5-0.001)'" +
+			",drawtext=fontfile=" + fontFile + ":text='Documents':fontsize=14:fontcolor=0xa0a0a0:x=172:y=82:enable='between(t,1.5,3.5-0.001)'" +
+			",drawtext=fontfile=" + fontFile + ":text='Downloads':fontsize=14:fontcolor=0xa0a0a0:x=172:y=108:enable='between(t,1.5,3.5-0.001)'[v]",
+		audio: steady(5),
+	}
+	// FilmMenuDim: on a light ground an editor (a dark panel of grey text
+	// lines, a quarter of the frame) holds; at 1.5 s, in one frame, the editor dims to under half
+	// its brightness and a small dark menu reading 'Render...' opens over
+	// it, and at 3.0 s the menu closes as the editor brightens back (as
+	// Codex's Render menu at 21.3-22.333 s). The dimming takes away more
+	// edges than the menu brings, yet the menu arrives; it goes at 3.0 s.
+	FilmMenuDim = Film{
+		Name: "menu-dim", Duration: 4.5, FPS: 25, HasAudio: true,
+		video: "color=c=0xdde2e6:" + size + ":d=4.5" +
+			",drawbox=x=100:y=40:w=150:h=100:color=0x303438:t=fill" +
+			menuLines() +
+			",drawbox=x=100:y=40:w=150:h=100:color=black@0.6:t=fill:enable='between(t,1.5,3.0-0.001)'" +
+			",drawbox=x=108:y=46:w=90:h=22:color=0x1c1c1e:t=fill:enable='between(t,1.5,3.0-0.001)'" +
+			",drawtext=fontfile=" + fontFile + ":text='Render...':fontsize=14:fontcolor=white:x=114:y=50:enable='between(t,1.5,3.0-0.001)'[v]",
+		audio: steady(4.5),
+	}
 )
+
+// menuLines draws FilmMenuDim's editor text: six grey lines.
+func menuLines() string {
+	s := ""
+	for i, l := range []string{"Compositions", "ProjectLaunch", "1080x1920, 30 FPS", "Duration 00:05", "My Comp", "Sequence"} {
+		s += fmt.Sprintf(",drawtext=fontfile=%s:text='%s':fontsize=10:fontcolor=0x8a8e94:x=110:y=%d", fontFile, strings.ReplaceAll(l, ":", "\\:"), 74+i*11)
+	}
+	return s
+}

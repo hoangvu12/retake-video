@@ -326,13 +326,15 @@ Then answer with one line per claim, in the list's order:
   its stills show.
 - Under a "long quote:" line, compare the quote word by word against the look crops it names (newest first), and
   give every word missing, added or different.
-- After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
-  with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
-  that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
-  "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
-  <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
-  unquoted only when it reads plainly and the beat doesn't already quote it. Text an entry under "Covered by the
-  uncertainty section" names is accounted for: don't list it.
+- Where a line under a claim asks "also answer <number>: unquoted: ...", and only there (it follows a beat's last
+  on-screen text, never a type, colour or end-card claim), answer one more line, "<number>: unquoted: <text>
+  (<still>); ...", with every legible text the beat's stills show (headlines, labels, list items, names, counters,
+  body lines) that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A
+  beat's "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked
+  "inside the <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move,
+  list text as unquoted only when it reads plainly and the beat doesn't already quote it. A still marked
+  "before this beat, for dating" shows the picture before the beat starts: list no text from it. Text an entry
+  under "Covered by the uncertainty section" names is accounted for: don't list it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.
@@ -533,7 +535,7 @@ func (t Task) Markdown() string {
 	p("Beats start on the scene changes in the table above. A content change within about 1 s before or after a scene change still starts its beat on the scene change; describe the lead-in in the neighbouring beat's `shot`. ")
 	p("A beat starts elsewhere only for a clear new purpose inside a long scene, and then on the time of a still you cite. ")
 	p("A beat may run across a scene change when the film's action carries across it. A still exactly on the edge between two beats belongs to the beat that starts there; the beat ending there may cite it too, for its on-screen text's last state only. A beat may also cite a still before its start, as the still at a of a \"between a and b s\" claim: any from the last still before the start that is sampled or cited elsewhere in the draft, up to the start. ")
-	p("The first beat, the hook, is the opening seconds up to the first change of purpose (cards starting to rise, a line starting to type), never a whole scene: when it would run over %g s, end it at the first arrival, move or changing stretch after its first %g s that starts something new, and start the next beat there. ", CoarseHook, HookLead)
+	p("The first beat, the hook, is the opening seconds up to the first change of purpose (cards starting to rise, a line starting to type), never a whole scene, unless the first scene is short (about %g s or less): then the hook may be that whole scene. When it would run over %g s, end it at the first arrival, move or changing stretch after its first %g s that starts something new, and start the next beat there. ", CoarseHook, CoarseHook, HookLead)
 	p("Every changing stretch, every arrival (see Arrivals) and every visible change of state (a title's colour flashing, a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills before and after it.\n")
 	p("- `beats[].shot`: framing, subject, motion, and how the scene changes, by the kind the Scenes table gives it: never write \"cut\" unless the table says cut, and give a dissolve or crossfade its from–to seconds and the pictures it leaves and lands on. ")
 	p("A change runs before the new scene's start, so describe it, citing its mid-change still, in the beat that ends there. An uncertain change (kind `change`, or confidence under %.1f) is described by what its mid-change still shows and called uncertain. ", SureKind)
@@ -552,7 +554,7 @@ func (t Task) Markdown() string {
 	p("- `colourAndGround.description`: the grounds and accents you see and how they change; the overall ground and mood with hex values from the measured palette, any single element's hex from `look` on it.\n")
 	p("- `endCard`: `present: true` when the film closes on a held brand sign-off (a wordmark, a logo alone, or a lockup of logo and line): a held emblem or logo alone, even without words, is `present: true`. The description says which, ")
 	p("and what it lacks (e.g. \"logo only, no line or link\"). `present: false` when the film ends with no held sign-off, a wordmark seen only while the camera still moves included; the description then says what the last shot shows.\n")
-	p("- `borrow[].idea`: concrete and numeric, e.g. \"swap the wireframe for the render within about 0.6 s\", and describing only what its cited stills show: no counts or mechanisms the stills don't prove (not \"grows into\" when it fades through the ground). The checker judges borrow ideas too.\n")
+	p("- `borrow[].idea`: what to copy and roughly how long it takes, concrete and numeric (\"swap the wireframe for the render within about 0.6 s\", \"hold the finished line about 1 s\"), never a time in this film (\"complete at 56.000 s\"): leave the film's times to the beats. Describe only what its cited stills show: no counts or mechanisms the stills don't prove (not \"grows into\" when it fades through the ground). The checker judges borrow ideas too.\n")
 	p("- `uncertainty`: plain strings, no `at`. Name every unseen stretch you did not look at, every uncertain scene change with its time, every text whose spelling stays unsure, and anything you could not tell from the frames. ")
 	p("A local file has no brand, author or post to credit; that is not an uncertainty.\n")
 	p("- `acts`: 1 to 4 titled acts. When the film has two or more chapter or title cards (see Title cards), an act starts at each, so no act swallows a card, and its title fits its card: `validate` fails otherwise. With none or one, use 2 to 4 acts that start at scene changes where the film's purpose changes; a single act only for a film under about 10 s.\n")
@@ -591,6 +593,7 @@ func (t Task) Markdown() string {
 	p("- a size by eye (\"fills the left half\", \"covers most of the frame\") with no measured %%: measure it or use a softer word;\n")
 	p("- an arrival (see Arrivals) its beat cites no still of within %g s after it: see Arrivals;\n", ArrivalWindow)
 	p("- a first beat over %g s that something arrives in after its first %g s: end the hook before it;\n", CoarseHook, HookLead)
+	p("- a borrow idea naming a film time in seconds: describe the duration instead;\n")
 	p("- a quote of %d words or more in a beat citing no `look` crop: crop it, cite the crop's still, and compare the quote word by word;\n", LongQuote)
 	p("- claims changed since the last list marked sent to the checker (`claims --sent`), or no list marked at all: run `claims --changed`, give the checker the list, run `claims --sent`; `report` prints the same note.\n\n")
 

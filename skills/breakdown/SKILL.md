@@ -98,9 +98,10 @@ it. Name a thing by what the still shows (an orange wireframe, a white render, a
 you guess it to be. Aim for posts.design's standard:
 
 - **Hook:** the opening seconds up to the first change of purpose (cards starting to rise, a line starting to
-  type), never a whole scene: what they show with the sound off, and why a viewer keeps watching. The first beat is
-  that opening only: when it would run over 3 s, end it at the first arrival, move or changing stretch after its
-  first 1.5 s that starts something new, and start the next beat there.
+  type): what they show with the sound off, and why a viewer keeps watching. It is never a whole scene, unless the
+  first scene is short (about 3 s or less): then the hook may be that whole scene. The first beat is that opening
+  only: when it would run over 3 s, end it at the first arrival, move or changing stretch after its first 1.5 s
+  that starts something new, and start the next beat there.
 - **Timed beats:** a beat is a scene-level unit of purpose, usually one to three per scene and rarely more than
   about twice the scene count. Each has its purpose and its shot (framing, subject, motion); moments inside a beat
   (a line landing, a zoom, a flash) go in its `shot`.
@@ -187,10 +188,11 @@ you guess it to be. Aim for posts.design's standard:
     still at that start (fetch it with the command the section gives when no sampled still falls in the hold).
   - A held emblem or logo there is `present: true` even when black follows it; `validate` fails `present: false`
     against it unless the description names its span and says it is not a sign-off.
-- **Borrow ideas:** concrete, timed and numeric ("hold the plain-ground title 2.4 s before the first scene change",
-  not "use bold type"), and describing only what their cited stills show: every count and mechanism in them
-  ("three cards", "grows into") is one the stills prove; a mark that fades through the ground doesn't "grow into"
-  the next. The checker judges them too.
+- **Borrow ideas:** what to copy and roughly how long it takes, concrete and numeric ("hold the plain-ground title
+  about 2.4 s", "hold the finished line about 1 s", not "use bold type"). Never a time in this film ("complete at
+  56.000 s"): the film's times belong to the beats, and `validate` warns on one. Describe only what their cited
+  stills show: every count and mechanism in them ("three cards", "grows into") is one the stills prove; a mark
+  that fades through the ground doesn't "grow into" the next. The checker judges them too.
 - **Acts:** with two or more title cards in the task file's Title cards table, an act starts at each, at its
   listed start, so no act swallows a card (with more than four cards, each act starts at one); `validate` fails
   otherwise. An act's title fits its card. With none or one, give 2 to 4 acts, each starting at a scene change where
@@ -293,13 +295,15 @@ Then answer with one line per claim, in the list's order:
   its stills show.
 - Under a "long quote:" line, compare the quote word by word against the look crops it names (newest first), and
   give every word missing, added or different.
-- After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
-  with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
-  that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
-  "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
-  <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
-  unquoted only when it reads plainly and the beat doesn't already quote it. Text an entry under "Covered by the
-  uncertainty section" names is accounted for: don't list it.
+- Where a line under a claim asks "also answer <number>: unquoted: ...", and only there (it follows a beat's last
+  on-screen text, never a type, colour or end-card claim), answer one more line, "<number>: unquoted: <text>
+  (<still>); ...", with every legible text the beat's stills show (headlines, labels, list items, names, counters,
+  body lines) that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A
+  beat's "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked
+  "inside the <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move,
+  list text as unquoted only when it reads plainly and the beat doesn't already quote it. A still marked
+  "before this beat, for dating" shows the picture before the beat starts: list no text from it. Text an entry
+  under "Covered by the uncertainty section" names is accounted for: don't list it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.

@@ -14,7 +14,7 @@ import (
 
 // measureVersion changes whenever the cached measurements change meaning, so
 // old caches are re-measured.
-const measureVersion = 6
+const measureVersion = 7
 
 // Decode sizes. ffmpeg's scale squashes every aspect to 16:9; the thresholds
 // in scenes.go were tuned on these sizes.
@@ -74,6 +74,7 @@ type Measure struct {
 	arrived []int
 	levels  []float64 // burst levels per diff, computed on first use
 	edges   []float32 // per frame, edgeCells edge shares, from Detail (not cached)
+	faint   []float32 // the same at faintLevel (see edgeMap), from Detail (not cached)
 }
 
 const (

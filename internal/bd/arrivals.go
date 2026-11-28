@@ -135,10 +135,10 @@ func (t Task) arrivals(p func(string, ...any)) {
 		p("None measured: no text or mark arrived on a held picture.\n\n")
 		return
 	}
-	p("Moments text or a mark arrived on a held picture (a line typing on, a label landing, an item popping in), measured frame by frame: `from` is the first frame showing it, `to` the last of those close together, and `where` the box around what changed, in %% of the frame, with a `look --crop` to read it. ")
+	p("Moments text or a mark arrived on a held picture (a line typing on, a label landing, an item popping in, a window or menu opening in one frame), measured frame by frame: `from` is the first frame showing it, `to` the last of those close together, and `where` the box around what changed, in %% of the frame, with a `look --crop` to read it. ")
 	p("For each, the beat it falls in cites a still from its `from` to %g s after its `to` and says what arrived, quoting any text (`validate` warns otherwise). ", ArrivalWindow)
 	p("If that still shows no real change (some arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time. ")
-	p("A row marked leaving is a moment where far more ink went than came (a headline typing off, a part sliding away): describe what goes there, never as something arriving.\n\n")
+	p("A row marked leaving is a moment where far more ink went than came (a headline typing off, a part sliding away, a menu closing): describe what goes there, never as something arriving.\n\n")
 	p("| scene | from | to | where |\n|---|---|---|---|\n")
 	for _, a := range t.Arrivals {
 		where := a.where()

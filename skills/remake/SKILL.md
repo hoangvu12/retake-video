@@ -13,6 +13,9 @@ moves and its timing, with their words, product, logo, colours and fonts. `retak
 their machine, finds the film on posts.design (or takes a video file) and reads its breakdown, scenes and stills;
 HyperFrames turns your HTML into the video on their machine.
 
+Tell your person the cost up front: the reference's checked breakdown comes first, and writing and checking it is
+about half the work (an hour or more for a long film); the build and renders are the rest.
+
 Every `retake-video` command prints JSON on stdout. On exit 1, read the `error` there and the line on stderr, fix
 what it says, and run the command again. Other stderr lines are notes for your person (an expired login, say): pass
 them on in a sentence.
@@ -70,8 +73,10 @@ HyperFrames needs Node.js 22 or later and FFmpeg, and downloads a headless Chrom
 `retake-video doctor`'s `node` and `hyperframes` checks say whether they are ready, and give the `install` command
 when they aren't. Tell your person what will download before anything installs, and ask once. Turn its usage
 telemetry off for every command: `export HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1`. Start the project with
-`npx hyperframes init film --skip-skills`. If the HyperFrames skills are installed, follow them for how compositions,
-timelines and assets are written; this skill decides what the film shows.
+`npx hyperframes init film --skip-skills`. The project's `AGENTS.md` says to load the `/hyperframes` skills, which
+`--skip-skills` didn't install: if they aren't installed, read `npx hyperframes docs` (and `npx hyperframes docs
+<topic>`) for how compositions, timelines and assets are written instead, and install the skills only if your person
+agrees. This skill decides what the film shows.
 
 ## 5. Build
 
@@ -92,13 +97,15 @@ timelines and assets are written; this skill decides what the film shows.
 
 1. `npx hyperframes render --quality draft -o draft.mp4`. Check it isn't empty and its length matches the root
    composition.
-2. Pull your film's frames at the reference stills' times (`ffmpeg -i draft.mp4 -vf fps=4 stills/f%04d.png` gives a
-   frame every quarter second) and look at each beside the reference still of the same second from `frames`, through
-   the whole film.
+2. Pull your film's frame at each reference still's `seconds`, one exact decode per time
+   (`ffmpeg -ss <seconds> -i draft.mp4 -frames:v 1 stills/<seconds>.png`, in a loop; `-vf fps=4` lands a frame or
+   two off those times), and look at each beside the reference still of the same time from `frames`, through the
+   whole film.
    Go down your beat list: does each beat start at its time, end in the same state, with the same layout, sizes,
    positions, counts and move? List every beat that is early, late, missing or extra. Look for broken frames too:
    half-turned or mirrored letters, empty frames, one picture showing through another.
-3. Check readability by machine, scene by scene: `npx hyperframes check <scene folder> --json --at-transitions`
+3. Check readability by machine, scene by scene, from the project root (the folder with `index.html`, never
+   `compositions/`): `npx hyperframes check --json --at-transitions --range <start>,<end>` with the scene's times
    (a whole film can run past the check's two-minute limit; then it reports `check_runtime_failure`). Fix every
    `text_below_floor` finding; a `line_unread` finding means the line has more words than its hold: shorten it. Its size floor (2.6% of the frame's short side, 28 px at 1080) is
    below this skill's 45 px, so also look for text between the two on your stills.

@@ -135,6 +135,7 @@ func Budget(dur float64) int {
 func (m *Measure) Detail(f store.Film) ([]float64, error) {
 	out := make([]float64, m.Frames)
 	m.edges = make([]float32, m.Frames*edgeCells)
+	m.faint = make([]float32, m.Frames*edgeCells)
 	vf := fmt.Sprintf("fps=%s,split[a][b];[a]scale=%d:%d[e];[b]scale=%d:%d,pad=%d:%d[s];[e][s]vstack",
 		strconv.FormatFloat(m.FPS, 'f', -1, 64), edgeW, edgeH, sharpW, sharpH, edgeW, sharpH)
 	err := ff.EachFrame(f.Video, vf, edgeW, edgeH+sharpH, 1, func(i int, g []byte) {
@@ -146,7 +147,7 @@ func (m *Measure) Detail(f store.Film) ([]float64, error) {
 			copy(s[y*sharpW:(y+1)*sharpW], g[(edgeH+y)*edgeW:])
 		}
 		out[i] = laplacianVariance(s, sharpW, sharpH)
-		edgeMap(g[:edgeW*edgeH], m.edges[i*edgeCells:(i+1)*edgeCells])
+		edgeMap(g[:edgeW*edgeH], m.edges[i*edgeCells:(i+1)*edgeCells], m.faint[i*edgeCells:(i+1)*edgeCells])
 	})
 	if err != nil {
 		return out, err

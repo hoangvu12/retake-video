@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -173,8 +174,8 @@ func TestAnArrivalStartsWhereItsInkShowsAndALeavingRowSaysSo(t *testing.T) {
 	fade := prepare(t, e, testkit.FilmFadeCaption.Path(t))
 	task := readTask(t, fade)
 	rows := arrivalRows(t, task)
-	if len(rows) != 1 || rows[0].from < 1.5 || rows[0].from > 1.7 {
-		t.Errorf("arrivals %+v, want the caption from its first frame showing (1.5-1.7 s), not where it settles", rows)
+	if len(rows) != 1 || rows[0].from < 1.5 || rows[0].from > 1.57 {
+		t.Errorf("arrivals %+v, want the caption from its first faint frame (1.52-1.56 s), not where it settles", rows)
 	}
 	if strings.Contains(task, "| leaving:") {
 		t.Errorf("a caption fading in is no leaving row:\n%s", task)
@@ -182,10 +183,104 @@ func TestAnArrivalStartsWhereItsInkShowsAndALeavingRowSaysSo(t *testing.T) {
 	off := prepare(t, e, testkit.FilmHeadlineOff.Path(t))
 	task = readTask(t, off)
 	rows = arrivalRows(t, task)
-	if len(rows) != 1 || !near(rows[0].from, 2.0, 0.1) {
-		t.Fatalf("arrivals %+v, want one row at 2.0 s", rows)
+	// It starts where the headline starts going (1.7 s), not where the
+	// mark lands.
+	if len(rows) != 1 || rows[0].from < 1.7 || rows[0].from > 1.85 {
+		t.Fatalf("arrivals %+v, want one row from where the headline starts going (1.7 s)", rows)
 	}
-	if !regexp.MustCompile(`(?m)^\| 1 \| 2\.\d{3} \| 2\.\d{3} \| leaving: `).MatchString(task) {
+	if !leavingRow(task, rows[0].from) {
 		t.Errorf("the headline going should read as leaving:\n%s", task)
 	}
+}
+
+// leavingRow says whether the task file's Arrivals table marks the row
+// starting at from as leaving.
+func leavingRow(task string, from float64) bool {
+	return strings.Contains(task, fmt.Sprintf("| %.3f | ", from)) &&
+		regexp.MustCompile(fmt.Sprintf(`(?m)^\| \d+ \| %s \| \d+\.\d{3} \| leaving: `, regexp.QuoteMeta(fmt.Sprintf("%.3f", from)))).MatchString(task)
+}
+
+// A large change inside a scene in one frame (a window landing, a panel
+// going) is too big for a step of ink and too small for a cut: it still
+// gets a row at that frame, a leaving one where the panel goes.
+func TestAOneFrameChangeInsideASceneGetsARow(t *testing.T) {
+	e := testkit.New(t)
+	p := prepare(t, e, testkit.FilmPanelJump.Path(t)) // panel lands at 1.5 s, goes at 3.5 s
+	if len(p.Scenes) != 1 {
+		t.Fatalf("scenes %+v, want one: the panel is no cut", p.Scenes)
+	}
+	task := readTask(t, p)
+	rows := arrivalRows(t, task)
+	var in, out *arrivalRow
+	for i, r := range rows {
+		if near(r.from, 1.5, 0.05) {
+			in = &rows[i]
+		}
+		if near(r.from, 3.5, 0.05) {
+			out = &rows[i]
+		}
+	}
+	if in == nil || out == nil || len(rows) != 2 {
+		t.Fatalf("arrivals %+v, want rows at 1.5 s and 3.5 s", rows)
+	}
+	if leavingRow(task, in.from) {
+		t.Errorf("the panel landing reads as leaving:\n%s", task)
+	}
+	if !leavingRow(task, out.from) {
+		t.Errorf("the panel going should read as leaving:\n%s", task)
+	}
+	if !in.hasPlacing || in.crop[0] < 40 || in.crop[0] > 52 {
+		t.Errorf("the panel's crop %v, want one over the right half", in.crop)
+	}
+}
+
+// A menu opening as the picture behind it dims arrives, though the dimming
+// takes away more edges than the menu brings; the menu closing as the
+// picture brightens back is the leaving.
+func TestADimmingBehindAnArrivalIsNoLeaving(t *testing.T) {
+	e := testkit.New(t)
+	p := prepare(t, e, testkit.FilmMenuDim.Path(t)) // menu opens at 1.5 s, closes at 3.0 s
+	task := readTask(t, p)
+	rows := arrivalRows(t, task)
+	var open, closed bool
+	for _, r := range rows {
+		switch {
+		case near(r.from, 1.5, 0.05):
+			open = true
+			if leavingRow(task, r.from) {
+				t.Errorf("the menu opening reads as leaving:\n%s", task)
+			}
+		case near(r.from, 3.0, 0.05):
+			closed = true
+			if !leavingRow(task, r.from) {
+				t.Errorf("the menu closing should read as leaving:\n%s", task)
+			}
+		}
+	}
+	if !open || !closed || len(rows) != 2 {
+		t.Errorf("arrivals %+v, want the menu opening at 1.5 s and closing at 3.0 s", rows)
+	}
+}
+
+// A borrow idea that names a film time in seconds ties a reusable idea to
+// this film's clock, and a loose one fails the onset rules: a warning to
+// give what to copy and roughly how long it takes instead. Durations pass.
+func TestValidateWarnsOnABorrowIdeaNamingAFilmTime(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmBuild.Path(t)
+	p := prepare(t, e, film)
+	dur := p.Video.DurationSeconds
+	var all []any
+	for _, fr := range p.Frames {
+		all = append(all, fr.Seconds)
+	}
+	last := p.Frames[len(p.Frames)-1].Seconds
+	d := buildDraft(p, []float64{0, 2, dur}, [][]any{all[:1], all[1:]})
+	path := "breakdown.borrow[0].idea"
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("a borrow idea giving durations: warnings %+v, want none", ws)
+	}
+	d["breakdown"].(map[string]any)["borrow"] = []any{map[string]any{
+		"idea": fmt.Sprintf("land squares 0.2 s apart and hold the finished row until %.3f s", last), "at": []any{all[0], last}}}
+	wantWarning(t, warningsAt(t, e, film, p, d, path), fmt.Sprintf("%.3f s", last), "film time", "how long", "beats")
 }

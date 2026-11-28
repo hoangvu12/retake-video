@@ -528,6 +528,25 @@ func (c Claims) changeMark(path string) string {
 	return ""
 }
 
+// beatStart is a beat heading's start ("breakdown.beats[2] (4.000–6.000
+// s)").
+var beatStart = regexp.MustCompile(`^breakdown\.beats\[\d+\] \((\d+\.\d+)–`)
+
+// beforeMark marks a still a beat cites from before its start (the picture
+// before an onset, to date it): its text belongs to the beat before, and
+// the checker lists none of it as unquoted here.
+func (c Claims) beforeMark(path, heading string) string {
+	m := beatStart.FindStringSubmatch(heading)
+	i := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == path })
+	if m == nil || i < 0 {
+		return ""
+	}
+	if start, err := strconv.ParseFloat(m[1], 64); err != nil || c.Stills[i].Seconds >= start-AtTolerance-1e-9 {
+		return ""
+	}
+	return " (before this beat, for dating)"
+}
+
 // backsMark marks the full frame claims wrote for a time only look crops
 // were cited at (see CropOnly): the crops among the listed stills (with) it
 // backs, so the checker counts it as cited by them.
@@ -604,10 +623,11 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	p("A still marked \"full frame for crop …\" is the whole frame of a time the draft cites only by that crop: it counts as cited by the crop. ")
 	p("Under a long quote, the checker compares it word by word against the look crops listed (newest first) and gives every word missing, added or different. ")
 	p("A still marked \"inside the <change> from a to b s\" lies in a dissolve, crossfade or other scene change, where pictures blend or move: in a beat's `unquoted:` answer, text from it counts only when it reads plainly and the beat doesn't already quote it. ")
+	p("A still marked \"before this beat, for dating\" shows the picture before the beat starts, cited to date an onset: in the beat's `unquoted:` answer, list no text from it. ")
 	if changedOnly {
-		p("Under each beat, the text it already quotes is given as context (\"Already quoted in this beat, don't check\"); after the beat's last claim here, the checker also answers `unquoted:` with the legible text the beat's stills show that neither its on-screen claims here nor that context gives. ")
+		p("Under each beat, the text it already quotes is given as context (\"Already quoted in this beat, don't check\"); after the beat's last claim here, and only there, the checker also answers `unquoted:` with the legible text the beat's stills show that neither its on-screen claims here nor that context gives. ")
 	} else {
-		p("After each beat's last on-screen text, the checker also answers `unquoted:` with the legible text the beat's stills show that none of its quotes gives. ")
+		p("After each beat's last on-screen text, and only there, the checker also answers `unquoted:` with the legible text the beat's stills show that none of its quotes gives. ")
 	}
 	p("Give this file and the checker's brief (the task file's Blind re-check section) to the checker.\n\n")
 	if c.Folder != "" {
@@ -642,7 +662,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 				p("- (the same stills as above)\n")
 			default:
 				for _, s := range cl.Stills {
-					p("- %s%s%s%s\n", c.rel(s), c.clipMark(s), c.backsMark(s, cl.Stills), c.changeMark(s))
+					p("- %s%s%s%s%s\n", c.rel(s), c.clipMark(s), c.backsMark(s, cl.Stills), c.changeMark(s), c.beforeMark(s, head))
 				}
 				for _, t := range cl.Missing {
 					p("- (no still shows %s s: fetch it with frames or look, or cite another)\n", secs(t))
@@ -870,7 +890,16 @@ func soundLines(s *analyze.Sound) string {
 	} else {
 		p("- Tempo: no steady beat (confidence %.2f)\n", s.Tempo.Confidence)
 	}
-	p("- Scene changes on a hit: %d of %d\n", s.SceneChangesOnHits.Count, s.SceneChangesOnHits.SceneChanges)
+	// Each by its time, so a sentence naming one is judged against it.
+	on := make([]string, len(s.SceneChangesOnHits.Changes))
+	for i, c := range s.SceneChangesOnHits.Changes {
+		on[i] = fmt.Sprintf("%s s (hit at %s s)", secs(c.Seconds), secs(c.HitSeconds))
+	}
+	p("- Scene changes on a hit: %d of %d", s.SceneChangesOnHits.Count, s.SceneChangesOnHits.SceneChanges)
+	if len(on) > 0 {
+		p(": %s", strings.Join(on, ", "))
+	}
+	p("\n")
 	return b.String()
 }
 

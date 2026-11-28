@@ -559,3 +559,21 @@ func TestChainedWhipsAreOneTransition(t *testing.T) {
 		t.Errorf("chained whip boundary %+v, want a transition at %.2f", b, whip.To)
 	}
 }
+
+// scenes says "ready" when the scenes are measured, not when a breakdown
+// is: on a film never prepared nor broken down, a note says why its scenes
+// list no stills or beats yet, and what gives them.
+func TestScenesSaysWhyItListsNoStillsOrBeatsYet(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmCuts.Path(t)
+	r := e.MustRun("scenes", film)
+	for _, w := range []string{"no stills", "no beats", "retake-video breakdown"} {
+		if !strings.Contains(r.Stderr, w) {
+			t.Errorf("scenes on an unprepared film: stderr %q should say %q", r.Stderr, w)
+		}
+	}
+	prepare(t, e, film)
+	if r := e.MustRun("scenes", film); strings.Contains(r.Stderr, "no stills") {
+		t.Errorf("scenes on a prepared film still says it lists no stills: %q", r.Stderr)
+	}
+}

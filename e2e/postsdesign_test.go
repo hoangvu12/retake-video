@@ -262,3 +262,32 @@ func TestGetFailsWhenTheMarkdownPageChangedShape(t *testing.T) {
 		t.Fatalf("exit %d, stdout %s", r.Code, r.Stdout)
 	}
 }
+
+// A post's downloaded video, given by its path in the post's folder, is the
+// post: no second, local-file folder, and the post's credit stays.
+func TestAPostsVideoPathResolvesToThePost(t *testing.T) {
+	site := testkit.NewFakePostsDesign(t)
+	e := testkit.New(t)
+	site.Use(e)
+	got := testkit.JSON[fetchOut](e, "fetch", testkit.PostReflect)
+	type scenesOut struct {
+		Key struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"key"`
+		URL *string `json:"url"`
+	}
+	s := testkit.JSON[scenesOut](e, "scenes", got.Path)
+	if s.Key.ID != testkit.PostReflect || s.Key.Kind != "gallery-item" || s.URL == nil {
+		t.Errorf("scenes on the post's video path: key %+v, url %v; want the post %s", s.Key, s.URL, testkit.PostReflect)
+	}
+	entries, err := os.ReadDir(e.Work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range entries {
+		if d.IsDir() && d.Name() != testkit.PostReflect {
+			t.Errorf("a second film folder %q in the work folder", d.Name())
+		}
+	}
+}

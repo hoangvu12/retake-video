@@ -3,6 +3,7 @@ package cli
 import (
 	"math"
 	"path/filepath"
+	"strings"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
 	"github.com/hoangvu12/retake-video/internal/bd"
@@ -139,6 +140,19 @@ func runScenes(c *Ctx, args []string) (any, error) {
 		}
 	}
 	res.SceneCount = len(res.Scenes)
+	// "ready" says the scenes are measured, not that a breakdown is: say
+	// why the scenes list no stills or beats yet, and what gives them.
+	var none []string
+	if len(frames) == 0 {
+		none = append(none, "no stills (the film isn't sampled yet)")
+	}
+	if checked == nil {
+		none = append(none, "no beats (it has no checked breakdown yet)")
+	}
+	if len(none) > 0 {
+		c.Note("the scenes list %s: state \"ready\" means the scenes are measured; run retake-video breakdown %s for those",
+			strings.Join(none, " and "), args[0])
+	}
 	return res, nil
 }
 

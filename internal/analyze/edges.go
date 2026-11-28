@@ -28,7 +28,21 @@ import (
 //   - fresh: the cell did not hold that level over the stepPast before (a
 //     pulse comes back to the levels it had).
 //
-// Things leaving are not counted: a camera pushing in blurs edges away.
+// Things leaving are not counted as rises: a camera pushing in blurs edges
+// away. A moment that settles is a leaving when far more cells lost their
+// ink than gained it (see leavingShare), unless it is mostly a region
+// dimming with its detail kept (the backdrop of a menu opening: an arrival)
+// or brightening back (the menu closing: a leaving); see dimmed. A leaving
+// starts where its ink starts to go (see goesFrom).
+//
+// A one-frame change inside a scene over jumpCover of the frame (a window
+// landing, a phone screen swapping) moves the picture too much to pass as a
+// step of ink and too little to be a cut: it is an arrival (or a leaving)
+// of its own at that frame (see jumped).
+//
+// An arrival's onset is the first frame its ink shows in, walked back over
+// the frames where the cell's faint ink (edges from faintLevel) was already
+// rising: a caption fading in shows before it counts as an edge.
 //
 // Something arrived at k when stepCells cells or more rose there, but fewer
 // than localShare of all of them (more is a change of the whole picture),
@@ -75,17 +89,41 @@ const (
 	onsetTrace = 0.005
 	onsetShare = 0.02
 	onsetNear  = stepNear + 1 // cells
-	// A moment where over leavingShare times as many cells lose their ink as
-	// gain it is mostly something leaving (a headline typing off as the
-	// picture behind it sharpens): its row says so.
+	// faintLevel is the edge level of the faint map (see edgeMap): ink that
+	// shows before it counts as an edge, a caption's first frames fading in.
+	faintLevel = 16
+	// A moment where over leavingShare times as many cells lose their ink
+	// (to under goneShare of it) as gain it is mostly something leaving (a
+	// headline typing off as the picture behind it sharpens): its row says
+	// so. A cell keeping more of its ink was reshaped or dimmed, not left.
 	leavingShare = 8.0
+	goneShare    = 0.25
+	// A leaving starts where its cells' brightness has gone goesShare of the
+	// way (a headline visibly dimming, not the flicker of the picture behind
+	// it), at the earliest goesEarliest of its cells (see goesFrom).
+	goesShare    = 0.25
+	goesEarliest = 0.1
+	// A one-frame change inside a scene over jumpCover of the frame (the
+	// share of blocks that moved, as for cuts, which need coverMin) with a
+	// change of jumpWhole or more is an arrival in its own right: a window
+	// landing, a phone screen swapping (see jumped).
+	jumpCover = 0.1
+	jumpWhole = 4.0
+	jumpCalm  = 0.3
+	// A region dimming (or brightening back) keeps its detail: see dimmed.
+	dimArea   = 0.03
+	dimDetail = 0.1
+	dimCorr   = 0.75
+	dimRatio  = 0.85
+	dimLevel  = 24 // of 255: a pixel changed this much is part of the change
 )
 
 // edgeMap fills cells (edgeCells shares, 0..1) from one grey frame at
-// edgeW×edgeH.
-func edgeMap(g []byte, cells []float32) {
+// edgeW×edgeH, and faint the same at faintLevel: ink too faint to count as
+// an edge yet, the first frames of a caption fading in.
+func edgeMap(g []byte, cells, faint []float32) {
 	for i := range cells {
-		cells[i] = 0
+		cells[i], faint[i] = 0, 0
 	}
 	const w, h = edgeW, edgeH
 	for y := 1; y < h-1; y++ {
@@ -102,27 +140,33 @@ func edgeMap(g []byte, cells []float32) {
 			if gy < 0 {
 				gy = -gy
 			}
-			if gx+gy <= edgeLevel {
+			if gx+gy <= faintLevel {
 				continue
 			}
-			// Weighted up to twice the level, so faint lines count little
-			// and an edge near the level does not flicker in and out whole.
-			wt := min(1, float32(gx+gy-edgeLevel)/edgeLevel)
 			fx := (float32(x)+0.5)/edgeCell - 0.5
 			x0 := int(math.Floor(float64(fx)))
 			wx := fx - float32(x0)
-			put := func(cx, cy int, v float32) {
-				cx, cy = max(0, min(edgeCols-1, cx)), max(0, min(edgeRows-1, cy))
-				cells[cy*edgeCols+cx] += v
+			put := func(to []float32, wt float32) {
+				at := func(cx, cy int, v float32) {
+					cx, cy = max(0, min(edgeCols-1, cx)), max(0, min(edgeRows-1, cy))
+					to[cy*edgeCols+cx] += v
+				}
+				at(x0, y0, wt*(1-wx)*(1-wy))
+				at(x0+1, y0, wt*wx*(1-wy))
+				at(x0, y0+1, wt*(1-wx)*wy)
+				at(x0+1, y0+1, wt*wx*wy)
 			}
-			put(x0, y0, wt*(1-wx)*(1-wy))
-			put(x0+1, y0, wt*wx*(1-wy))
-			put(x0, y0+1, wt*(1-wx)*wy)
-			put(x0+1, y0+1, wt*wx*wy)
+			// Weighted up to twice the level, so faint lines count little
+			// and an edge near the level does not flicker in and out whole.
+			put(faint, min(1, float32(gx+gy-faintLevel)/faintLevel))
+			if gx+gy > edgeLevel {
+				put(cells, min(1, float32(gx+gy-edgeLevel)/edgeLevel))
+			}
 		}
 	}
 	for i := range cells {
 		cells[i] /= edgeCell * edgeCell
+		faint[i] /= edgeCell * edgeCell
 	}
 }
 
@@ -225,6 +269,7 @@ func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []b
 	steps := make([]int, n)
 	type rise struct{ k, c, onset int }
 	var rises []rise
+	faint := len(m.faint) == len(m.edges)
 	for c := range edgeCells {
 		last := -1 // the frame the cell last settled at, counted once
 		for j := h - 1; j+1+h <= n; j++ {
@@ -246,13 +291,17 @@ func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []b
 					if k != last && boxed(c, j, k, d) && fresh(c, j, d, aLo, aHi) {
 						steps[k]++
 						// The first frame the new ink shows in: over its level
-						// before by more than a trace.
+						// before by more than a trace, as an edge or, fainter,
+						// in the faint map.
 						onset := k
 						for f := j + 1; f < k; f++ {
 							if m.edges[f*edgeCells+c]-bHi > max(onsetTrace, onsetShare*d) {
 								onset = f
 								break
 							}
+						}
+						if faint {
+							onset = m.faintOnset(c, onset, k, w, from[j])
 						}
 						rises = append(rises, rise{k, c, onset})
 					}
@@ -262,26 +311,61 @@ func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []b
 			}
 		}
 	}
-	// falls(k): the cells whose ink went away clearly (by edgeStep) over the
-	// stepTake to k, within the scene.
-	falls := func(k int) int {
-		b := k - w - h + 1
+	// gone(b, k): the cells whose ink went away clearly (by edgeStep, to
+	// under goneShare of what it was) from the stepHold from b to the
+	// stepHold from k, within the scene.
+	gone := func(b, k int) int {
 		if b < 0 || b < from[k] || k+h > n || until[b] < k+h {
 			return 0
 		}
 		count := 0
 		for c := range edgeCells {
-			if lo[b*edgeCells+c]-hi[k*edgeCells+c] >= edgeStep {
+			x, y := lo[b*edgeCells+c], hi[k*edgeCells+c]
+			if x-y >= edgeStep && y < goneShare*x {
 				count++
 			}
 		}
 		return count
 	}
+	// held(k): the frame a moment at k is judged settled at, a stepHold on
+	// or the last before the next scene change begins.
+	held := func(k int) int {
+		f := k
+		for f+1 < min(n, k+h) && !inChange(scenes, m, f+1) {
+			f++
+		}
+		return f
+	}
 	r := max(1, int(math.Round(stepRise*m.FPS)))
 	leaving = make([]bool, n)
 	for k, s := range steps {
 		out[k] = s >= stepCells && float64(s) < localShare*edgeCells && m.Dist(k-r, k) < stepMove
-		leaving[k] = out[k] && float64(falls(k)) > leavingShare*float64(s)
+		if out[k] {
+			leaving[k] = m.inkGoes(k-w, held(k), s, gone(k-w-h+1, k))
+		}
+	}
+	// One-frame changes inside a scene (see jumped): too big for a step of
+	// ink (the picture moved more than stepMove), too small for a cut.
+	jump := make([]bool, n)
+	for k := 1; k < n; k++ {
+		if inChange(scenes, m, k-1) || inChange(scenes, m, k) || from[k-1] != from[k] || !m.jumped(k) {
+			continue
+		}
+		up, down := 0, 0
+		for c := range edgeCells {
+			x, y := m.edges[(k-1)*edgeCells+c], m.edges[k*edgeCells+c]
+			if y-x >= edgeStep {
+				up++
+			}
+			if x-y >= edgeStep && y < goneShare*x {
+				down++
+			}
+		}
+		if up+down < stepCells {
+			continue
+		}
+		out[k], jump[k] = true, true
+		leaving[k] = m.inkGoes(k-1, held(k), up, down)
 	}
 	// Each arrival shows from the first frame its cells show their ink, and
 	// so do cells next to them (within onsetNear) rising alone over the
@@ -296,7 +380,7 @@ func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []b
 	}
 	for _, x := range rises {
 		for k := x.k; k <= min(n-1, x.k+w); k++ {
-			if !out[k] || from[x.onset] != from[k] || x.onset >= shows[k] {
+			if !out[k] || jump[k] || from[x.onset] != from[k] || x.onset >= shows[k] {
 				continue
 			}
 			if slices.ContainsFunc(rises, func(y rise) bool { return y.k == k && near(x.c, y.c) }) {
@@ -304,7 +388,183 @@ func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []b
 			}
 		}
 	}
+	// A leaving shows from the first frame its ink starts to go: what goes
+	// often dims before it is gone.
+	for k := range n {
+		if leaving[k] && !jump[k] {
+			shows[k] = min(shows[k], m.goesFrom(k, w, h, from[k]))
+		}
+	}
 	return out, shows, leaving
+}
+
+// inChange says whether analysis frame j lies in a change into a scene,
+// from where it begins up to the frame before the scene starts.
+func inChange(scenes []Scene, m *Measure, j int) bool {
+	for _, s := range scenes[min(1, len(scenes)):] {
+		start := m.clamp(int(math.Round(s.Start * m.FPS)))
+		if j >= min(s.first, start-1) && j < start {
+			return true
+		}
+	}
+	return false
+}
+
+// jumped says whether the picture changed in one frame at k (from k-1)
+// over jumpCover or more of the frame, against calm frames either side (the
+// kit's spike test, at a lower floor, and the frame's change just before
+// and just after under jumpCalm of it: a camera starting or stopping a
+// move changes on), stayed changed (no flash), and moved the picture by
+// stepMove or more: less is a step of ink, or a drifting camera's jitter.
+func (m *Measure) jumped(k int) bool {
+	i := k - 1
+	if i < 0 || i >= len(m.Whole) || m.Cover[i] < jumpCover {
+		return false
+	}
+	w := m.Whole
+	nb := append(slices.Clone(w[max(0, i-3):i]), w[i+1:min(len(w), i+4)]...)
+	if len(nb) == 0 || w[i] < jumpWhole || w[i] <= spikeFactor*median(nb)+spikeAdd ||
+		i > 0 && w[i-1] >= jumpCalm*w[i] || i+1 < len(w) && w[i+1] >= jumpCalm*w[i] {
+		return false
+	}
+	return m.Dist(k-1, min(m.Frames-1, k+2)) >= 0.5*m.Dist(k-1, k) && m.Dist(k-1, k) >= stepMove
+}
+
+// inkGoes says whether a moment from frame b to frame k (where it has
+// settled: a fade-out dims its region too, but on to nothing), where s
+// cells gained ink and gone cells lost it, is mostly something leaving: far
+// more cells lost their ink than gained it (leavingShare), unless the change
+// is mostly a region dimming (the backdrop of something opening over it: an
+// arrival) or brightening back (it closing: a leaving).
+func (m *Measure) inkGoes(b, k, s, gone int) bool {
+	switch m.dimmed(b, k) {
+	case -1:
+		return false
+	case 1:
+		return true
+	}
+	return float64(gone) > leavingShare*float64(s)
+}
+
+// dimmed says whether the picture's change from frame b to frame k is
+// mostly one region dimming (-1) or brightening back (1) with its detail
+// kept: over the pixels of the 80x45 frame changed by dimLevel or more (at
+// least dimArea of the frame), the two pictures follow each other
+// (correlation dimCorr or more) and one's spread is under dimRatio of the
+// other's, which has detail (a spread of dimDetail of its mean or more). A
+// dimming may pull toward black or toward grey (a veil): it is the detail
+// fading, not the mean falling. 0 otherwise.
+func (m *Measure) dimmed(b, k int) int {
+	if b < 0 || k >= m.Frames || len(m.fine) != m.Frames*fineBytes {
+		return 0
+	}
+	x, y := m.fine[b*fineBytes:(b+1)*fineBytes], m.fine[k*fineBytes:(k+1)*fineBytes]
+	var n, sx, sy, sxx, syy, sxy float64
+	for i := range fineBytes {
+		a, c := float64(x[i]), float64(y[i])
+		if math.Abs(a-c) < dimLevel {
+			continue
+		}
+		n++
+		sx, sy, sxx, syy, sxy = sx+a, sy+c, sxx+a*a, syy+c*c, sxy+a*c
+	}
+	if n < dimArea*fineBytes {
+		return 0
+	}
+	mx, my := sx/n, sy/n
+	vx, vy := sxx/n-mx*mx, syy/n-my*my
+	if vx <= 0 || vy <= 0 || (sxy/n-mx*my)/math.Sqrt(vx*vy) < dimCorr {
+		return 0
+	}
+	dx, dy := math.Sqrt(vx), math.Sqrt(vy)
+	switch {
+	case dx >= dimDetail*mx && dy < dimRatio*dx:
+		return -1
+	case dy >= dimDetail*my && dx < dimRatio*dy:
+		return 1
+	}
+	return 0
+}
+
+// faintOnset walks a rise's onset (frame e, its ink settling at k) back
+// over the frames where cell c's faint ink (see edgeMap) rose from the
+// frame before by a trace of its level at k, up to a stepTake (w frames)
+// and within the scene (from frame from): a caption's first frames fading
+// in show there before they count as edges.
+func (m *Measure) faintOnset(c, e, k, w, from int) int {
+	tr := max(onsetTrace, onsetShare*m.faint[k*edgeCells+c])
+	f := e
+	for f-2 >= max(from, e-w-1) && m.faint[(f-1)*edgeCells+c]-m.faint[(f-2)*edgeCells+c] > tr {
+		f--
+	}
+	return f
+}
+
+// goesFrom is the first frame a leaving at k starts to go. Its cells are
+// those whose ink went (by edgeStep, to under goneShare of it) from their
+// most over the stepTake and stepHold (w and h frames) before k, within
+// the scene (from frame from), to the stepHold from k: the frames the
+// leaving is measured over. Each starts going after the frame of that
+// window where its brightness (the 80x45 luma pixels it covers) was
+// farthest from where it ends, a stepHold on, once it has gone goesShare
+// of the way: a headline dimming shows there while its edges, still sharp,
+// hold. The leaving starts at the earliest goesEarliest of its cells (the
+// stepCells-th at least: one cell is noise).
+func (m *Measure) goesFrom(k, w, h, from int) int {
+	if k+h > m.Frames {
+		return k
+	}
+	l := w + h - 1
+	var starts []int
+	for c := range edgeCells {
+		top, at := float32(-1), k
+		for g := max(from, k-l); g <= k; g++ {
+			if v := m.edges[g*edgeCells+c]; v > top {
+				top, at = v, g
+			}
+		}
+		after := float32(0)
+		for g := k; g < k+h; g++ {
+			after = max(after, m.edges[g*edgeCells+c])
+		}
+		if top-after < edgeStep || after >= goneShare*top {
+			continue
+		}
+		level := func(g int) float32 { return m.edges[g*edgeCells+c] }
+		if len(m.fine) == m.Frames*fineBytes {
+			cx, cy := c%edgeCols, c/edgeCols
+			x0, x1 := cx*edgeCell*fineW/edgeW, min(fineW, ((cx+1)*edgeCell*fineW+edgeW-1)/edgeW)
+			y0, y1 := cy*edgeCell*fineH/edgeH, min(fineH, ((cy+1)*edgeCell*fineH+edgeH-1)/edgeH)
+			level = func(g int) float32 {
+				var s float32
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						s += float32(m.fine[g*fineBytes+y*fineW+x])
+					}
+				}
+				return s / float32((y1-y0)*(x1-x0)*255)
+			}
+		}
+		// From the frame of the window farthest from where it ends, on the
+		// side its edges' most was on: the ink at its fullest.
+		ref, end := level(at), level(min(m.Frames-1, k+h-1))
+		for g := max(from, k-l); g <= k; g++ {
+			if v := level(g); (v-end)*(ref-end) > 0 && math.Abs(float64(v-end)) > math.Abs(float64(ref-end)) {
+				ref, at = v, g
+			}
+		}
+		for g := at + 1; g <= k; g++ {
+			if d := level(g) - ref; d*(end-ref) > 0 && math.Abs(float64(d)) >= goesShare*math.Abs(float64(end-ref)) {
+				starts = append(starts, g)
+				break
+			}
+		}
+	}
+	if len(starts) < stepCells {
+		return k
+	}
+	slices.Sort(starts)
+	return starts[max(stepCells, int(goesEarliest*float64(len(starts))))-1]
 }
 
 // Changing is a stretch between sampled frames where something arrived on

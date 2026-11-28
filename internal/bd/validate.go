@@ -86,6 +86,28 @@ func Warnings(d Draft, r Rules) []Problem {
 	ws = append(ws, unmeasuredSizes(d)...)
 	ws = append(ws, uncitedArrivals(d, r)...)
 	ws = append(ws, coarseHook(d, r)...)
+	ws = append(ws, borrowTimes(d)...)
+	return ws
+}
+
+// filmTime finds a time on the film's clock in a sentence: seconds written
+// to 3 decimals (as the CLI prints them), after at, by, from, until or till,
+// in a range (2.5–6.5 s) or between two (between 2 and 3 s). A duration
+// ("about 1 s", "0.2 s apart", "within 0.6 s") is none.
+var filmTime = regexp.MustCompile(`(?i)\b\d+\.\d{3}\s*s\b|\b(?:at|by|from|until|till)\s+\d+(?:\.\d+)?\s*s\b|\b\d+(?:\.\d+)?\s*s?\s*(?:–|-|to)\s*\d+(?:\.\d+)?\s*s\b|\bbetween\s+\d+(?:\.\d+)?\s*s?\s+and\s+\d+(?:\.\d+)?\s*s\b`)
+
+// borrowTimes warns when a borrow idea names a film time: an idea says what
+// to copy and roughly how long it takes; the film's times belong to the
+// beats, and a loose one there fails the onset rules.
+func borrowTimes(d Draft) []Problem {
+	ws := []Problem{}
+	for i, x := range d.Breakdown.Borrow {
+		if m := filmTime.FindString(x.Idea); m != "" {
+			ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.borrow[%d].idea", i), Message: fmt.Sprintf(
+				"names a film time (%q): a borrow idea says what to copy and roughly how long it takes (\"hold the finished line about 1 s\", \"land the cards 0.2 s apart\"), not when it happens in this film. "+
+					"Describe the duration instead and leave the film's times to the beats.", m)})
+		}
+	}
 	return ws
 }
 
