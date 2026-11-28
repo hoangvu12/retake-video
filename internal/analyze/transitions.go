@@ -100,12 +100,16 @@ type change struct {
 
 // camSpan is a camera move a scene change measured: move (a Move* value,
 // "" for none) over analysis frames [a, e), the step skip (-1: none) left
-// out of its amount, and a note for its camera row.
+// out of its amount, a note for its camera row, and for a push or pull the
+// factor the scene table gives it (see scaleOf; 0 for none), over the span
+// its evidence names; amount, when over 0, is how far it goes as a
+// CameraMove's Amount (a move running on past a scene change's span).
 type camSpan struct {
 	move   string
 	a, e   int
 	skip   int
 	note   string
+	factor float64
 	amount float64
 }
 
@@ -169,12 +173,19 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 	mv := m.motionOf(a, e, -1)
 	if k := m.loneJump(a, e); k >= 0 && k+1-prev >= minLen {
 		inner := m.motionOf(a, e, k)
+		if inner.scale() >= innerScale {
+			inner.factor, _ = m.scaleOf(a, e, k, nil)
+		}
 		b.frame, b.hard = k+1, true
 		ch := change{KindCut, k + 1, 0.85, fmt.Sprintf("a one-frame change at %s s (%.0f%% of the frame) inside %s over %s–%s s",
 			m.secs(k+1), 100*m.Cover[k], inner.describe(), m.secs(a+1), m.secs(e)), -1, camSpan{}}
 		if mv := inner.cameraMove(); mv != "" {
-			ch.cam = camSpan{move: mv, a: a + 1, e: e, skip: k, amount: inner.amount(mv),
+			ch.cam = camSpan{move: mv, a: a + 1, e: e, skip: k,
 				note: fmt.Sprintf("the move the cut at %s s sits inside, as the scene table measures", m.secs(k+1))}
+			if scaleMove(mv) && inner.factor > 0 {
+				ch.cam.factor = inner.factor
+				ch.cam.note += fmt.Sprintf(": the picture %s over %s–%s s", scaleWords(inner.factor), m.secs(a+1), m.secs(e))
+			}
 		}
 		return ch
 	}
@@ -182,6 +193,7 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 	mid := (from + e) / 2
 	switch {
 	case mv.scale() >= pushScale && mv.agree >= scaleAgree && mv.explained >= moveExplains:
+		mv.factor, _ = m.scaleOf(a, e, -1, nil)
 		kind := KindPush
 		if mv.logS > 0 {
 			kind = KindPull
@@ -252,7 +264,10 @@ func round2(x float64) float64 { return math.Round(x*100) / 100 }
 // moveFacts is the camera's move over a stretch of frames, its steps
 // chained (see Step).
 type moveFacts struct {
-	logS      float64 // the steps' log scales summed: > 0 the picture shrinks
+	logS float64 // the steps' log scales summed: > 0 the picture shrinks
+	// factor is how the picture scales by the chain of fine fits (see
+	// scaleOf), 0 when not measured: what scaling reports when set.
+	factor    float64
 	agree     float64 // of the steps that scale at all, the share scaling as logS does
 	sx, sy    float64 // the steps' shifts summed, 32x18 px: > 0 the picture moves left, up
 	path      float64 // the steps' shift lengths summed
@@ -264,12 +279,16 @@ func (f moveFacts) shift() float64    { return math.Hypot(f.sx, f.sy) }
 func (f moveFacts) straight() float64 { return f.shift() / max(f.path, 1e-9) }
 
 // scaling says how the picture scales: "grows 2.71x (a push-in)", by the
-// whole frame's fit.
+// whole frame's fit (its factor when measured and going the same way).
 func (f moveFacts) scaling() string {
-	if f.logS > 0 {
-		return fmt.Sprintf("shrinks to %.2fx (a pull-back)", math.Exp(-f.logS))
+	s := math.Exp(-f.logS)
+	if f.factor > 0 && (f.factor > 1) == (s > 1) {
+		s = f.factor
 	}
-	return fmt.Sprintf("grows %.2fx (a push-in)", math.Exp(-f.logS))
+	if f.logS > 0 {
+		return fmt.Sprintf("shrinks to %.2fx (a pull-back)", s)
+	}
+	return fmt.Sprintf("grows %.2fx (a push-in)", s)
 }
 
 // direction is the way the picture moves on screen.
@@ -289,8 +308,17 @@ func (f moveFacts) direction() string {
 // intoNext is the camera move cam over a transition of kind into the next
 // scene, frames [from, e), with mv its whole-frame move.
 func (m *Measure) intoNext(cam, kind string, from, e int, mv moveFacts) camSpan {
-	return camSpan{move: cam, a: from, e: e, skip: -1, amount: mv.amount(cam),
+	c := camSpan{move: cam, a: from, e: e, skip: -1,
 		note: fmt.Sprintf("the %s into the next scene, as the scene table measures", kind)}
+	if scaleMove(cam) {
+		// The factor the scene table's evidence gives (see scaling).
+		c.factor = math.Exp(-mv.logS)
+		if mv.factor > 0 && (mv.factor > 1) == (c.factor > 1) {
+			c.factor = mv.factor
+		}
+		c.note += fmt.Sprintf(": the picture %s over %s–%s s", scaleWords(c.factor), m.secs(from), m.secs(e))
+	}
+	return c
 }
 
 // slideMove is the camera move that makes the picture move dir on screen.

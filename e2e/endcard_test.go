@@ -14,9 +14,12 @@ type endCardOut struct {
 	Still        float64 `json:"still"`
 	StartSampled bool    `json:"startSampled"`
 	ScaleIn      *struct {
-		From  float64 `json:"from"`
-		To    float64 `json:"to"`
-		Scale float64 `json:"scale"`
+		From    float64 `json:"from"`
+		To      float64 `json:"to"`
+		Scale   float64 `json:"scale"`
+		By      string  `json:"by"`
+		FromBox *boxOut `json:"fromBox"`
+		ToBox   *boxOut `json:"toBox"`
 	} `json:"scaleIn"`
 }
 

@@ -42,6 +42,7 @@ type cameraOut struct {
 	To     float64 `json:"to"`
 	Move   string  `json:"move"`
 	Amount float64 `json:"amount"`
+	Factor float64 `json:"factor"`
 	Note   string  `json:"note"`
 }
 
@@ -479,7 +480,11 @@ func TestPrepareAndTheTaskFileListTheCamerasMotion(t *testing.T) {
 		t.Fatalf("task file lacks the camera table:\n%s", task)
 	}
 	for _, c := range cam {
-		if row := fmt.Sprintf("| 1 | %.3f | %.3f | %s | %.1f |", c.From, c.To, c.Move, c.Amount); !strings.Contains(task, row) {
+		size := fmt.Sprintf("%.1f", c.Amount)
+		if c.Factor > 0 { // a push or pull: its factor
+			size = fmt.Sprintf("%.2f×", c.Factor)
+		}
+		if row := fmt.Sprintf("| 1 | %.3f | %.3f | %s | %s |", c.From, c.To, c.Move, size); !strings.Contains(task, row) {
 			t.Errorf("task file lacks the camera row %q", row)
 		}
 	}

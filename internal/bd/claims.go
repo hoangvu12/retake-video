@@ -385,11 +385,11 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	var moves strings.Builder
 	for _, s := range c.Scenes {
 		for _, m := range s.Camera {
-			fmt.Fprintf(&moves, "| %d | %s | %s | %s | %.1f | %s |\n", s.Index, secs(m.From), secs(m.To), m.Move, m.Amount, m.Note)
+			fmt.Fprintf(&moves, "| %d | %s | %s | %s | %s | %s |\n", s.Index, secs(m.From), secs(m.To), m.Move, m.Size(), m.Note)
 		}
 	}
 	if moves.Len() > 0 {
-		p("\nCamera (a pan, tilt, push or pull only when the whole frame moves; `layer` when part holds still while the rest moves; `unclear` when fades or new graphics drive the change):\n\n")
+		p("\nCamera (a pan, tilt, push or pull only when the whole frame moves; `layer` when part holds still while the rest moves; `unclear` when fades or new graphics drive the change; a push or pull's amount is its factor, 2.20× growing, 0.75× shrinking):\n\n")
 		p("| scene | from | to | camera | amount | note |\n|---|---|---|---|---|---|\n")
 		b.WriteString(moves.String())
 	}

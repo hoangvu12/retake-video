@@ -60,6 +60,55 @@ var (
 			"[m][e]concat=n=2:v=1:a=0[v]",
 		audio: steady(6),
 	}
+	// FilmLogoSpin: the moving pattern, cut at 2 s to a plain white card
+	// where a grey mark (a ring around three spokes) grows from 16 to 28 px
+	// high (8.9 to 15.6 % of the frame, 1.75x) while it turns 30 degrees,
+	// over 2.0-2.6 s, slowing as it lands, then holds to the end at 5 s (as
+	// Codex's logo growing 1.8x, turning as it grows, before it holds at
+	// 62.8 s). The scale-in is the mark's own growth.
+	FilmLogoSpin = Film{
+		Name: "logo-spin", Duration: 5, FPS: 25, HasAudio: true,
+		Cuts: []float64{2},
+		video: src(moving, 2) + "[m];" + src(white, 3) + "[c];" +
+			"color=c=white:s=100x100:r=25:d=3,format=gray" +
+			",geq=lum='if(lt(abs(hypot(X-50,Y-50)-41),7),70,if(lt(hypot(X-50,Y-50),34)*lt(abs(sin(3*(atan2(Y-50,X-50)-0.5236*(1-pow(1-clip(T/0.6,0,1),2))))),0.3),70,255))'" +
+			",format=yuv420p,scale=w='2*trunc(8*(1+0.75*(1-pow(1-clip(t/0.6,0,1),2))))':h=-2:eval=frame[l];" +
+			"[c][l]overlay=x='160-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1[e];" +
+			"[m][e]concat=n=2:v=1:a=0[v]",
+		audio: steady(5),
+	}
+	// FilmSlideOn: still bars slide up out of the frame over a white card
+	// with a dark bar near its foot (a phone's text field), which rises
+	// behind them, fills the frame at 3.3 s and keeps rising, slowing, 40 px
+	// more by 3.9 s (as Codex's phone sliding up at 6.07-6.50 s and rising
+	// 12 % more by 6.9 s). The new picture has settled at 3.36 s, where the
+	// fast rise has given way to the slow one: the slide's move runs on past
+	// the scene table's span.
+	FilmSlideOn = Film{
+		Name: "slide-on", Duration: 6, FPS: 25, HasAudio: true,
+		Slides: []Span{{3, 3.36}},
+		video: src(bars, 6) + "[b];" +
+			"color=c=0x7050c0:s=320x240:r=25:d=6,drawbox=x=40:y=0:w=240:h=232:color=0xf4f4f4:t=fill" +
+			",drawbox=x=60:y=170:w=200:h=40:color=0x303030:t=fill" +
+			",drawtext=fontfile=" + fontFile + ":text='Dani needs':fontsize=16:fontcolor=white:x=72:y=180[p];" +
+			"[b][p]vstack=inputs=2,crop=320:180:0:'180*clip((t-3)/0.3,0,1)+40*(1-pow(1-clip((t-3.3)/0.6,0,1),2))'[v]",
+		audio: steady(6),
+	}
+	// FilmPushSubject: the camera pushes slowly into the wall of cards (1.5x
+	// over 0.5-3.0 s) while a card at the centre of the frame (a frame of the
+	// test pattern) grows from 40 to 120 px wide (3x), flying at the lens
+	// (as Stampede's rocket stage growing 5.4x while the frame grows about
+	// 3x at 20.8-21.8 s). The push is the frame's, with its factor; the card
+	// grows faster.
+	FilmPushSubject = Film{
+		Name: "push-subject", Duration: 4, FPS: 25, HasAudio: true,
+		Moves: []Span{{0.5, 3}},
+		video: wall("p", 100) + ",zoompan=d=1:s=320x180:fps=25:z='1.2+0.6*" + ease(0.5, 3) + "'" +
+			":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'[w];" +
+			"testsrc=s=160x120:r=25:d=4,scale=w='2*trunc(20*(1+2*" + easeT(0.5, 3) + "))':h=-2:eval=frame[c];" +
+			"[w][c]overlay=x='160-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1,trim=duration=4[v]",
+		audio: steady(4),
+	}
 	// FilmTypingDip: a light card where a grey line types on, a letter
 	// every 0.1 s from 0.3 s, and keeps typing as the card fades out to its
 	// plain ground over 3.0-3.5 s (its last frames a washed-out veil), the

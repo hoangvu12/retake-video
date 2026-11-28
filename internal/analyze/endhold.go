@@ -3,6 +3,8 @@ package analyze
 import (
 	"math"
 	"slices"
+
+	"github.com/hoangvu12/retake-video/internal/ff"
 )
 
 // EndHoldSeconds is how long the film's last picture must hold to read as
@@ -39,11 +41,122 @@ type EndHold struct {
 }
 
 // ScaleIn is the picture growing or shrinking (Scale, 1.8 for 1.8x; 1 when
-// it only moves into place) from From to To seconds, where it holds.
+// it only moves into place) from From to To seconds, where it holds. By
+// says what Scale measures: "content", the box of what stands out from a
+// plain ground (FromBox at From, ToBox at To; see contentBox), or "frame",
+// the whole frame's fit.
 type ScaleIn struct {
-	From  float64 `json:"from"`
-	To    float64 `json:"to"`
-	Scale float64 `json:"scale"`
+	From    float64 `json:"from"`
+	To      float64 `json:"to"`
+	Scale   float64 `json:"scale"`
+	By      string  `json:"by"`
+	FromBox *Box    `json:"fromBox,omitempty"`
+	ToBox   *Box    `json:"toBox,omitempty"`
+}
+
+// Box is a rectangle of the frame: X and W in % of its width, Y and H in %
+// of its height.
+type Box struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
+
+// On a plain ground the scale-in is the growth of what stands out from it
+// (a logo, a wordmark), not the whole frame's fit, which a mark turning or
+// changing shape as it grows reads short. The ground is plain when
+// groundPlain of the pixels within groundRing px of the edge of a stillW x
+// stillH still lie within groundTol (on every channel) of their median; a
+// pixel stands out when it differs from that by over contentTol on some
+// channel, and the box spans the rows and columns with contentMin such
+// pixels, clear of that edge. The scale is the geometric mean of the box's
+// growth in width and in height. Measured on Codex: its logo grows from
+// 8.3 x 8.9 % to 14.5 x 15.3 % of the frame (1.73x; by eye 8.15 x 8.6 % to
+// 14.44 x 15.4 %, 1.8x) over 62.43-62.83 s, the whole frame's fit 1.46x.
+const (
+	groundRing  = 4
+	groundTol   = 16.0
+	groundPlain = 0.95
+	contentTol  = 48.0
+	contentMin  = 2
+)
+
+// contentBox is the box of what stands out from the plain ground of
+// analysis frame k (see the comment above); ok is false when the ground
+// isn't plain, nothing stands out, or the still can't be read.
+func (m *Measure) contentBox(k int) (Box, bool) {
+	if m.src == "" {
+		return Box{}, false
+	}
+	px, err := ff.Frame(m.src, m.SourceFPS(), m.SourceFrameOf(m.clamp(k)), stillW, stillH)
+	if err != nil || len(px) < 3*stillW*stillH {
+		return Box{}, false
+	}
+	ring := func(x, y int) bool {
+		return x < groundRing || y < groundRing || x >= stillW-groundRing || y >= stillH-groundRing
+	}
+	var chans [3][]float64
+	for y := range stillH {
+		for x := range stillW {
+			if ring(x, y) {
+				for c := range 3 {
+					chans[c] = append(chans[c], float64(px[3*(y*stillW+x)+c]))
+				}
+			}
+		}
+	}
+	var ground [3]float64
+	for c := range 3 {
+		ground[c] = median(chans[c])
+	}
+	off := func(p int) float64 {
+		d := 0.0
+		for c := range 3 {
+			d = max(d, math.Abs(float64(px[3*p+c])-ground[c]))
+		}
+		return d
+	}
+	plain, n := 0, 0
+	rows, cols := make([]int, stillH), make([]int, stillW)
+	for y := range stillH {
+		for x := range stillW {
+			d := off(y*stillW + x)
+			if ring(x, y) {
+				n++
+				if d <= groundTol {
+					plain++
+				}
+			}
+			if d > contentTol {
+				rows[y]++
+				cols[x]++
+			}
+		}
+	}
+	if float64(plain) < groundPlain*float64(n) {
+		return Box{}, false
+	}
+	span := func(v []int) (int, int) {
+		lo, hi := -1, -1
+		for i, c := range v {
+			if c >= contentMin {
+				if lo < 0 {
+					lo = i
+				}
+				hi = i
+			}
+		}
+		return lo, hi
+	}
+	x0, x1 := span(cols)
+	y0, y1 := span(rows)
+	if x0 < groundRing || y0 < groundRing || x1 >= stillW-groundRing || y1 >= stillH-groundRing {
+		return Box{}, false
+	}
+	r1 := func(v float64) float64 { return math.Round(v*10) / 10 }
+	return Box{X: r1(100 * float64(x0) / stillW), Y: r1(100 * float64(y0) / stillH),
+		W: r1(100 * float64(x1-x0+1) / stillW), H: r1(100 * float64(y1-y0+1) / stillH)}, true
 }
 
 // The candidate starts where the picture stops changing: a held run whose
@@ -157,7 +270,13 @@ func (m *Measure) EndCard(scenes []Scene) (EndHold, bool) {
 						// It never holds long enough once settled.
 						return EndHold{}, false
 					}
-					out.ScaleIn = &ScaleIn{From: out.From, To: round3(float64(f) / m.FPS), Scale: math.Round(100/t.s) / 100}
+					out.ScaleIn = &ScaleIn{From: out.From, To: round3(float64(f) / m.FPS), Scale: math.Round(100/t.s) / 100, By: "frame"}
+					if b0, ok := m.contentBox(lo); ok && b0.W > 0 && b0.H > 0 {
+						if b1, ok := m.contentBox(f); ok {
+							c := out.ScaleIn
+							c.Scale, c.By, c.FromBox, c.ToBox = math.Round(100*math.Sqrt(b1.W/b0.W*b1.H/b0.H))/100, "content", &b0, &b1
+						}
+					}
 					out.From = out.ScaleIn.To
 				}
 				return out, true

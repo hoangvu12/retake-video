@@ -198,10 +198,14 @@ const (
 )
 
 // runCheck is a layer row's stretch judged again (see the comment above).
+// For a push or pull on the part that holds, scaled are the boxes of the
+// part that scales and note says what holds (the row's note says how far,
+// see scaleRow); nil otherwise.
 type runCheck struct {
 	move   string
 	amount float64
 	note   string
+	scaled []box
 }
 
 // chain is a part's fitted move over a stretch: each step's move (frame
@@ -410,7 +414,7 @@ func sharpDiff(a, b []float64, x0, y0 int) float64 {
 // row's note, kept when it stays a layer.
 func (m *Measure) checkLayer(lo, hi int, held [tilesX * tilesY]bool, note string) runCheck {
 	if hi <= lo {
-		return runCheck{MoveLayer, 0, note}
+		return runCheck{MoveLayer, 0, note, nil}
 	}
 	a, b := m.fineFrame(lo), m.fineFrame(hi)
 	var textured, moving []box
@@ -431,18 +435,19 @@ func (m *Measure) checkLayer(lo, hi int, held [tilesX * tilesY]bool, note string
 		far := travel(mv.total, moving)
 		if shown != holdNot {
 			if far < layerTravel {
-				return runCheck{MoveHold, 0, "the parts that seem to move travel under 2% of the frame: no move"}
+				return runCheck{MoveHold, 0, "the parts that seem to move travel under 2% of the frame: no move", nil}
 			}
 			f := 1 / mv.total.s
 			switch {
 			case f >= layerZoom || f <= 1/layerZoom:
 				// Most of the frame scaling about a part that holds: a push or
 				// pull on it.
-				move, way := MovePushIn, "grows"
+				// Its factor and note come with the row's (see scaleRow).
+				move := MovePushIn
 				if f < 1 {
-					move, way = MovePullOut, "shrinks"
+					move = MovePullOut
 				}
-				return runCheck{move, (max(f, 1/f) - 1) * 100, fmt.Sprintf("%s: the rest %s %.2fx, a %s on it", holdsPart(note), way, f, move)}
+				return runCheck{move, scaleAmount(f), holdsPart(note), moving}
 			case f >= fineScaled || f <= 1/fineScaled:
 				note += fmt.Sprintf(", its scale changing %.2fx", f)
 			}
@@ -451,20 +456,20 @@ func (m *Measure) checkLayer(lo, hi int, held [tilesX * tilesY]bool, note string
 			if i := strings.Index(note, " while the rest moves "); i >= 0 {
 				note = note[:i] + " while the rest moves " + way + note[strings.Index(note[i+len(" while the rest moves "):]+",", ",")+i+len(" while the rest moves "):]
 			}
-			return runCheck{MoveLayer, far, note}
+			return runCheck{MoveLayer, far, note, nil}
 		}
 	}
 	whole := m.partFit(lo, hi, textured)
 	switch {
 	case len(textured) == 0:
-		return runCheck{MoveUnclear, 0, "no part with detail to follow"}
+		return runCheck{MoveUnclear, 0, "no part with detail to follow", nil}
 	case whole.explained < cameraExplains:
-		return runCheck{MoveUnclear, 0, "no part holds still and no whole-frame move explains the change"}
+		return runCheck{MoveUnclear, 0, "no part holds still and no whole-frame move explains the change", nil}
 	case travel(whole.total, textured) < layerTravel:
-		return runCheck{MoveHold, 0, "no part holds still and the picture drifts under 2% of the frame: no move"}
+		return runCheck{MoveHold, 0, "no part holds still and the picture drifts under 2% of the frame: no move", nil}
 	}
 	mv, amount := wholeMove(whole.total)
-	return runCheck{mv, amount, "no part holds still: the whole frame moves, by its fit step by step"}
+	return runCheck{mv, amount, "no part holds still: the whole frame moves, by its fit step by step", nil}
 }
 
 // holdsPart is the part of a layer row's note saying what holds ("the top

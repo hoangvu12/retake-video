@@ -59,8 +59,14 @@ import (
 // stretch making that move, with a note saying so: a pull-out for a pull, a
 // pan or tilt for a slide or a whip (the way the picture goes; unclear for
 // a whip too blurred to tell), a layer move for part of the frame scaling.
-// Its amount is the whole frame's move over those frames. A short stretch
-// beside it making the same move joins it. The frames of a dissolve or
+// Its amount is the whole frame's move over those frames; a push or pull's
+// is the factor the scene table's evidence gives (see scaleOf), over the
+// same span. A short stretch beside it making the same move joins it,
+// except a push or pull's, which keeps its span. A move that keeps going
+// past the span (see keepsGoing) is a row of that move after it, its note
+// saying so, taking its frames from the rows there (see runOn). Every
+// push-in or pull-out row gives one factor, its fastest-growing part's too
+// when the subject grows faster than the frame. The frames of a dissolve or
 // crossfade into the next scene are one stretch, unclear, saying so: no
 // camera move is read through a fade.
 //
@@ -129,14 +135,28 @@ const (
 // shrinks, its parts' travel) in % of the frame's width, for a hold or an
 // unclear stretch 0 (and for a layer move taken from a scene change).
 // Note says, for a layer move, which parts of the frame hold still and how
-// the rest moves, for an unclear stretch why, and for a stretch taken from
-// a scene change's measured move that it is.
+// the rest moves, for an unclear stretch why, for a stretch taken from a
+// scene change's measured move that it is, and for a push-in or pull-out
+// its factor ("grows 2.20×") and, when the subject scales faster than the
+// frame, its fastest-scaling part's (see scaleOf). Factor is a push-in or
+// pull-out's factor (2.2 grows 2.2x, 0.75 shrinks to 0.75x), 0 for any
+// other move; Amount is kept with it for older readers.
 type CameraMove struct {
 	From   float64 `json:"from"`
 	To     float64 `json:"to"`
 	Move   string  `json:"move"`
 	Amount float64 `json:"amount"`
+	Factor float64 `json:"factor,omitempty"`
 	Note   string  `json:"note,omitempty"`
+}
+
+// Size is how far the move went, as the tables print it: a push-in or
+// pull-out's factor ("2.20×", "0.75×"), any other move's amount ("12.3").
+func (c CameraMove) Size() string {
+	if c.Factor > 0 {
+		return fmt.Sprintf("%.2f×", c.Factor)
+	}
+	return fmt.Sprintf("%.1f", c.Amount)
 }
 
 // Step judgements, see the comment at the top.
@@ -203,6 +223,32 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 			if next.Kind == KindPush || next.Kind == KindPull {
 				zoom = c.a
 			}
+		}
+	}
+	// A move a scene change measured that runs on past its span (see
+	// keepsGoing) is a row of that move as far as it goes: the move into
+	// this scene past the scene's start, the move a cut sits inside past
+	// its end. It takes its frames from the rows after the span once they
+	// are judged (see runOn).
+	var goes *camSpan
+	if c := s.cam; c.move != "" && c.move != MoveLayer && c.move != MoveUnclear && e > a {
+		start := a
+		if c.e > a {
+			start = min(c.e, e)
+		}
+		limit := min(e, fade)
+		for _, f := range forced {
+			if f.a >= start {
+				limit = min(limit, f.a)
+			}
+		}
+		if end, travel := m.keepsGoing(start, limit, c.move); end > start {
+			what := fmt.Sprintf("the %s into this scene", s.Kind)
+			if s.Kind == KindCut {
+				what = fmt.Sprintf("the move the cut at %s s sits inside", m.secs(a))
+			}
+			goes = &camSpan{move: c.move, a: start, e: end, skip: -1, amount: travel,
+				note: fmt.Sprintf("%s keeps going past %s s, where the scene table's span ends", what, m.secs(start))}
 		}
 	}
 	if e <= a {
@@ -288,11 +334,20 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 	minRun := int(math.Round(cameraMinRun * fps))
 	var runs []camRun
 	pos, before := 0, ""
+	// A push or pull a scene change measured keeps its own span: a stretch
+	// beside it making the same move doesn't join it (the scene table's
+	// span and factor are the row's).
+	own := func(c *camSpan) string {
+		if scaleMove(c.move) {
+			return ""
+		}
+		return c.move
+	}
 	for k := range forced {
 		c := &forced[k]
-		runs = append(runs, labelRuns(labels, pos, c.a-a, minRun, before, c.move)...)
+		runs = append(runs, labelRuns(labels, pos, c.a-a, minRun, before, own(c))...)
 		runs = append(runs, camRun{lo: c.a - a, hi: c.e - a, move: c.move, span: c})
-		pos, before = c.e-a, c.move
+		pos, before = c.e-a, own(c)
 	}
 	runs = append(runs, labelRuns(labels, pos, e-a, minRun, before, "")...)
 	// A camera move under a part that keeps holding still is a layer move.
@@ -335,7 +390,7 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		if r.hi-to < minRun {
 			to = r.hi
 		}
-		note := &runCheck{MoveUnclear, 0, "something appears or changes on a held picture (text typing on, a mark drawing on): no camera move"}
+		note := &runCheck{MoveUnclear, 0, "something appears or changes on a held picture (text typing on, a mark drawing on): no camera move", nil}
 		var parts []camRun
 		if from > r.lo {
 			parts = append(parts, camRun{lo: r.lo, hi: from, move: MoveHold, check: r.check, checkLo: r.lo, checkHi: from})
@@ -346,6 +401,9 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		}
 		runs = slices.Replace(runs, i, i+1, parts...)
 		i += len(parts) - 1
+	}
+	if goes != nil {
+		runs = runOn(runs, goes, a, minRun)
 	}
 	runs = joinRuns(runs, minRun)
 	out := make([]CameraMove, len(runs))
@@ -372,7 +430,10 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 		case r.span != nil:
 			// A measured move: how far the picture goes over its frames.
 			note = r.span.note
-			if r.move != MoveLayer && r.move != MoveUnclear {
+			switch {
+			case r.span.amount > 0 && r.lo == r.span.a-a && r.hi == r.span.e-a:
+				amount = r.span.amount
+			case r.move != MoveLayer && r.move != MoveUnclear:
 				amount = m.motionOf(a+r.lo, a+r.hi, r.span.skip).amount(r.move)
 			}
 		case r.move == MovePanLeft, r.move == MovePanRight:
@@ -391,11 +452,108 @@ func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
 			r.move = MoveUnclear
 			note = "no step of the camera could be read here"
 		}
-		out[i] = CameraMove{From: sec3(float64(a+r.lo) / fps), To: sec3(float64(a+r.hi) / fps), Move: r.move, Amount: math.Round(amount*10) / 10, Note: note}
+		factor := 0.0
+		if scaleMove(r.move) {
+			factor, amount, note = m.scaleRow(a+r.lo, a+r.hi, r, amount, note)
+		}
+		out[i] = CameraMove{From: sec3(float64(a+r.lo) / fps), To: sec3(float64(a+r.hi) / fps), Move: r.move,
+			Amount: math.Round(amount*10) / 10, Factor: math.Round(factor*100) / 100, Note: note}
 	}
 	out[0].From = sec3(s.Start)
 	out[len(out)-1].To = sec3(s.End)
 	return out
+}
+
+// runOn gives g, a move running on past the span a scene change measured
+// (frames from the scene's first, a), a run of its own over its frames,
+// taken from the runs there, which were judged over their whole stretch
+// and keep that judgement over what is left of them; what is left under
+// minRun frames joins the run after it (or g's when there is none to join).
+// A run there already making g's move stays as it is.
+func runOn(runs []camRun, g *camSpan, a, minRun int) []camRun {
+	lo, hi := g.a-a, g.e-a
+	i := slices.IndexFunc(runs, func(r camRun) bool { return r.hi > lo })
+	if i < 0 || runs[i].move == g.move {
+		return runs
+	}
+	var out []camRun
+	out = append(out, runs[:i]...)
+	if r := runs[i]; r.lo < lo {
+		r.hi = lo
+		out = append(out, r)
+	}
+	gr := camRun{lo: lo, hi: hi, move: g.move, span: g}
+	j := i
+	for j < len(runs) && runs[j].lo < hi && runs[j].span == nil {
+		j++
+	}
+	var rest []camRun
+	if j > i && runs[j-1].hi > hi {
+		r := runs[j-1]
+		r.lo = hi
+		rest = append(rest, r)
+	}
+	if len(rest) > 0 && rest[0].hi-rest[0].lo < minRun {
+		if j < len(runs) && runs[j].span == nil {
+			runs[j].lo = rest[0].lo
+		} else {
+			gr.hi = rest[0].hi
+		}
+		rest = nil
+	}
+	out = append(out, gr)
+	out = append(out, rest...)
+	return append(out, runs[j:]...)
+}
+
+// scaleRow is a push-in or pull-out row's factor over analysis frames [lo,
+// hi), its amount and note (amount and note as worked out so far): the
+// scene table's factor for a push or pull it measured (its note already
+// says it), the factor of a layer row judged a push or pull on the part
+// that holds (see checkLayer) over the stretch it was judged on, else the
+// chain of fine fits (see scaleOf) of the part that scales or of the whole
+// frame; and, when the subject grows faster than the frame, its
+// fastest-growing part. A fit that goes the other way keeps the steps'
+// amount. Measured on Codex: its phone grows 1.85x at 3.8-4.7 s and
+// shrinks to 0.76x at 51.7-52.7 s by the part's fit (by eye 1.85x and
+// 0.78x), 1.89x and 0.89x by the chain.
+func (m *Measure) scaleRow(lo, hi int, r camRun, amount float64, note string) (float64, float64, string) {
+	var boxes []box
+	skip := -1
+	if r.span != nil {
+		skip = r.span.skip
+	}
+	if r.check != nil && r.check.scaled != nil {
+		boxes = r.check.scaled
+	}
+	f, part := m.scaleOf(lo, hi, skip, boxes)
+	if r.span != nil && r.span.factor > 0 {
+		return r.span.factor, scaleAmount(r.span.factor), note + partWords(f, part)
+	}
+	if r.check != nil && r.check.scaled != nil && r.lo == r.checkLo && r.hi == r.checkHi {
+		// The part's own fit over the stretch it was judged on (see
+		// checkLayer) holds its factor better than a chain of slight steps.
+		f = 1 + r.check.amount/100
+		if r.move == MovePullOut {
+			f = 1 / f
+		}
+	}
+	if (f > 1) != (r.move == MovePushIn) || math.Abs(math.Log(f)) < settleScale {
+		f = 1 + amount/100
+		if r.move == MovePullOut {
+			f = 1 / f
+		}
+		part = f
+	}
+	switch {
+	case r.check != nil && r.check.scaled != nil:
+		note = fmt.Sprintf("%s: the rest %s, a %s on it", r.check.note, scaleWords(f), r.move)
+	case note == "":
+		note = "the frame " + scaleWords(f) + ", by its fit from frame to frame"
+	default:
+		note += ": the frame " + scaleWords(f)
+	}
+	return f, scaleAmount(f), note + partWords(f, part)
 }
 
 // camRun is a stretch of a scene's frames [lo, hi) (from its start) with
@@ -448,20 +606,38 @@ func labelRuns(labels []string, from, to, minRun int, before, after string) []ca
 }
 
 // apartNotes says whether runs x and y, of one move, say different things:
-// one a scene change's measured move (a dissolve), the other judged again.
+// one a scene change's measured move (a dissolve), the other judged again,
+// two different measured moves (a slide and its running on), or either a
+// measured push or pull (it keeps its own span) and the other not that one.
 func apartNotes(x, y camRun) bool {
-	return x.span != nil && y.check != nil || x.check != nil && y.span != nil
+	return x.span != nil && y.check != nil || x.check != nil && y.span != nil ||
+		x.span != y.span && (scaleSpan(x) || scaleSpan(y) || x.span != nil && y.span != nil)
 }
+
+// scaleMove says whether move is a push-in or pull-out.
+func scaleMove(move string) bool { return move == MovePushIn || move == MovePullOut }
+
+// scaleSpan says whether r is a push or pull a scene change measured.
+func scaleSpan(r camRun) bool { return r.span != nil && scaleMove(r.span.move) }
 
 // joinRuns joins neighbouring runs of one move (unless apartNotes), and joins a run of no
 // measured move, under minRun frames, that is all there is between measured
 // moves (or a measured move and the scene's edge) to the measured move
-// beside it.
+// beside it (not to a push or pull, which keeps its span, when the other
+// side has a move to join).
 func joinRuns(runs []camRun, minRun int) []camRun {
 	for i := 0; i < len(runs); i++ {
 		r := runs[i]
 		short := len(runs) > 1 && r.span == nil && r.hi-r.lo < minRun &&
 			(i == 0 || runs[i-1].span != nil) && (i+1 == len(runs) || runs[i+1].span != nil)
+		if short && i > 0 && scaleSpan(runs[i-1]) && i+1 < len(runs) && !scaleSpan(runs[i+1]) {
+			// Into the move after it instead.
+			runs[i+1].lo = r.lo
+			runs = slices.Delete(runs, i, i+1)
+			i--
+			continue
+		}
+		short = short && !(i > 0 && scaleSpan(runs[i-1]) || i == 0 && i+1 < len(runs) && scaleSpan(runs[i+1]))
 		switch {
 		case i > 0 && (runs[i-1].move == r.move && !apartNotes(runs[i-1], r) || short):
 			runs[i-1].hi = r.hi

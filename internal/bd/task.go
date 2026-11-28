@@ -391,15 +391,15 @@ func (t Task) Markdown() string {
 	p("The camera's motion over each scene, measured region by region: hold, pan-left, pan-right, tilt-up, tilt-down, push-in, pull-out or drift (moving several ways at once) only when the whole frame moves; ")
 	p("layer when part of the frame moves while a large part holds still (cards sliding under a fixed headline, a thread scrolling in a still phone), its `note` saying what holds and how the rest moves; ")
 	p("unclear when the picture changes in ways no move explains (a fade, graphics appearing, things changing shape). ")
-	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out its change of scale in %% (25 is 1.25×), for a drift or a layer move its shift in %% of the width. ")
+	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out the factor the picture scales by (2.20× grows it, 0.75× shrinks it; the note says when a part, the subject, scales more than the frame), for a drift or a layer move its shift in %% of the width. ")
 	p("Camera motion comes from this table and the Scenes table, never from the stills alone:\n\n")
-	p("- A push-in or pull-out row, a row whose note says \"as the scene table measures\", or a `push`, `pull` or `scale` scene change is measured: describe it as measured, a push or pull with its factor (an `amount` of 117 is about 2.2×; a scale change's evidence names its own); you needn't size its subject with `look`.\n")
+	p("- A push-in or pull-out row, a row whose note says \"as the scene table measures\", or a `push`, `pull` or `scale` scene change is measured: describe it as measured, a push or pull with its factor as the table gives it (a scale change's evidence names its own); when the note gives the fastest-scaling part's factor too, give both or call the frame's factor a lower bound for the subject; you needn't size its subject with `look`.\n")
 	p("- A `layer`, pan or tilt row is stated only after you check it with `look` at its `from` and at its `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and for a layer one around the part that should hold, whose box stays within about 0.5 %%. If either end doesn't bear it out, leave the row out of the draft and name it, with its times, in `uncertainty`. A layer is no camera move: describe what moves and what holds, never a pan, tilt or zoom.\n")
 	p("- At an unclear row claim no camera move; describe what changes.\n\n")
 	p("| scene | from | to | camera | amount | note |\n|---|---|---|---|---|---|\n")
 	for _, s := range t.Scenes {
 		for _, c := range s.Camera {
-			p("| %d | %s | %s | %s | %.1f | %s |\n", s.Index, secs(c.From), secs(c.To), c.Move, c.Amount, c.Note)
+			p("| %d | %s | %s | %s | %s | %s |\n", s.Index, secs(c.From), secs(c.To), c.Move, c.Size(), c.Note)
 		}
 	}
 	p("\n")
@@ -648,7 +648,15 @@ func (t Task) endCard(p func(string, ...any)) {
 		case c.Scale == 1:
 			way, ing = "moves into place", "moving into place"
 		}
-		p(". Before it the picture %s from %s to %s s and holds from %s s: describe the end card as %s over those times, then holding from %s s, never as held before", way, secs(c.From), secs(c.To), secs(k.From), ing, secs(k.From))
+		what := "the picture"
+		if c.By == "content" {
+			what = "what stands out from the plain ground (the logo, mark or words)"
+		}
+		p(". Before it %s %s from %s to %s s", what, way, secs(c.From), secs(c.To))
+		if c.FromBox != nil && c.ToBox != nil {
+			p(" (its box %.1f × %.1f %% of the frame's width × height at %s s, %.1f × %.1f %% at %s s)", c.FromBox.W, c.FromBox.H, secs(c.From), c.ToBox.W, c.ToBox.H, secs(c.To))
+		}
+		p(" and holds from %s s: describe the end card as %s over those times, then holding from %s s, never as held before", secs(k.From), ing, secs(k.From))
 	}
 	if !k.StartSampled {
 		for _, sc := range t.Scenes {
