@@ -79,7 +79,7 @@ func uncitedArrivals(d Draft, r Rules) []Problem {
 		ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.beats[%d].at", i), Message: fmt.Sprintf(
 			"text or a mark arrives in this beat at %s, but the beat cites no still from it to %g s after it: a visible change it may skip. "+
 				"Open a still just after each (retake-video frames <film> %d --from %s --to %s fetches the first), read what arrived with look and the crop given, "+
-				"describe it in the shot (quoting any text) and cite that still.",
+				"describe it in the shot (quoting any text) and cite that still; if it shows no real change, cite it anyway and say so in one short uncertainty line.",
 			strings.Join(missed, "; "), ArrivalWindow, first.Scene, secs(first.From), secs(to))})
 	}
 	return ws
@@ -128,8 +128,9 @@ func (t Task) arrivals(p func(string, ...any)) {
 		p("None measured: no text or mark arrived on a held picture.\n\n")
 		return
 	}
-	p("Moments text or a mark arrived on a held picture (a line typing on, a label or bracket landing, an item popping in), measured frame by frame: `from` is the first frame showing it, `to` the last of those close together, and `where` the box around what changed, in %% of the frame, with a `look --crop` around it to read it. ")
-	p("Each is a visible change: describe it in the `shot` of the beat it falls in, quote any text it brings, and cite a still from its `from` to %g s after its `to` in that beat (`validate` warns otherwise).\n\n", ArrivalWindow)
+	p("Moments text or a mark arrived on a held picture (a line typing on, a label landing, an item popping in), measured frame by frame: `from` is the first frame showing it, `to` the last of those close together, and `where` the box around what changed, in %% of the frame, with a `look --crop` to read it. ")
+	p("For each, the beat it falls in cites a still from its `from` to %g s after its `to` and says what arrived, quoting any text (`validate` warns otherwise). ", ArrivalWindow)
+	p("If that still shows no real change (some arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time.\n\n")
 	p("| scene | from | to | where |\n|---|---|---|---|\n")
 	for _, a := range t.Arrivals {
 		p("| %d | %s | %s | %s |\n", a.Scene, secs(a.From), secs(a.To), a.where())

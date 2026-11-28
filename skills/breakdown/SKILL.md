@@ -18,7 +18,8 @@ with forward slashes. Every `retake-video` command prints pure JSON on stdout, w
 stderr: read the JSON yourself, without python or jq, which may not be installed. On exit 1, read the `error` and the
 line on stderr, fix what it says, and run the command again. Run `retake-video` commands one after another, never two
 at once. `breakdown` and `frames` can take over 2 minutes on a one-minute film: give them a 10-minute timeout, or run
-them in the background and wait for them to finish.
+them in the background and wait for them to finish. Write any scratch file of your own (an index dump, a montage)
+inside the film's own folder, never in the shared work folder above it.
 
 ## 1. Prepare
 
@@ -67,27 +68,18 @@ you can read comfortably yourself may stay with you, and so does a short film wi
 
 Stills are scaled down, and the eye misjudges size and place on them. **Measure, don't guess.**
 `retake-video look <film> <seconds> [--crop x,y,w,h] [--grid] [--ground #rrggbb]` writes the frame at `<seconds>`
-at full resolution, or a crop of it, and prints:
-
-- `seconds`, the exact frame's time, now citable as printed; `path`, `width`, `height`: the image (open it to see
-  what you measured) and its px. `--crop` takes a left, top, width and height in % of the frame (`30,40,40,20`).
-- `content`: the box around what stands out from the ground, `x`, `y`, `w`, `h` in % of the frame, and its `ink`
-  (the hex of its main colour). `clipped` names the edges of the crop the box runs into: at the left or right `w`
-  is null, at the top or bottom `h` is, and the `note` says where to widen the crop and look again. A box clipped
-  only at the left and right keeps its `h`.
-- `mean`, `dominant` and `ground`: the crop's hex colours; the box is measured against `ground`, the dominant colour
-  unless `--ground` names another. When the thing fills most of the crop (a white phone on violet) the box comes
-  out around the wrong side: name the ground with `--ground`.
-
-`--grid` draws a labelled 10 % grid on the image. Run `look` on the seconds of a still you cite.
+at full resolution, or a crop of it (`--crop` in % of the frame: left, top, width, height), and prints the
+frame's exact `seconds` (citable as printed), the image's `path` (open it to see what you measured), the `content`
+box around what stands out from the ground in % of the frame, with `clipped` edges to widen, and hex colours. The
+task file's Measuring with look section explains each field. Run `look` on the seconds of a still you cite.
 
 - **Size, extent and position:** a claim that something spans, sits above centre, moved down or is N % tall gives
   the numbers from `look` on the cited frame ("the rocket spans 36–64 % of the width" is `content.x` to
   `content.x + content.w`). Without a measured %, use a softer word ("a close shot of the phone", "a large
   headline"), never "fills", "covers" or "takes up half".
-- **Type size:** one measured height for the main line of each kind of text the film shows: title or headline;
-  interface, chat or typed text; poster or card title; wordmark or logo text. The film's first main title always;
-  never every string. Crop the line with a margin on every side and check `clipped`. `content.lines` gives each
+- **Type size:** one measured height for the largest line of each kind of text the film shows: title or headline;
+  interface, chat or typed text; poster or card title; wordmark or logo text. The largest, not the first you meet
+  (a poster's big title, not a small card title), and the film's first main title always; never every string. Crop the line with a margin on every side and check `clipped`. `content.lines` gives each
   line in the box, its `h` running to the baseline with descenders (g, p, y) left out: that `h` is the line's size
   in % of the frame. On capitals it is the cap height; on a mixed-case line whose box takes in ascenders (b, d, h,
   l), call it "ascender to baseline". A box over several lines (its note says so) is no line's size. On glowing or
@@ -95,8 +87,7 @@ at full resolution, or a crop of it, and prints:
 - **Colour of one element:** its hex is the `dominant` of a `look` crop that holds mostly that element (for type,
   a crop inside a heavy stroke) on the cited frame. The film's `palette` describes the overall ground and mood,
   never one element.
-- **Small text:** quote it from a `look` crop on it. Keep every spelling exactly as on screen, unusual ones too
-  ("Let's goo!").
+- **Small text:** read it from a `look` crop on it.
 
 ## 4. Write the draft
 
@@ -104,9 +95,10 @@ Write `draft.json` at the `draft` path with only `breakdown`, `acts` and `model`
 file's format. Describe only what the cited still shows: write each claim with its still open, not from memory of
 it. Aim for posts.design's standard:
 
-- **Hook:** what the first one or two seconds show with the sound off, and why a viewer keeps watching. The first
-  beat is that opening moment: when something arrives after its first 1.5 s and it would run over 3 s, end it
-  before that and start the next beat there.
+- **Hook:** the opening seconds up to the first change of purpose (cards starting to rise, a line starting to
+  type), never a whole scene: what they show with the sound off, and why a viewer keeps watching. The first beat is
+  that opening only: when it would run over 3 s, end it at the first arrival, move or changing stretch after its
+  first 1.5 s that starts something new, and start the next beat there.
 - **Timed beats:** a beat is a scene-level unit of purpose, usually one to three per scene and rarely more than
   about twice the scene count. Each has its purpose and its shot (framing, subject, motion); moments inside a beat
   (a line landing, a zoom, a flash) go in its `shot`.
@@ -118,10 +110,12 @@ it. Aim for posts.design's standard:
     cite it too, for its on-screen text's last state only. A beat may also cite a still before its start, as the
     still at a of a "between a and b s" claim: any from the last still before the start that is sampled or cited
     elsewhere in the draft, up to the start.
-  - **Cover every change:** every `changing` stretch, every measured arrival (the task file's Arrivals table, with
-    a `look` crop for each) and every visible change of state (a title's colour flashing,
-    a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills before
-    and after it.
+  - **Cover every change:** every `changing` stretch and every visible change of state (a title's colour
+    flashing, a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills
+    before and after it.
+  - **Arrivals:** for each row of the task file's Arrivals table, the beat it falls in cites a still just after it
+    and says what arrived (its text quoted, read with the row's crop). If that still shows no real change (some
+    arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time.
 - **Scene changes:** describe each one by the `kind` the task file's Scenes table gives it, citing its mid-change
   still and drawing on its `evidence`; never a kind of your own, and "cut" only where the table says cut. A
   dissolve or crossfade gives its `from`–`to` seconds and the pictures it leaves and lands on. A `scale` change is
@@ -133,40 +127,41 @@ it. Aim for posts.design's standard:
   - When the mid-change still of a sure kind looks unlike it, keep the measured kind, say what the still shows
     beside it, and add the mismatch to `uncertainty`.
 - **Camera:** camera moves come from the task file's Camera and Scenes tables, never from stills alone.
-  - **Push-in or pull-out** (a camera row, a row whose note says "as the scene table measures", or a `push`,
-    `pull` or `scale` scene change): already measured. Describe it as measured, a push or pull with its factor
-    ("pushes in about 2.2×"); you needn't size the subject with `look`.
-  - **`layer`, pan or tilt:** check it before you state it. Run `look` at the row's `from` and at its `to` with the
-    same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and
+  - **Measured moves** (a push-in or pull-out row, a row whose note says "as the scene table measures", or a
+    `push`, `pull`, `slide` or `scale` scene change): describe them as measured. Quote a push or pull's factor
+    ("pushes in 2.83×"); when the note gives the fastest-growing part, add that the subject grows more than that.
+    You needn't size it with `look`.
+  - **Any other `layer`, pan or tilt row:** check it before you state it. Run `look` at the row's `from` and at its
+    `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and
     for a layer one around the part that should hold, whose box stays within about 0.5 %. If either end doesn't
     bear it out, leave the row out of the draft; never state a layer, pan or tilt from the table alone. A layer is
     no camera move: describe what moves and what holds.
   - `unclear`: claim no camera move there; describe what changes.
 - **When things happen:** every time named in a sentence ("cards at 0, 10.5 and 21 s") is a time whose cited still
-  shows what the sentence says happens there. An onset is "between a and b s", with a still at a that shows the
-  thing absent and one at b that shows it; write "by b s" only when b is the first still of the scene that shows
-  it, citing a still within 0.5 s before it. Something fading in is timed at the first still where it is fully
+  shows what the sentence says happens there. An onset is "between a and b s": before you write it, open both
+  stills; the still at a must not show the change yet, and the one at b must show it. Write "by b s" only when b is
+  the first still of the scene that shows it, citing a still within 0.5 s before it. Something fading in is timed at the first still where it is fully
   there. Never date it at the first still you happened to have: open the stills before it. A state that begins at
   its scene's start needs no earlier still.
   - **Typing on** usually adds a few letters at a time: write "types on", not "word by word", unless stills show
     whole words arriving.
-- **Exact on-screen text:** every main text on screen (headlines, prompts, card titles, notification lines) goes
-  in its beat's `onScreenText`, letter for letter, with its case, punctuation and spelling. Cite each text at the
-  first still where it can be read; when that is after the beat starts, the `shot` says when it lands. Quote each
-  line complete, from the still where it is complete.
+- **On-screen text: quote every legible text.** Each beat's `onScreenText` quotes all the legible text its stills
+  show, not a selection: headlines, card texts, sidebar and list items, names, body and recap lines, counters and
+  countdown digits. Letter for letter, with its case, punctuation and spelling ("Let's goo!"); read small text
+  with a `look` crop. Text is left out only when that crop shows it illegible, blurred or cut off, and then an
+  `uncertainty` entry says so and names the crop's still. Never write that text was not quoted or read, or is
+  texture or too small.
+  - Cite each text at the first still where it can be read; when that is after the beat starts, the `shot` says
+    when it lands. Quote each line complete, from the still where it is complete.
   - **Changing text:** for each `changing` stretch with text in it, quote the text's last legible state, from the
     latest `frames` still that shows it (the dense `--step` stills before the scene change). A line that never
     completes is quoted as far as it gets and marked "(never completes)": `Everyone deserv (never completes)`.
-    A half-typed or changing state (a word part typed, a count still running, the text at either end of a
-    "between a and b s") is quoted only from a `look` crop on its still, cited with the claim.
-  - **Legible text is quoted**, small text included (read it with a `look` crop): never write that text, digits,
-    labels or names were not quoted, read, given or claimed ("not all quoted", "digits are not read"), or park
-    them as "left out", "omitted", "texture" or "too small". Only text the crop can't read either goes in
-    `uncertainty`, called illegible, blurred or cut off and naming the crop's still. When a spelling stays unsure (a space you can't
-    settle), quote the best reading and add an `uncertainty` entry for it.
+    A half-typed or changing state (a word part typed, a count still running) is quoted only from a `look` crop on
+    its still, cited with the claim.
+  - When a spelling stays unsure (a space you can't settle), quote the best reading and add an `uncertainty` entry.
 - **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the measured height of
-  the main line of each kind of text (see Measure with `look`), each in a sentence naming its kind ("In the phone,
-  the chat bubble 'Hey' is 2.1 %"). Lines sharing a style may share one size when you say so ("all four title cards
+  the largest line of each kind of text (see Measure with `look`), each in a sentence naming its kind ("In the
+  phone, the chat bubble 'Hey' is 2.1 %"). Lines sharing a style may share one size when you say so ("all four title cards
   5.4 %").
 - **Colour:** `colourAndGround` names the grounds and accents you see and how they change across the film. The
   overall ground and mood take their hex values from the measured `palette`; any single element's hex comes from
@@ -176,8 +171,9 @@ it. Aim for posts.design's standard:
   ("logo only, no line or link"), and when it lands. `present: false` when the film ends with no held sign-off,
   a wordmark seen only while the camera still moves included; the description says what the last shot shows.
   - The task file's End card section gives the candidate: where the picture stops changing, a still, and any
-    scale-in before it. A logo that grows and then holds is described as growing (with those times) and then
-    holding from the candidate's start, never as held from when it first appears.
+    scale-in before it. A logo that grows and then holds is described as growing (with those times and the
+    measured box sizes the section gives at both ends) and then holding from the candidate's start, never as held
+    from when it first appears.
   - A held emblem or logo there is `present: true` even when black follows it; `validate` fails `present: false`
     against it unless the description names its span and says it is not a sign-off.
 - **Borrow ideas:** concrete, timed and numeric ("hold the plain-ground title 2.4 s before the first scene change",
@@ -220,26 +216,28 @@ and the stills, catches that.
    brief below and, under it, the full path of `claims.md` (or its contents), and nothing else: not the draft, not
    your notes. If you can't start helpers, be the checker yourself in a fresh step: put the draft aside, reread
    only the claims file and the brief, and open every still it lists.
-3. **Act on every answer.** Rewrite each claim answered contradicted or not visible to what the still shows, cite
-   a still that does show it, or move it to `uncertainty`. A rejected on-screen text is corrected and stays in
-   `onScreenText`. Read each "between a and b s" answer's ends: if the still at a already shows the thing, or the
-   one at b doesn't show it complete, re-date it. Quote every text answered `unquoted:` in its beat's
-   `onScreenText` (read with a `look` crop), or say in `uncertainty` why not (illegible, blurred or cut off on
-   that crop, naming its still). Then check what you changed:
+3. **Act on every answer.**
+   - Contradicted or not visible: rewrite the claim to what the still shows, cite a still that does show it, or
+     move it to `uncertainty`. A rejected on-screen text is corrected and stays in `onScreenText`.
+   - "Between a and b s": if the still at a already shows the thing, or the one at b doesn't show it complete,
+     re-date it.
+   - `unquoted:` quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or
+     add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.
+4. **Check what you changed:**
    1. `retake-video claims <film> --changed` writes `claims-changed.md` (its `changedClaims` path): only the
       claims new or changed since the checker last got a list, numbered as in `claims.md`, with their stills.
    2. Give the checker that file with the brief, as in 2.
-   3. `retake-video claims <film> --sent`, once the checker has it.
+   3. Right after handing it over, before you edit the draft again, run `retake-video claims <film> --sent`.
+      Without it, the next `--changed` sends the confirmed claims again.
 
-   Repeat until the checker confirms every claim it gets.
-4. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
+   Repeat 3 and 4 until the checker confirms every claim it gets.
+5. Run `retake-video validate <film>`. On exit 1 it lists every problem with its place in the draft
    (`breakdown.beats[2].at[1]`). Fix the cause in `draft.json`: a time that isn't a frame you were shown becomes
    the listed frame that shows the claim, or a still you fetch with `frames`; an onset dated at the first still you
    cited gets the earlier still of its scene opened and cited, or becomes "between a and X s". Run `validate` again
    until it exits 0 with `valid: true`; it then writes the checked breakdown.
-5. Clear every one of its `warnings` by its rule in section 4 (type sizes, legible text left out, a size word with
-   no measured %, a "by X s" with no still just before X, changing text, an arrival a beat cites no still of, a
-   hook lumping in a later change, uncertain scene changes, too many beats), then validate again.
+6. Clear each of its `warnings` as it says, by the rule in section 4 it points to, then validate again. A warning
+   asks for a quote, a still or a measurement, not a long explanation.
 
 ### The checker's brief
 
