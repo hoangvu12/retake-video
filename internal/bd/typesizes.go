@@ -229,11 +229,16 @@ func kindList() string {
 
 // sizeVerb and shareOf are a size given by eye: "fills", "covers", "takes
 // up" or "spans" with a share of the frame ("the left half", "most of the
-// frame") later in the sentence.
+// frame") later in the sentence, or "fills" or "covers" with a region of it
+// ("the left side").
 var (
 	sizeVerb = regexp.MustCompile(`(?i)\b(fill(?:s|ed|ing)?|cover(?:s|ed|ing)?|takes? up|taking up|took up|span(?:s|ned|ning)?)\b`)
 	shareOf  = regexp.MustCompile(`(?i)\b(half|halves|thirds?|quarters?|most of|much of)\b`)
 	percent  = regexp.MustCompile(`\d\s*%`)
+	// region is a part of the frame "fills" or "covers" may give by eye,
+	// right after the verb: "the left side", "the frame's centre-right",
+	// "most of the lower half" (not "a cover enters from the right").
+	region = regexp.MustCompile(`(?i)^\s+(?:(?:most|much|all) of )?the\s+(?:[\p{L}’']+\s+){0,2}?(left|right|centre|center|central|top|bottom|upper|lower|middle|sides?|corners?)\b`)
 )
 
 // unmeasuredSizes warns on a size word with a share of the frame and no
@@ -254,6 +259,12 @@ func unmeasuredSizes(d Draft) []Problem {
 					share = rest[ix[0]:ix[1]]
 					break
 				}
+			}
+			// "fills" or "covers" a region of the frame ("the left side",
+			// "the frame's centre-right").
+			verb := strings.ToLower(bare[v[0]:v[1]])
+			if m := region.FindStringSubmatch(rest); share == "" && m != nil && (strings.HasPrefix(verb, "fill") || strings.HasPrefix(verb, "cover")) {
+				share = m[1]
 			}
 			if share == "" {
 				continue

@@ -228,6 +228,70 @@ func claimsMD(t *testing.T, e *testkit.Env, film string, args ...string) (claims
 	return out, string(b)
 }
 
+// A claim saying "between a and b s" lists the stills at a and at b right
+// under it, so the checker states what each end shows; and each beat with
+// on-screen text asks the checker, after its last text, for the legible
+// text its stills show that no quote of the beat gives ("unquoted: …").
+func TestClaimsListsTheEndsOfABetweenAndAsksForUnquotedText(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // scenes at 0, 2, 4 s; beat 1 shows BLUE
+	before := -1.0
+	var beforePath, startPath string
+	for _, fr := range p.Frames {
+		if fr.Seconds < 2-0.0005 {
+			before, beforePath = fr.Seconds, fr.Path
+		}
+		if fr.Seconds == 2 {
+			startPath = fr.Path
+		}
+	}
+	if before <= 0 || startPath == "" {
+		t.Fatalf("frames %v: want one before 2.000 and one at it", p.Frames)
+	}
+	shot := fmt.Sprintf("The blue comes in between %.3f and 2.000 s.", before)
+	beatAt(d, 1)["shot"] = shot + " It holds."
+	beatAt(d, 1)["at"] = []any{before, 2.0}
+	beatAt(d, 1)["onScreenText"] = "BLUE; FIELD"
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	lines := strings.Split(md, "\n")
+	at := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, shot) })
+	if at < 0 || at+2 >= len(lines) {
+		t.Fatalf("no claim line ending %q in:\n%s", shot, md)
+	}
+	a, b := lines[at+1], lines[at+2]
+	if !strings.HasPrefix(a, "   - ") || !strings.Contains(a, fmt.Sprintf("%.3f s", before)) || !strings.Contains(a, filepath.Base(beforePath)) ||
+		!strings.HasPrefix(b, "   - ") || !strings.Contains(b, "2.000 s") || !strings.Contains(b, filepath.Base(startPath)) {
+		t.Errorf("under the between claim:\n%s\n%s\nwant the stills at %.3f and 2.000 s", a, b, before)
+	}
+	if !strings.Contains(md, "between a and b") || !strings.Contains(md, "each end shows") {
+		t.Errorf("claims.md's header should say the ends of a between claim are listed for the checker to say what each shows")
+	}
+	// "It holds." names no between: nothing under it.
+	if hold := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, "It holds.") }); strings.HasPrefix(lines[hold+1], "   - ") {
+		t.Errorf("a claim with no between has lines under it: %q", lines[hold+1])
+	}
+	// The unquoted ask comes once per beat with text, after its last quote.
+	last := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "FIELD"`) })
+	first := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "BLUE"`) })
+	if last < 0 || first < 0 || !strings.Contains(lines[last+1], "unquoted:") || strings.Contains(lines[first+1], "unquoted:") {
+		t.Errorf("the unquoted ask should follow FIELD, the beat's last quote, only:\n%s\n%s\n%s", lines[first], lines[last], lines[last+1])
+	}
+	n := numbered(md)[fmt.Sprintf("`onScreenText`: on screen: %q", "FIELD")]
+	if !strings.Contains(lines[last+1], n+": unquoted:") {
+		t.Errorf("the ask %q should give the answer line %s: unquoted: …", lines[last+1], n)
+	}
+	if !strings.Contains(md, "unquoted:") || strings.Count(md, "unquoted:") < 2 {
+		t.Errorf("claims.md should explain the unquoted answer in its header and ask it per beat")
+	}
+	// The checker's brief asks for both.
+	task := readTask(t, p)
+	for _, w := range []string{"unquoted:", "at a:", "at b:"} {
+		if !strings.Contains(task, w) {
+			t.Errorf("the task file's checker brief should ask for %q", w)
+		}
+	}
+}
+
 // A field's stills are listed once, under the field, however many
 // sentences it holds: not again under every sentence.
 func TestClaimsListsAFieldsStillsOnceUnderTheField(t *testing.T) {

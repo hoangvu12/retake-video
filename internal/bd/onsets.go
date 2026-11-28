@@ -251,50 +251,144 @@ func earlyQuotes(d Draft, r Rules) []Problem {
 	return ws
 }
 
-// beforeStart says whether t is the nearest citable frame before start: a
-// beat may cite it, as the "absent at a" still of a "between a and b"
-// claim.
-func (c *checker) beforeStart(t, start float64) bool {
-	nearest := -1.0
-	for _, f := range c.frames {
-		if f < start-0.0005 {
-			nearest = f
+// beforeStart says whether a beat may cite e.t, before its start: as the
+// "absent at a" still of a "between a and b" claim, any still from the last
+// one before the start that is sampled or cited by another part of the
+// draft, up to the start. Stills fetched in between and cited nowhere else
+// don't push the sampled one out.
+func (c *checker) beforeStart(d Draft, e early) bool {
+	marks := c.r.Sampled
+	if marks == nil {
+		marks = c.frames
+	}
+	others := citedElsewhere(d, e.beat)
+	last := -1.0
+	for _, f := range slices.Concat(marks, others) {
+		if f < e.start-0.0005 {
+			last = math.Max(last, f)
 		}
 	}
-	return nearest >= 0 && math.Abs(t-nearest) <= AtTolerance+1e-9
+	return last >= 0 && e.t >= last-AtTolerance-1e-9
 }
 
-// parkedPhrases are how a draft parks text a run could read with a look
-// crop, instead of quoting it.
-var parkedPhrases = regexp.MustCompile(`(?i)\b(not (?:transcribed|quoted|read|included)|untranscribed|unquoted|left (?:out|unquoted)|leaves? out|leaving out|omit(?:s|ted)?|(?:treated|read|kept) as texture|too (?:small|soft|fine|tiny|faint) to(?: \w+){0,2})\b`)
+// citedElsewhere are every time the draft cites outside beat i.
+func citedElsewhere(d Draft, i int) []float64 {
+	b := d.Breakdown
+	out := slices.Concat(b.Structure.At, b.Hook.At, b.TypeTreatment.At, b.ColourAndGround.At, b.EndCard.At)
+	for k, bt := range b.Beats {
+		if k != i {
+			out = append(out, bt.At...)
+		}
+	}
+	for _, x := range b.Borrow {
+		out = append(out, x.At...)
+	}
+	return out
+}
+
+// parkedPhrases are set phrases a draft parks text with, a run could read
+// with a look crop, instead of quoting it (see also leftUnsaid).
+var parkedPhrases = regexp.MustCompile(`(?i)\b(not included|untranscribed|unquoted|left (?:out|unquoted)|leaves? out|leaving out|omit(?:s|ted)?|(?:treated|read|kept) as texture|too (?:small|soft|fine|tiny|faint) to(?: \w+){0,2})\b`)
 
 // textWords say a sentence is about text, so a parked phrase in it parks
 // text (not a camera move left out).
-var textWords = regexp.MustCompile(`(?i)\b(texts?|copy|strings?|labels?|lines?|words?|captions?|titles?|headings?|quoted?|quotes|spellings?|paragraphs?|lettering|footers?|body|interface|ui|names?)\b`)
+var textWords = regexp.MustCompile(`(?i)\b(texts?|copy|strings?|labels?|lines?|words?|wording|captions?|titles?|headings?|quoted?|quotes|spellings?|paragraphs?|lettering|footers?|body|interface|ui|names?|digits?|numbers?|numerals?|letters?|characters?|print|readouts?|counters?|countdowns?)\b`)
 
-// illegible says text really can't be read; with a cited still named, the
-// text may stay unquoted.
-var illegible = regexp.MustCompile(`(?i)\b(illegible|unreadable|blurred|can(?:'|’|no)t be read|cannot be read)\b`)
+// illegible says text really can't be read: with a cited still named, it
+// may stay unquoted. Text left unsaid (see leftUnsaid) may stay unquoted
+// only called unsettled (illegible, blurred, cut off by the frame or the
+// crop) on a look crop its entry cites.
+var (
+	illegible = regexp.MustCompile(`(?i)\b(illegible|unreadable|blurred|can(?:'|’|no)t be read|cannot be read)\b`)
+	unsettled = regexp.MustCompile(`(?i)\b(illegible|unreadable|not legible|blurr(?:ed|y)|cut off|cuts? (?:it |them )?off|clipped|cropped (?:off|out)|out of (?:the )?frame|(?:can|could)(?:'|’|no|n['’]| no)t be read|cannot be read)\b`)
+)
 
-// parkedText warns on text parked as left out, not quoted or too small (in
-// an uncertainty entry, a beat or the type treatment): small text is read
-// with a look crop at full resolution and quoted. Text called illegible or
-// blurred may stay out only naming a still the draft cites.
-func parkedText(d Draft) []Problem {
-	ws := []Problem{}
-	b := d.Breakdown
-	type part struct{ path, text string }
-	var parts []part
-	for i, u := range b.Uncertainty {
-		parts = append(parts, part{fmt.Sprintf("breakdown.uncertainty[%d]", i), u})
-	}
-	for i, bt := range b.Beats {
-		parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].shot", i), bt.Shot})
-		if bt.OnScreenText != nil {
-			parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].onScreenText", i), *bt.OnScreenText})
+// Leaving text unsaid, by meaning: a negation (not, no, never, none, nor,
+// without, -n't) followed within leftWindow words of its clause by saying
+// text was quoted, read, transcribed, given, claimed or listed ("its digits
+// are not read", "no claim is made about the wording", "not all quoted").
+// "Read as" (a move, a look) is no reading of text, and the clause is about
+// something else when a non-text attribute (colour, size, kind…) stands as
+// what is not given ("the title's colour is not given", "no size is given").
+var (
+	negation   = regexp.MustCompile(`(?i)^(not|no|never|none|nor|without|cannot|\w+n['’]t)$`)
+	unsaidVerb = regexp.MustCompile(`(?i)^(quot(?:e|ed|es|ing)|reads?|reading|transcri(?:be|bed|bes|bing|ption|ptions)|giv(?:e|en|es|ing)|claim(?:s|ed|ing)?|list(?:s|ed|ing)?)$`)
+	attribute  = regexp.MustCompile(`(?i)^(colou?rs?|hex|sizes?|heights?|kinds?|fonts?|weights?|positions?|timings?|moves?|factors?|amounts?|durations?|speeds?)$`)
+	wordOrStop = regexp.MustCompile(`[\p{L}’']+|[,;:()—–.!?]`)
+)
+
+const leftWindow = 6
+
+// leftUnsaid returns the words of s that say text was left unquoted (from
+// the negation to the verb), or "" (see negation).
+func leftUnsaid(s string) string {
+	toks := wordOrStop.FindAllStringIndex(s, -1)
+	word := func(k int) string { return strings.ToLower(s[toks[k][0]:toks[k][1]]) }
+	stop := func(k int) bool { return strings.ContainsAny(word(k), ",;:()—–.!?") }
+	for i := range toks {
+		if stop(i) || !negation.MatchString(word(i)) {
+			continue
+		}
+		for j, n := i+1, 0; j < len(toks) && n < leftWindow && !stop(j); j, n = j+1, n+1 {
+			if !unsaidVerb.MatchString(word(j)) {
+				continue
+			}
+			if strings.HasPrefix(word(j), "read") && j+1 < len(toks) && (word(j+1) == "as" || word(j+1) == "like") {
+				break
+			}
+			// A non-text attribute in the two words before the negation (in
+			// its clause) or up to the verb.
+			from := i
+			for k := i - 1; k >= max(0, i-2) && !stop(k); k-- {
+				from = k
+			}
+			if slices.ContainsFunc(toks[from:j], func(t []int) bool { return attribute.MatchString(s[t[0]:t[1]]) }) {
+				break
+			}
+			return s[toks[i][0]:toks[j][1]]
 		}
 	}
-	parts = append(parts, part{"breakdown.typeTreatment.description", b.TypeTreatment.Description})
+	return ""
+}
+
+// parkedText warns on text parked as left out, not quoted, not read or too
+// small (in an uncertainty entry, a beat or the type treatment): small text
+// is read with a look crop at full resolution and quoted. Text called
+// illegible, blurred or cut off may stay out only when its entry cites a
+// look crop (crops: the times of the film's look crops): a beat or the type
+// treatment by its at or by naming the time, an uncertainty entry by naming
+// it.
+func parkedText(d Draft, crops []float64) []Problem {
+	ws := []Problem{}
+	b := d.Breakdown
+	type part struct {
+		path, text string
+		at         []float64
+	}
+	var parts []part
+	for i, u := range b.Uncertainty {
+		parts = append(parts, part{fmt.Sprintf("breakdown.uncertainty[%d]", i), u, nil})
+	}
+	for i, bt := range b.Beats {
+		parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].shot", i), bt.Shot, bt.At})
+		if bt.OnScreenText != nil {
+			parts = append(parts, part{fmt.Sprintf("breakdown.beats[%d].onScreenText", i), *bt.OnScreenText, bt.At})
+		}
+	}
+	parts = append(parts, part{"breakdown.typeTreatment.description", b.TypeTreatment.Description, b.TypeTreatment.At})
+	cropped := func(s string, at []float64) bool {
+		for _, t := range at {
+			if cites(crops, t) {
+				return true
+			}
+		}
+		for _, n := range decimal.FindAllString(s, -1) {
+			if v, err := strconv.ParseFloat(n, 64); err == nil && cites(crops, v) {
+				return true
+			}
+		}
+		return false
+	}
 	cited := citedAnywhere(d)
 	namesCited := func(s string) bool {
 		for _, n := range decimal.FindAllString(s, -1) {
@@ -307,13 +401,20 @@ func parkedText(d Draft) []Problem {
 	for _, p := range parts {
 		for _, s := range Sentences(p.text) {
 			bare := unquoted(s)
-			m := cmp.Or(parkedPhrases.FindString(bare), illegible.FindString(bare))
-			if m == "" || !textWords.MatchString(bare) || illegible.MatchString(bare) && namesCited(s) {
+			if !textWords.MatchString(bare) || unsettled.MatchString(bare) && cropped(s, p.at) {
 				continue
+			}
+			m := cmp.Or(leftUnsaid(bare), parkedPhrases.FindString(bare))
+			if m == "" {
+				// Called illegible without saying it is left out: a cited
+				// still named is enough.
+				if m = illegible.FindString(bare); m == "" || namesCited(s) {
+					continue
+				}
 			}
 			ws = append(ws, Problem{Path: p.path, Message: fmt.Sprintf(
 				"parks text as %q: text a cited still shows is quoted, not parked. Crop it with retake-video look <film> <seconds> --crop x,y,w,h (full resolution) on that still and quote it in its beat's onScreenText; "+
-					"leave it out only if the look crop can't be read either, and then say it is illegible and name that crop's still.", m)})
+					"leave it out only if the look crop can't be read either, and then say it is illegible, blurred or cut off there and cite that crop's still (an uncertainty entry names its seconds).", m)})
 			break
 		}
 	}
