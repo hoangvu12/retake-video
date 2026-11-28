@@ -38,6 +38,9 @@ type Claims struct {
 	// Frame is one frame's length, seconds, for the span where a
 	// half-typed text goes (see endOfText).
 	Frame float64
+	// ChangedRun says claims --changed writes this claims.md: the checker
+	// gets claims-changed.md instead, which claims.md says up top.
+	ChangedRun bool
 }
 
 // Still is one still of the film on disk. A look image (Look) has its crop
@@ -56,6 +59,9 @@ type Still struct {
 	Sizeless bool
 	Empty    bool
 	Order    int
+	// Sum is a checksum of the still's file: a still re-extracted into
+	// another picture under its name has another ("": not read).
+	Sum string
 }
 
 // Claim is one numbered claim: the part of the draft it comes from
@@ -82,17 +88,26 @@ type Claim struct {
 	// against the look crops listed.
 	Last *lastStill
 	Long bool
+	// sums are the sums of its stills' files, by full path (see Still.Sum).
+	sums map[string]string
 }
 
 // ClaimKey is a claim as sent to the checker, to tell later whether it
-// changed (see Claim.sameAs): its cited times and the stills listed for it
-// (each as its folder and file name, e.g. "look/0002.000_grid.jpg").
+// changed (see Claim.sameAs): its cited times, the stills listed for it
+// (each as its folder and file name, e.g. "look/0002.000_grid.jpg") and the
+// sum of each still's file, to tell a still re-extracted under its name.
 type ClaimKey struct {
-	Heading string   `json:"heading"`
-	Field   string   `json:"field"`
-	Text    string   `json:"text"`
-	At      []string `json:"at"`
-	Stills  []string `json:"stills,omitempty"`
+	Heading string            `json:"heading"`
+	Field   string            `json:"field"`
+	Text    string            `json:"text"`
+	At      []string          `json:"at"`
+	Stills  []string          `json:"stills,omitempty"`
+	Sums    map[string]string `json:"sums,omitempty"`
+}
+
+// stillKey is a still's folder and file name, as a ClaimKey lists it.
+func stillKey(p string) string {
+	return filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(p)), filepath.Base(p)))
 }
 
 // Key is the claim's ClaimKey.
@@ -103,11 +118,18 @@ func (c Claim) Key() ClaimKey {
 	}
 	slices.Sort(at)
 	stills := make([]string, len(c.Stills))
+	var sums map[string]string
 	for i, p := range c.Stills {
-		stills[i] = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(p)), filepath.Base(p)))
+		stills[i] = stillKey(p)
+		if sum := c.sums[p]; sum != "" {
+			if sums == nil {
+				sums = map[string]string{}
+			}
+			sums[stills[i]] = sum
+		}
 	}
 	slices.Sort(stills)
-	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at, Stills: stills}
+	return ClaimKey{Heading: c.Heading, Field: c.Field, Text: c.Text, At: at, Stills: stills, Sums: sums}
 }
 
 // List returns the draft's claims in the draft's order (see the comment on
@@ -192,86 +214,19 @@ func (c Claims) List(d Draft) []Claim {
 }
 
 // markChanged marks the claims new or changed since the list last sent
-// (Before). A claim sent before with the same words whose stills only grew
-// (a still added to its field, none lost) is changed only when the still
-// was added for it: it names an added time. When no claim under its heading
-// names one, the still was added for the heading as a whole, and every claim
-// under it whose stills grew is changed.
+// (Before): see sameAs.
 func (c Claims) markChanged(out []Claim) {
-	grown := map[int][]float64{} // a claim whose stills only grew → the added times
 	for i := range out {
-		cl := &out[i]
-		if slices.ContainsFunc(c.Before, cl.sameAs) {
-			continue
-		}
-		cl.Changed = true
-		for _, k := range c.Before {
-			if added, ok := cl.grewFrom(k); ok {
-				grown[i] = added
-				break
+		if out[i].sums == nil {
+			out[i].sums = map[string]string{}
+			for _, p := range out[i].Stills {
+				if k := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == p }); k >= 0 {
+					out[i].sums[p] = c.Stills[k].Sum
+				}
 			}
 		}
+		out[i].Changed = !slices.ContainsFunc(c.Before, out[i].sameAs)
 	}
-	if len(grown) == 0 {
-		return
-	}
-	names := func(cl Claim, added []float64) bool {
-		for _, n := range decimal.FindAllString(cl.Text, -1) {
-			v, err := strconv.ParseFloat(n, 64)
-			if err == nil && slices.ContainsFunc(added, func(t float64) bool { return math.Abs(t-v) <= AtTolerance+1e-9 }) {
-				return true
-			}
-		}
-		return false
-	}
-	for i, added := range grown {
-		if names(out[i], added) {
-			continue
-		}
-		// Changed only when no claim under its heading names an added time.
-		named := false
-		for j, a := range grown {
-			named = named || out[j].Heading == out[i].Heading && names(out[j], a)
-		}
-		out[i].Changed = !named
-	}
-}
-
-// grewFrom says whether the claim is k with the same words, field and
-// section, citing every time and still k did and more: the times added
-// (those of the added stills too, read from their names).
-func (c Claim) grewFrom(k ClaimKey) ([]float64, bool) {
-	if k.Text != c.Text || k.Field != c.Field || section(k.Heading) != section(c.Heading) || k.Stills == nil {
-		return nil, false
-	}
-	now := c.Key()
-	var added []float64
-	for _, a := range k.At {
-		if !slices.Contains(now.At, a) {
-			return nil, false
-		}
-	}
-	for _, s := range k.Stills {
-		if !slices.Contains(now.Stills, s) {
-			return nil, false
-		}
-	}
-	for _, a := range now.At {
-		if !slices.Contains(k.At, a) {
-			if v, err := strconv.ParseFloat(a, 64); err == nil {
-				added = append(added, v)
-			}
-		}
-	}
-	for _, s := range now.Stills {
-		if !slices.Contains(k.Stills, s) {
-			name := path.Base(s)
-			if v, err := strconv.ParseFloat(name[:min(8, len(name))], 64); err == nil {
-				added = append(added, v)
-			}
-		}
-	}
-	return added, len(added) > 0
 }
 
 // section is the part of the draft a heading names, without its index or
@@ -286,16 +241,53 @@ func section(heading string) string {
 }
 
 // sameAs says whether the claim is one sent before (k) unchanged: the same
-// words in the same field and section, citing the same times with the same
-// stills. A claim citing a still more or fewer than before, or a new look
-// image of a time, is changed: the checker judged it on other stills. (A
-// list written before stills were kept compares times only.)
+// words in the same field and section, still citing every time and still k
+// did, none of those stills re-extracted into another picture (its sum
+// differs). A time added to its field (to at, or a still of a new time or a
+// new look image) changes it only when the claim names that time: the still
+// was added for it. (A list written before stills were kept compares times
+// only.)
 func (c Claim) sameAs(k ClaimKey) bool {
 	if k.Text != c.Text || k.Field != c.Field || section(k.Heading) != section(c.Heading) {
 		return false
 	}
 	now := c.Key()
-	return slices.Equal(now.At, k.At) && (k.Stills == nil || slices.Equal(now.Stills, k.Stills))
+	var added []float64
+	for _, a := range k.At {
+		if !slices.Contains(now.At, a) {
+			return false
+		}
+	}
+	for _, a := range now.At {
+		if !slices.Contains(k.At, a) {
+			if v, err := strconv.ParseFloat(a, 64); err == nil {
+				added = append(added, v)
+			}
+		}
+	}
+	if k.Stills != nil {
+		for _, s := range k.Stills {
+			if !slices.Contains(now.Stills, s) || k.Sums[s] != "" && now.Sums[s] != "" && k.Sums[s] != now.Sums[s] {
+				return false
+			}
+		}
+		for _, s := range now.Stills {
+			if !slices.Contains(k.Stills, s) {
+				name := path.Base(s)
+				if v, err := strconv.ParseFloat(name[:min(8, len(name))], 64); err == nil {
+					added = append(added, v)
+				}
+			}
+		}
+	}
+	return !namesAny(c.Text, added)
+}
+
+// namesAny says whether text names one of the times (see namedTimes).
+func namesAny(text string, times []float64) bool {
+	return slices.ContainsFunc(namedTimes(text, times), func(v float64) bool {
+		return slices.ContainsFunc(times, func(t float64) bool { return math.Abs(t-v) <= AtTolerance+1e-9 })
+	})
 }
 
 // resolve gives, for each cited time, the paths of the stills of it still
@@ -481,6 +473,50 @@ func (c Claims) clipMark(path string) string {
 	return fmt.Sprintf(" (clipped at the %s: its content's %s stand; its text still reads)", strings.Join(e, ", "), lost)
 }
 
+// changeMark marks a still inside a scene change other than a cut (a
+// dissolve, crossfade, fade or move), from its start to where the new
+// picture has settled: text there fades or moves, and the checker lists it
+// as unquoted only when it reads plainly.
+func (c Claims) changeMark(path string) string {
+	i := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == path })
+	if i < 0 {
+		return ""
+	}
+	t := c.Stills[i].Seconds
+	for _, sc := range c.Scenes {
+		if tr := sc.Transition; tr != nil && tr.Kind != "cut" && t >= tr.From-0.0005 && t < tr.To-0.0005 {
+			return fmt.Sprintf(" (inside the %s from %s to %s s)", tr.Kind, secs(tr.From), secs(tr.To))
+		}
+	}
+	return ""
+}
+
+// backsMark marks the full frame claims wrote for a time only look crops
+// were cited at (see CropOnly): the crops among the listed stills (with) it
+// backs, so the checker counts it as cited by them.
+func (c Claims) backsMark(path string, with []string) string {
+	i := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == path })
+	if i < 0 || !c.Stills[i].Look || !fullFrame(c.Stills[i]) {
+		return ""
+	}
+	t := c.Stills[i].Seconds
+	near := func(s Still) bool { return math.Abs(s.Seconds-t) <= AtTolerance+1e-9 }
+	if slices.ContainsFunc(c.Stills, func(s Still) bool { return !s.Look && near(s) }) {
+		return ""
+	}
+	var crops []string
+	for _, p := range with {
+		k := slices.IndexFunc(c.Stills, func(s Still) bool { return s.Path == p })
+		if k >= 0 && c.Stills[k].Look && !fullFrame(c.Stills[k]) && near(c.Stills[k]) {
+			crops = append(crops, c.rel(p))
+		}
+	}
+	if len(crops) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (full frame for crop %s)", strings.Join(crops, ", "))
+}
+
 // textCrops are the look crops (no grid) of the times at that hold content,
 // newest first, each relative to the film folder.
 func (c Claims) textCrops(at []float64) []string {
@@ -515,17 +551,22 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("# Claims to check: %s\n\n", c.Title)
+	if c.ChangedRun && !changedOnly {
+		p("**Not for the checker this round:** claims --changed wrote this full list for reference; give the checker %s, not this file.\n\n", ChangedFile)
+	}
 	if changedOnly {
-		p("Written by retake-video claims --changed from %s: only the claims new or changed since the list last sent to the checker (reworded, or citing other stills), numbered as in %s. ", c.Draft, ClaimsFile)
+		p("Written by retake-video claims --changed from %s: only the claims new or changed since the list last sent to the checker (reworded, a still they were checked on lost or re-extracted, or a still added at a time they name), numbered as in %s. ", c.Draft, ClaimsFile)
 	} else {
 		p("Written by retake-video claims from %s, word for word: one numbered claim per sentence of the draft's judgement. ", c.Draft)
 	}
 	p("Each heading is the part of the draft its claims come from, with every still that part cites listed once under it: ")
 	p("for each cited second, its still (sampled or fetched with `frames`) and the `look` images of it still in use. ")
-	p("Under a claim that says \"between a and b s\", the stills at a and at b are listed again, first: the checker says what each end shows. ")
+	p("Under a claim that names times, the stills of each time are listed again (\"at 0.250 s: …\"), first those at a and at b of a \"between a and b s\": the checker says what each end shows. ")
 	p("Under a quote marked unfinished, the stills where its text goes are listed (the last of its scene at a cut, every still through a dissolve or fade): the checker judges the quote against the fullest state they show, its final state. ")
 	p("A look crop marked clipped gives no size its clip cuts off, but its text still reads. ")
+	p("A still marked \"full frame for crop …\" is the whole frame of a time the draft cites only by that crop: it counts as cited by the crop. ")
 	p("Under a long quote, the checker compares it word by word against the look crops listed (newest first) and gives every word missing, added or different. ")
+	p("A still marked \"inside the <change> from a to b s\" lies in a dissolve, crossfade or other scene change, where pictures blend or move: in a beat's `unquoted:` answer, text from it counts only when it reads plainly and the beat doesn't already quote it. ")
 	if changedOnly {
 		p("Under each beat, the text it already quotes is given as context (\"Already quoted in this beat, don't check\"); after the beat's last claim here, the checker also answers `unquoted:` with the legible text the beat's stills show that neither its on-screen claims here nor that context gives. ")
 	} else {
@@ -554,7 +595,7 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 				p("- (the same stills as above)\n")
 			default:
 				for _, s := range cl.Stills {
-					p("- %s%s\n", c.rel(s), c.clipMark(s))
+					p("- %s%s%s%s\n", c.rel(s), c.clipMark(s), c.backsMark(s, cl.Stills), c.changeMark(s))
 				}
 				for _, t := range cl.Missing {
 					p("- (no still shows %s s: fetch it with frames or look, or cite another)\n", secs(t))
@@ -572,9 +613,9 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 			p("\n")
 		}
 		p("%d. `%s`: %s\n", i+1, cl.Field, cl.Text)
-		// The stills at both ends of a "between a and b", for the checker to
-		// say what each shows.
-		for _, t := range betweenEnds(cl.Text) {
+		// The stills of every time the claim names: both ends of a "between a
+		// and b", for the checker to say what each shows, then the others.
+		for _, t := range namedTimes(cl.Text, cl.At) {
 			stills, missing := c.resolve([]float64{t})
 			if len(missing) > 0 {
 				p("   - at %s s: (no still shows it: fetch it with frames or look, or cite another)\n", secs(t))
@@ -710,6 +751,30 @@ func betweenEnds(text string) []float64 {
 				out = append(out, v)
 			}
 		}
+	}
+	return out
+}
+
+// namedTime is a time written in a claim: a number with decimals, or a whole
+// number of seconds ("0 s"), not a share or a factor ("12.5 %", "2.2×").
+var namedTime = regexp.MustCompile(`(\d+(?:\.\d+)?)(\s*s\b)?(\s*[%×])?`)
+
+// namedTimes are the times a claim's text names, each once: the ends of each
+// "between a and b" first (named or cited, the checker says what each shows),
+// then every other time it names that at cites, however its decimals are
+// written ("0.25" names the still at 0.250).
+func namedTimes(text string, at []float64) []float64 {
+	out := betweenEnds(text)
+	for _, m := range namedTime.FindAllStringSubmatch(unquoted(text), -1) {
+		if m[3] != "" || !strings.Contains(m[1], ".") && m[2] == "" {
+			continue
+		}
+		v, err := strconv.ParseFloat(m[1], 64)
+		if err != nil || !slices.ContainsFunc(at, func(t float64) bool { return math.Abs(t-v) <= AtTolerance+1e-9 }) ||
+			slices.ContainsFunc(out, func(x float64) bool { return math.Abs(x-v) <= AtTolerance+1e-9 }) {
+			continue
+		}
+		out = append(out, v)
 	}
 	return out
 }

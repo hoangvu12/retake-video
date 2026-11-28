@@ -238,7 +238,7 @@ func TestFramesPrintsOneLinePerStillAndNotesItsProgress(t *testing.T) {
 		t.Errorf("frames printed %d lines for %d stills, want one line per still:\n%s", len(lines), len(out.Frames), r.Stdout)
 	}
 	for _, fr := range out.Frames {
-		line := fmt.Sprintf(`{"seconds": %s, "path": %q}`, strconv.FormatFloat(fr.Seconds, 'f', -1, 64), fr.Path)
+		line := fmt.Sprintf(`{"seconds": %.3f, "path": %q}`, fr.Seconds, fr.Path)
 		if !strings.Contains(r.Stdout, line) {
 			t.Errorf("stdout lacks the line %s:\n%s", line, r.Stdout)
 		}

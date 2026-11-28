@@ -50,7 +50,7 @@ func claimLines(t *testing.T, md string) map[string][]string {
 		case head != "" && strings.HasPrefix(l, "- ("):
 			stills = append(stills, strings.TrimPrefix(l, "- "))
 		case head != "" && strings.HasPrefix(l, "- "):
-			p, _, _ := strings.Cut(strings.TrimPrefix(l, "- "), " (clipped") // a clipped crop's mark
+			p, _, _ := strings.Cut(strings.TrimPrefix(l, "- "), " (") // a still's mark (clipped, full frame for a crop, in a dissolve)
 			if filepath.IsAbs(p) {
 				t.Errorf("still %s should be relative to the film folder %s", p, folder[1])
 			}
@@ -292,6 +292,48 @@ func TestClaimsListsTheEndsOfABetweenAndAsksForUnquotedText(t *testing.T) {
 	}
 }
 
+// Every time a claim names that its field cites is listed right under the
+// claim with its stills, however its decimals are written (0.25, 0.250,
+// 0.2500 all name the still 0000.250.jpg): the checker reads a claim's own
+// lines as its stills, so a named time left out there reads as "not visible".
+func TestClaimsListsTheStillsOfEveryTimeAClaimNames(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // scenes at 0, 2, 4 s
+	got := fetched(t, e, film, 2)    // 2.000, 2.250, 2.500, …
+	if len(got) < 3 {
+		t.Fatalf("fetched %v, want stills a quarter second apart", got)
+	}
+	a, b := got[1], got[2] // 2.250, 2.500
+	name := func(x float64) string { return fmt.Sprintf("%08.3f.jpg", x) }
+	for _, form := range []string{"%.2f", "%.3f", "%.4f"} {
+		shot := fmt.Sprintf("The blue is plain at "+form+" s; it is still blue between 2.000 and %.3f s.", a, b)
+		beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = shot, []any{2.0, a, b}
+		writeDraft(t, p, d)
+		_, md := claimsMD(t, e, film)
+		lines := strings.Split(md, "\n")
+		at := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, shot) })
+		if at < 0 {
+			t.Fatalf("no claim line ending %q in:\n%s", shot, md)
+		}
+		var under []string
+		for _, l := range lines[at+1:] {
+			if !strings.HasPrefix(l, "   - ") {
+				break
+			}
+			under = append(under, l)
+		}
+		for _, want := range []struct {
+			t    float64
+			file string
+		}{{2, name(2)}, {a, name(a)}, {b, name(b)}} {
+			if !slices.ContainsFunc(under, func(l string) bool {
+				return strings.Contains(l, fmt.Sprintf("at %.3f s:", want.t)) && strings.Contains(l, want.file)
+			}) {
+				t.Errorf("%s: lines under the claim %q, want one at %.3f s naming %s", form, under, want.t, want.file)
+			}
+		}
+	}
+}
+
 // A field's stills are listed once, under the field, however many
 // sentences it holds: not again under every sentence.
 func TestClaimsListsAFieldsStillsOnceUnderTheField(t *testing.T) {
@@ -436,6 +478,19 @@ func TestClaimsListsClippedCropsAndAFullFrameForATimeOnlyCropsShow(t *testing.T)
 	if _, err := os.Stat(stills[full]); err != nil {
 		t.Errorf("the full frame %s should be on disk: %v", stills[full], err)
 	}
+	// It is listed with the crop it backs, so the checker counts it as cited
+	// by that crop.
+	backs := slices.IndexFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "- ") && strings.Contains(l, filepath.Base(stills[full])+" ")
+	})
+	if backs < 0 || !strings.Contains(lines[backs], "full frame for crop") || !strings.Contains(lines[backs], filepath.Base(loneCrop.Path)) {
+		t.Errorf("the full frame's line %q should say it is the full frame for crop %s", lines[max(backs, 0)], filepath.Base(loneCrop.Path))
+	}
+	for _, brief := range []string{readTask(t, p), md} {
+		if !strings.Contains(brief, "full frame for crop") {
+			t.Errorf("the checker's brief and claims.md should say a full frame for a crop counts as cited by that crop")
+		}
+	}
 	// The long quote: the crops holding content, newest first, not the empty one.
 	q := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "`+long+`"`) })
 	ask := ""
@@ -563,6 +618,19 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Which file goes to the checker is plain: the next steps name
+	// claims-changed.md and not claims.md, and claims.md says up top that
+	// it is the full list and the checker gets claims-changed.md.
+	next := strings.Join(out.Next, "\n")
+	if !strings.Contains(next, "claims-changed.md") || !strings.Contains(next, "not claims.md") {
+		t.Errorf("next %q should say to give the checker claims-changed.md, not claims.md", out.Next)
+	}
+	if head, _, _ := strings.Cut(md, "## Claims"); !strings.Contains(head, "claims-changed.md") || !strings.Contains(head, "not this file") {
+		t.Errorf("claims.md after --changed should say up top that the checker gets claims-changed.md, not this file:\n%s", head)
+	}
+	if plain, md := claimsMD(t, e, film); plain.Changed == 0 || strings.Contains(md, "not this file") {
+		t.Errorf("a plain claims run writes the list to hand over: claims.md should carry no note pointing elsewhere")
+	}
 	changed, all := numbered(string(b)), numbered(md)
 	if len(changed) != 2 {
 		t.Fatalf("changed claims %v, want 2:\n%s", changed, b)
@@ -602,8 +670,10 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 // (the first claims run, then each list marked with claims --sent): a plain
 // run in between keeps it, and so does a --changed run, so claims changed
 // before a list was sent are listed again until it is. A claim is changed
-// when its words changed or its cited stills changed at all (a still added
-// or lost); a beat retimed re-flags nothing. An act title's stills are
+// when its words changed or a still it was checked on changed: lost, or
+// re-extracted into another picture. A still added to its field (a time
+// added to its at, a new look crop) re-lists only the claims naming its
+// time, and a beat retimed re-flags nothing. An act title's stills are
 // listed in the changed file, where its beats may not be.
 func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
@@ -620,37 +690,41 @@ func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	if out, _ := claimsMD(t, e, film); out.Changed != 0 {
 		t.Errorf("a beat retimed: changed %d, want 0", out.Changed)
 	}
-	// A still added to beat 1 (as for a "not visible" answer): its claims
-	// come back.
+	// A still added to beat 1 and a new look crop of a time it cites (as for
+	// a quote added): no claim names them, so nothing comes back.
+	cited := b1["at"].([]any)[0].(float64)
 	extra := fetched(t, e, film, 2)[1]
 	b1["at"] = append(b1["at"].([]any), extra)
+	writeDraft(t, p, d)
+	e.MustRun("look", film, fmt.Sprintf("%.3f", cited), "--crop", "0,0,50,50")
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed != 0 {
+		b, _ := os.ReadFile(out.ChangedClaims)
+		t.Errorf("a still added to beat 1 and a look crop of its time: changed %d, want 0:\n%s", out.Changed, b)
+	}
+	// The act holding beat 1 renamed: listed with its stills, not pointed above.
+	d["acts"].([]any)[1].(map[string]any)["title"] = "The blue held"
 	writeDraft(t, p, d)
 	out, _ := claimsMD(t, e, film, "--changed")
 	b, err := os.ReadFile(out.ChangedClaims)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := numbered(string(b))
-	if out.Changed < 2 || out.Changed >= first.Count || !hasLine(changed, "The blue fills the frame.") || !hasLine(changed, "The blue holds.") {
-		t.Errorf("a still added: changed %d %v, want beat 1's claims (and its act's title) only", out.Changed, changed)
-	}
-	// The act holding beat 1 is listed with its stills, not pointed above.
 	md := string(b)
 	act := md[strings.Index(md, "### acts["):]
-	if strings.Contains(act, "listed above") || !strings.Contains(act, filepath.Base(fmt.Sprintf("%08.3f.jpg", extra))) {
-		t.Errorf("an act title in the changed claims should list its own stills:\n%s", act)
+	if out.Changed != 1 || strings.Contains(act, "listed above") || !strings.Contains(act, filepath.Base(fmt.Sprintf("%08.3f.jpg", extra))) {
+		t.Errorf("an act title renamed: changed %d, want it alone, listed with its own stills:\n%s", out.Changed, md)
 	}
 	// Reworded before that list was sent: a second --changed run keeps the
-	// earlier claims and adds the reworded one; a plain run keeps them too.
+	// act and adds the reworded claim; a plain run counts them too.
 	b1["shot"] = "The blue fills the frame. The blue holds still."
 	writeDraft(t, p, d)
-	if plain, _ := claimsMD(t, e, film); plain.Changed != out.Changed {
-		t.Errorf("a plain run: changed %d, want %d", plain.Changed, out.Changed)
+	if plain, _ := claimsMD(t, e, film); plain.Changed != out.Changed+1 {
+		t.Errorf("a plain run: changed %d, want %d", plain.Changed, out.Changed+1)
 	}
 	second, _ := claimsMD(t, e, film, "--changed")
 	b, _ = os.ReadFile(second.ChangedClaims)
-	if changed := numbered(string(b)); !hasLine(changed, "The blue fills the frame.") || !hasLine(changed, "The blue holds still.") {
-		t.Errorf("second --changed before --sent: %v, want the earlier claims and the reworded one", changed)
+	if changed := numbered(string(b)); !hasLine(changed, "The blue held") || !hasLine(changed, "The blue holds still.") || hasLine(changed, "The blue fills the frame.") {
+		t.Errorf("second --changed before --sent: %v, want the act and the reworded claim", changed)
 	}
 	// Marked as sent: only what changes after. The count is the claims of
 	// the list handed over (claims-changed.md), the draft's total labelled
@@ -671,6 +745,20 @@ func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	writeDraft(t, p, d)
 	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed < 3 || out.Changed >= first.Count {
 		t.Errorf("beat 1 lost stills: changed %d, want its claims (and its act's title) only", out.Changed)
+	}
+	// A still re-extracted into another picture under its name: the claims
+	// checked on it come back.
+	e.MustRun("claims", film, "--sent")
+	still := filepath.Join(p.Folder, "frames", "scene-2", fmt.Sprintf("%08.3f.jpg", extra))
+	other, err := os.ReadFile(p.Frames[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(still, other, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed < 3 || out.Changed >= first.Count {
+		t.Errorf("beat 1's still re-extracted: changed %d, want its claims (and its act's title) only", out.Changed)
 	}
 }
 

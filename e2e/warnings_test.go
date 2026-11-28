@@ -422,6 +422,26 @@ func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
 	}
 	d["breakdown"].(map[string]any)["uncertainty"] = []any{"The footer is illegible."}
 	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"), "look")
+	// "Too <adjective> [and <adjective>] to read" parks text in every form:
+	// size is no reason to leave text out, even with a crop cited; only text
+	// called blurred or illegible on a look crop stays.
+	plain := fmt.Sprintf("%.3f", p.Frames[1].Seconds)
+	for u, warn := range map[string]bool{
+		"The French body paragraphs are too small and blurred to read in the look crop at " + cited + " s.": true,
+		"The body text is too small to read in the look crop at " + cited + " s.":                           true,
+		"The footer is too small and blurred to read.":                                                      true,
+		"The caption is too faint and soft to make out at " + plain + " s.":                                 true,
+		"The caption is too blurred to read at " + plain + " s.":                                            true,
+		"The page's body copy is unreadable.":                                                               true,
+		"The page's body copy is unreadable on the look crop at " + cited + " s.":                           false,
+		"The caption is too blurry to make out on the look crop at " + cited + " s.":                        false,
+	} {
+		d["breakdown"].(map[string]any)["uncertainty"] = []any{u}
+		ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]")
+		if warn && len(ws) != 1 || !warn && len(ws) != 0 {
+			t.Errorf("%q: warnings %+v, want a warning: %v", u, ws, warn)
+		}
+	}
 	d["breakdown"].(map[string]any)["uncertainty"] = []any{}
 	// In a beat or the type treatment too.
 	beatAt(d, 1)["shot"] = "A blue field; its small label text is left out."
@@ -582,12 +602,14 @@ func TestAnOnsetAtASceneStartNeedsNoEarlierStill(t *testing.T) {
 	d := sceneDraft(t, p, nil, nil)
 	const path = "breakdown.beats[1].shot"
 	for _, x := range every[:2] { // the scene's first frame, and one frame on
-		for _, shot := range []string{"The frame is blue from %.3f s.", "The blue is complete at %.3f s."} {
+		for _, shot := range []string{"The frame is blue from %.3f s.", "The blue is complete at %.3f s.", "The frame is blue by %.3f s."} {
 			s := fmt.Sprintf(shot, x)
 			beatAt(d, 1)["shot"], beatAt(d, 1)["at"] = s, []any{x}
 			writeDraft(t, p, d)
-			if v := validateRun(t, e, film); hasProblem(v.Errors, path) {
-				t.Errorf("%q: errors %+v, want none at %s", s, v.Errors, path)
+			var v warnedOut
+			e.Run("validate", film).Decode(t, &v)
+			if hasProblem(v.Errors, path) || hasProblem(v.Warnings, path) {
+				t.Errorf("%q: errors %+v, warnings %+v, want none at %s", s, v.Errors, v.Warnings, path)
 			}
 		}
 	}
@@ -723,6 +745,49 @@ func TestAHalfTypedQuoteBeforeADissolveCitesAStillThroughIt(t *testing.T) {
 	}
 	if !strings.Contains(un, "unfinished:") || !strings.Contains(un, "fullest") {
 		t.Errorf("unfinished line %q should ask for the fullest state the stills show", un)
+	}
+}
+
+// The stills a beat cites inside a dissolve or fade are marked so in
+// claims.md, the change's span named, and the checker's brief lists text in
+// them as unquoted only when it reads plainly and isn't quoted already: the
+// fading text of a dissolve is not unquoted text.
+func TestClaimsMarksTheStillsInsideADissolve(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmTypingDissolve.Path(t) // a cross-fade over 3.0-3.6 s
+	p := prepare(t, e, film)
+	if len(p.Scenes) != 2 || p.Scenes[1].Transition == nil || p.Scenes[1].Transition.Kind == "cut" {
+		t.Fatalf("scenes %+v, want two, the second by a dissolve", p.Scenes)
+	}
+	tr := p.Scenes[1].Transition
+	through := fetched(t, e, film, 1, "--from", fmt.Sprintf("%.3f", tr.From), "--to", fmt.Sprintf("%.3f", tr.To), "--step", "0.08")
+	if len(through) < 3 {
+		t.Fatalf("stills through the dissolve %v, want several", through)
+	}
+	d := sceneDraft(t, p, "Everyone deserves beau (never completes)", nil)
+	beatAt(d, 0)["at"] = []any{0.0, through[1]}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	line := func(x float64) string {
+		for _, l := range strings.Split(md, "\n") {
+			if strings.HasPrefix(l, "- ") && strings.Contains(l, fmt.Sprintf("%08.3f.jpg", x)) {
+				return l
+			}
+		}
+		t.Fatalf("claims.md lists no still at %.3f:\n%s", x, md)
+		return ""
+	}
+	span := fmt.Sprintf("inside the %s from %.3f to %.3f s", tr.Kind, tr.From, tr.To)
+	if l := line(through[1]); !strings.Contains(l, span) {
+		t.Errorf("the still inside the change %q should say %q", l, span)
+	}
+	if l := line(0); strings.Contains(l, "inside the") {
+		t.Errorf("the still before the change %q is marked inside it", l)
+	}
+	for name, text := range map[string]string{"claims.md": md, "the task file": readTask(t, p)} {
+		if !strings.Contains(text, `"inside the`) || !strings.Contains(text, "reads plainly") {
+			t.Errorf("%s should tell the checker to list text from a still inside a dissolve as unquoted only when it reads plainly", name)
+		}
 	}
 }
 

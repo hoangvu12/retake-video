@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/draw"
 	"os"
@@ -19,7 +20,7 @@ import (
 func init() {
 	register("claims", command{
 		usage: "<film> [--changed | --sent]",
-		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded or citing other stills since the list last sent to the checker; --sent marks exactly the list last written (the first one too) as given to the checker, and names any claim changed since it was written",
+		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded, or with a still lost or re-extracted since the list last sent to the checker (a still added counts only for a claim naming its time); --sent marks exactly the list last written (the first one too) as given to the checker, and names any claim changed since it was written",
 		run:   runClaims,
 	})
 }
@@ -84,6 +85,7 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	in.Before = sentClaims(film)
+	in.ChangedRun = onlyChanged
 	md, claims := in.Markdown(draft)
 	path := film.Path(bd.ClaimsFile)
 	if err := store.WriteFile(path, []byte(md)); err != nil {
@@ -129,8 +131,12 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		res.Next = []string{fmt.Sprintf("No claim is new or changed since the list last sent to the checker, so there is nothing to check: run retake-video validate %s.", q)}
 	} else {
 		res.NeedsSent = true
+		hand := fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task)
+		if onlyChanged {
+			hand = fmt.Sprintf("Give the checker %s, not claims.md (the full list, rewritten for reference), and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task)
+		}
 		res.Next = []string{
-			fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task),
+			hand,
 			fmt.Sprintf("Run retake-video claims %s --sent right after handing it over, before you edit the draft again: it marks exactly this list as sent (the first list too); until then each claims --changed lists these claims again with any changed since.", q),
 		}
 	}
@@ -138,6 +144,9 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		res.Next = append([]string{"Fetch a still for every unresolved time (frames or look) or cite another, then run claims again."}, res.Next...)
 	}
 	c.Note("%d claims written to %s, %d new or changed since the list last sent to the checker", len(claims), path, res.Changed)
+	if onlyChanged && res.Changed > 0 {
+		c.Note("the checker gets %s, not %s", give, filepath.Base(path))
+	}
 	return res, nil
 }
 
@@ -337,7 +346,7 @@ func claimStills(film store.Film, ms filmMeasures) ([]bd.Still, error) {
 	for _, f := range append(append([]bd.Frame{}, ms.parts.Sampled...), ms.parts.Requested...) {
 		// A look image a claim made citable is listed with the looks below.
 		if !isLookPath(film, f.Path) {
-			out = append(out, bd.Still{Seconds: f.Seconds, Path: f.Path})
+			out = append(out, bd.Still{Seconds: f.Seconds, Path: f.Path, Sum: fileSum(f.Path)})
 		}
 	}
 	looks, err := film.Looks()
@@ -355,7 +364,7 @@ func claimStills(film store.Film, ms filmMeasures) ([]bd.Still, error) {
 		if err != nil {
 			continue
 		}
-		s := bd.Still{Seconds: lk.Seconds, Path: path, Look: true}
+		s := bd.Still{Seconds: lk.Seconds, Path: path, Look: true, Sum: fileSum(path)}
 		s.Crop, s.Grid = lookName(lk.Path)
 		clipped := lk.Clipped
 		if clipped == nil && s.Crop != nil && !s.Grid {
@@ -373,6 +382,18 @@ func claimStills(film store.Film, ms filmMeasures) ([]bd.Still, error) {
 		out = append(out, d.Still)
 	}
 	return out, nil
+}
+
+// fileSum is a checksum of a still's file ("" when it can't be read): a
+// still re-extracted into another picture under its name has another.
+func fileSum(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	h := fnv.New64a()
+	h.Write(b)
+	return strconv.FormatUint(h.Sum64(), 16)
 }
 
 func isLookPath(film store.Film, path string) bool {

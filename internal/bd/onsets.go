@@ -290,6 +290,27 @@ func citedElsewhere(d Draft, i int) []float64 {
 // with a look crop, instead of quoting it (see also leftUnsaid).
 var parkedPhrases = regexp.MustCompile(`(?i)\b(not included|untranscribed|unquoted|left (?:out|unquoted)|leaves? out|leaving out|omit(?:s|ted)?|(?:treated|read|kept) as texture|too (?:small|soft|fine|tiny|faint) to(?: \w+){0,2})\b`)
 
+// tooPhrase is "too <adjective> [and <adjective>] to read" (or make out,
+// transcribe, quote…): it parks text, unless every adjective says the text
+// can't be read (blurred, illegible) and a look crop is cited. A size or
+// faintness is no reason: a full-resolution crop reads it.
+var tooPhrase = regexp.MustCompile(`(?i)\btoo\s+(\w+(?:(?:\s*,\s*|\s+(?:and|or)\s+)(?:too\s+)?\w+)*)\s+to\s+(?:read|make out|be read|be made out|transcribe|quote|decipher)\b`)
+
+// tooExcuse says a sentence's "too … to read" gives a reason other than the
+// text being unreadable (see tooPhrase).
+func tooExcuse(s string) bool {
+	m := tooPhrase.FindStringSubmatch(s)
+	if m == nil {
+		return false
+	}
+	for _, w := range regexp.MustCompile(`\w+`).FindAllString(m[1], -1) {
+		if lw := strings.ToLower(w); lw != "and" && lw != "or" && lw != "too" && !unsettled.MatchString(w) {
+			return true
+		}
+	}
+	return false
+}
+
 // textWords say a sentence is about text, so a parked phrase in it parks
 // text (not a camera move left out).
 var textWords = regexp.MustCompile(`(?i)\b(texts?|copy|strings?|labels?|lines?|words?|wording|captions?|titles?|headings?|quoted?|quotes|spellings?|paragraphs?|lettering|footers?|body|interface|ui|names?|digits?|numbers?|numerals?|letters?|characters?|print|readouts?|counters?|countdowns?)\b`)
@@ -426,10 +447,10 @@ func parkedText(d Draft, crops []float64) []Problem {
 	for _, p := range parts {
 		for _, s := range Sentences(p.text) {
 			bare := unquoted(s)
-			if !textWords.MatchString(bare) || unsettled.MatchString(bare) && cropped(s, p.at) {
+			if !textWords.MatchString(bare) || !tooExcuse(bare) && unsettled.MatchString(bare) && cropped(s, p.at) {
 				continue
 			}
-			m := cmp.Or(leftUnsaid(bare), parkedPhrases.FindString(bare))
+			m := cmp.Or(leftUnsaid(bare), parkedPhrases.FindString(bare), tooPhrase.FindString(bare))
 			if m == "" {
 				// Called illegible without saying it is left out: a cited
 				// still named is enough.

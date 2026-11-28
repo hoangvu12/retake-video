@@ -305,9 +305,11 @@ Then answer with one line per claim, in the list's order:
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
   with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
   s" must show it on the still at a.
-- Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
-  with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
-  shows>", any text in them quoted letter for letter as it stands there (half typed included).
+- Under a claim, "at <seconds> s:" lines list again the stills of each time it names; the claim still stands on
+  every still under its heading. Under a "between a and b s" claim, whatever the verdict, end its line with what
+  each end shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b shows>",
+  any text in them quoted letter for letter as it stands there (half typed included).
+- A still marked "full frame for crop ..." is the whole frame of a time cited by that crop: it counts as cited.
 - A quote marked "(never completes)" must match the fullest state the stills its "unfinished:" line lists show,
   on the last where the text still reads; say what each shows. With no such line, it must match the fullest state
   its stills show.
@@ -316,7 +318,9 @@ Then answer with one line per claim, in the list's order:
 - After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
   with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
-  "Already quoted in this beat, don't check" line counts as quoted: don't check it.
+  "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
+  <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
+  unquoted only when it reads plainly and the beat doesn't already quote it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.
@@ -571,7 +575,7 @@ func (t Task) Markdown() string {
 	p("- a \"by X s\" with no cited still within %g s before X: fetch one, or write \"between a and X s\";\n", ByWindow)
 	p("- an uncertain scene change named as a sure kind: call it uncertain;\n")
 	p("- text quoted in a changing stretch while a later still of it is cited nowhere: quote its last legible state;\n")
-	p("- text left out (\"digits are not read\", \"no claim is made about the wording\", \"not all quoted\", \"treated as texture\"): quote it, or call it illegible, blurred or cut off and name the `look` crop's still in the same entry;\n")
+	p("- text left out (\"digits are not read\", \"no claim is made about the wording\", \"not all quoted\", \"treated as texture\", \"too small and blurred to read\"): quote it, or call it illegible, blurred or cut off and name the `look` crop's still in the same entry;\n")
 	p("- a size by eye (\"fills the left half\", \"covers most of the frame\") with no measured %%: measure it or use a softer word;\n")
 	p("- an arrival (see Arrivals) its beat cites no still of within %g s after it: see Arrivals;\n", ArrivalWindow)
 	p("- a first beat over %g s that something arrives in after its first %g s: end the hook before it;\n", CoarseHook, HookLead)
@@ -597,7 +601,7 @@ func (t Task) Markdown() string {
 	p("   - contradicted or not visible: when the answer differs from what you read, re-open that still yourself before you change the draft; checkers misread too. Then rewrite the claim to what the still shows, cite a still that shows it, or move it to `uncertainty`; a rejected on-screen text stays in `onScreenText`, corrected;\n")
 	p("   - \"between a and b s\": if the still at a already shows the thing, or the one at b doesn't show it complete, re-date it;\n")
 	p("   - `unquoted:`: quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.\n")
-	p("4. Check what you changed: run `retake-video claims %s --changed`, which writes `%s` beside claims.md with only the claims new or changed since the last list marked sent, numbered as in claims.md, with their stills and each changed beat's text already quoted; hand it over and run `--sent` as in 2. ", quote(t.Film), ChangedFile)
+	p("4. Check what you changed: run `retake-video claims %s --changed`, which writes `%s` beside claims.md with only the claims new or changed since the last list marked sent, numbered as in claims.md, with their stills and each changed beat's text already quoted; hand `%s` over, not claims.md (rewritten in full, for reference only), and run `--sent` as in 2. ", quote(t.Film), ChangedFile, ChangedFile)
 	p("`--sent` names any claim edited after the list was written (`changedSince`); the next `--changed` lists it. ")
 	p("Repeat 3 and 4 until the checker confirms every claim it gets, and make no edit after your last `claims --sent` (`validate` warns at `claims` when you do: run `--changed` and re-check again). Then run `validate`.\n\n")
 	p("The checker's brief:\n\n```text\n%s```\n", CheckerBrief)

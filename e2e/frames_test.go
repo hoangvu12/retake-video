@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -389,4 +390,32 @@ func TestFramesIndexListsEveryCitableStill(t *testing.T) {
 			t.Errorf("still %.3f is in scene %d, want %d", s.Seconds, s.Scene, want)
 		}
 	}
+}
+
+// Every time the CLI prints for citing has 3 decimals, trailing zeros kept
+// (2.240, never 2.24), the way still names, task.md and claims.md write it:
+// frames, frames --index, look and scenes alike.
+func TestEveryCitableTimeIsPrintedWithThreeDecimals(t *testing.T) {
+	e, film, p, _ := preparedCuts(t) // 25 fps: stills at 2.240, 2.520, …
+	fetched(t, e, film, 2)
+	time := regexp.MustCompile(`"(seconds|start|end|time|from|to|still)": (-?\d+(?:\.\d+)?)`)
+	for _, args := range [][]string{
+		{"frames", film, "2", "--from", "2.000", "--to", "3.000"},
+		{"frames", film, "--index"},
+		{"look", film, "2.24"},
+		{"scenes", film},
+		{"breakdown", film},
+	} {
+		out := e.MustRun(args...).Stdout
+		ms := time.FindAllStringSubmatch(out, -1)
+		if len(ms) == 0 {
+			t.Fatalf("%v prints no times:\n%s", args, out)
+		}
+		for _, m := range ms {
+			if !regexp.MustCompile(`^-?\d+\.\d{3}$`).MatchString(m[2]) {
+				t.Errorf("%v prints %s %s, want 3 decimals", args, m[1], m[2])
+			}
+		}
+	}
+	_ = p
 }

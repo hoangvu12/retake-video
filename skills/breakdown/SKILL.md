@@ -237,8 +237,9 @@ and the stills, catches that.
      add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.
 4. **Check what you changed:** `retake-video claims <film> --changed` writes `claims-changed.md` (its
    `changedClaims` path): only the claims new or changed since the last list marked sent, numbered as in
-   `claims.md`, with their stills and each changed beat's text already quoted. Hand it over and run `--sent` as in
-   2. `--sent` names any claim edited after the list was written (`changedSince`); the next `--changed` lists it.
+   `claims.md`, with their stills and each changed beat's text already quoted. Hand `claims-changed.md` over, not
+   `claims.md` (rewritten in full, for reference only), and run `--sent` as in 2. `--sent` names any claim edited
+   after the list was written (`changedSince`); the next `--changed` lists it.
 
    Repeat 3 and 4 until the checker confirms every claim it gets. Make no edit after your last `claims --sent`:
    `validate` warns at `claims` when you do; then run `--changed` and re-check again.
@@ -274,9 +275,11 @@ Then answer with one line per claim, in the list's order:
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
   with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
   s" must show it on the still at a.
-- Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
-  with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
-  shows>", any text in them quoted letter for letter as it stands there (half typed included).
+- Under a claim, "at <seconds> s:" lines list again the stills of each time it names; the claim still stands on
+  every still under its heading. Under a "between a and b s" claim, whatever the verdict, end its line with what
+  each end shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b shows>",
+  any text in them quoted letter for letter as it stands there (half typed included).
+- A still marked "full frame for crop ..." is the whole frame of a time cited by that crop: it counts as cited.
 - A quote marked "(never completes)" must match the fullest state the stills its "unfinished:" line lists show,
   on the last where the text still reads; say what each shows. With no such line, it must match the fullest state
   its stills show.
@@ -285,7 +288,9 @@ Then answer with one line per claim, in the list's order:
 - After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
   with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
-  "Already quoted in this beat, don't check" line counts as quoted: don't check it.
+  "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
+  <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
+  unquoted only when it reads plainly and the beat doesn't already quote it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.

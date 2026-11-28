@@ -53,7 +53,7 @@ type framesResult struct {
 // print writes the result compactly: the scene on the first line, then one
 // line per still with its seconds and path, then the sheets.
 func (r framesResult) print(w io.Writer) error {
-	num := func(x float64) string { return strconv.FormatFloat(x, 'f', -1, 64) }
+	num := func(x float64) string { return strconv.FormatFloat(x, 'f', 3, 64) }
 	var b strings.Builder
 	fmt.Fprintf(&b, `{"scene": %d, "start": %s, "end": %s, "stills": [`, r.Scene, num(r.Start), num(r.End))
 	for i, s := range r.Stills {
@@ -299,7 +299,7 @@ func (r indexResult) print(w io.Writer) error {
 		if i == len(r.Stills)-1 {
 			sep = ""
 		}
-		fmt.Fprintf(&b, "\n  {\"seconds\": %s, \"scene\": %d, \"path\": %s}%s", strconv.FormatFloat(s.Seconds, 'f', -1, 64), s.Scene, path, sep)
+		fmt.Fprintf(&b, "\n  {\"seconds\": %s, \"scene\": %d, \"path\": %s}%s", strconv.FormatFloat(s.Seconds, 'f', 3, 64), s.Scene, path, sep)
 	}
 	b.WriteString("\n]}\n")
 	_, err := io.WriteString(w, b.String())

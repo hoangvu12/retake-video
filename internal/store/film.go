@@ -55,12 +55,13 @@
 //	                 palette, written by `claims` for the blind re-check (the
 //	                 CLI never reads it)
 //	  claims.json    the claims last sent to the checker (heading, field,
-//	                 text, cited times, the stills listed for them):
-//	                 written only by `claims --sent` (the first list
-//	                 too), read by `claims` and `validate`; a claim new,
-//	                 reworded or citing other stills since is a changed
-//	                 one (a still added to a field changes only the
-//	                 claims naming its time, when one does)
+//	                 text, cited times, the stills listed for them and
+//	                 each still file's checksum): written only by
+//	                 `claims --sent` (the first list too), read by
+//	                 `claims` and `validate`; a claim new, reworded, or
+//	                 with a still it was checked on lost or re-extracted
+//	                 since is a changed one (a still added to its field
+//	                 changes only a claim naming its time)
 //	  claims-written.json
 //	                 {list, handed, claims}: the list last written
 //	                 (claims.md or claims-changed.md), how many claims
