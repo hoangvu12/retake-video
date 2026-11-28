@@ -2,6 +2,7 @@
 package analyze
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -61,10 +62,13 @@ type Measure struct {
 	SharpX []float64 `json:"sharpX"`
 	SharpY []float64 `json:"sharpY"`
 
-	rgb   []byte // n frames of 32x18 rgb24, in rgb32x18.bin
-	fine  []byte // n frames of fineW x fineH luma, in luma80x45.bin
-	src   string // the video measured, for sharp stills (see sharpLuma)
-	sharp map[int][]float64
+	rgb     []byte                     // n frames of 32x18 rgb24, in rgb32x18.bin
+	fine    []byte                     // n frames of fineW x fineH luma, in luma80x45.bin
+	src     string                     // the video measured, for sharp stills (see sharpLuma)
+	film    store.Film                 // the film folder it was loaded from (none: not kept)
+	scenes  []Scene                    // the scenes found, on first use (see Scenes)
+	derived map[string]json.RawMessage // derived.json's entries, on first use (see memo)
+	sharp   map[int][]float64
 	// arrived are the frames things arrive at (see arrivals), from
 	// arrivals.json, kept by Detail; nil when it never ran.
 	arrived []int
@@ -90,6 +94,7 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 	if m, ok := loadCache(f, stamp); ok {
 		m.src = f.Video
 		m.readArrivals(f, stamp)
+		m.film = f
 		return m, true, nil
 	}
 	m, err = measure(f.Video)
@@ -98,6 +103,7 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 	}
 	m.Stamp = stamp
 	m.src = f.Video
+	m.film = f
 	// rgb first: measure.json is what makes the pair valid.
 	if err := store.WriteFile(f.Path(rgbFile), m.rgb); err != nil {
 		return nil, false, err
@@ -112,10 +118,15 @@ func Load(f store.Film) (m *Measure, cached bool, err error) {
 }
 
 // arrivalsRec is arrivals.json: the frames things arrive at (see
-// arrivals), stamped like measure.json.
+// arrivals), stamped like measure.json, and for each the first frame its
+// ink shows in (Shows, as long as Frames; none in a file from before).
 type arrivalsRec struct {
 	store.Stamp
 	Frames []int `json:"frames"`
+	Shows  []int `json:"shows,omitempty"`
+	// Leaving are the frames of those where more ink goes than comes (see
+	// leavingShare).
+	Leaving []int `json:"leaving,omitempty"`
 }
 
 // readArrivals reads arrivals.json into m.arrived while it stands.

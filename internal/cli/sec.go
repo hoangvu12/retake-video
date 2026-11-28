@@ -29,14 +29,20 @@ func (s sceneItem) MarshalJSON() ([]byte, error) {
 	}{plain(s), sec(s.Start), sec(s.End), sec(s.Seconds)})
 }
 
+// A cut has no mid-change still: its still is null.
 func (t transition) MarshalJSON() ([]byte, error) {
 	type plain transition
+	var still *sec
+	if t.Kind != analyze.KindCut && t.Still > 0 {
+		s := sec(t.Still)
+		still = &s
+	}
 	return json.Marshal(struct {
 		plain
-		From  sec `json:"from"`
-		To    sec `json:"to"`
-		Still sec `json:"still"`
-	}{plain(t), sec(t.From), sec(t.To), sec(t.Still)})
+		From  sec  `json:"from"`
+		To    sec  `json:"to"`
+		Still *sec `json:"still"`
+	}{plain(t), sec(t.From), sec(t.To), still})
 }
 
 func (s compactScene) MarshalJSON() ([]byte, error) {

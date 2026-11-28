@@ -190,7 +190,7 @@ func TestClaimsListsEverySentenceWithTheStillsItCites(t *testing.T) {
 	for _, sc := range p.Scenes {
 		for _, c := range sc.Camera {
 			rows++
-			if row := fmt.Sprintf("| %d | %.3f | %.3f | %s | %.1f |", sc.Index, c.From, c.To, c.Move, c.Amount); !strings.Contains(md[i:], row) {
+			if row := fmt.Sprintf("| %d | %.3f | %.3f | %s | %.1f ", sc.Index, c.From, c.To, c.Move, c.Amount); !strings.Contains(md[i:], row) {
 				t.Errorf("measured block lacks the camera row %q:\n%s", row, md[i:])
 			}
 		}
@@ -663,6 +663,83 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 	// Nothing to check: the next steps send nothing to the checker.
 	if next := strings.Join(after.Next, "\n"); strings.Contains(next, "Give the checker") || strings.Contains(next, "--sent") || !strings.Contains(next, "validate") {
 		t.Errorf("no claim changed: next %q should say there is nothing to check and go on to validate", after.Next)
+	}
+}
+
+// Text the uncertainty section names (small, blurred or cut off) is covered:
+// claims.md and claims-changed.md list those entries, marked covered, and
+// each unquoted ask leaves them out, so the checker stops listing them.
+// Entries naming no text are not listed.
+func TestClaimsListTheTextTheUncertaintySectionCovers(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	text := "The corner label 'v2.1 beta' on the blue is cut off by the frame's edge on the crop at 3.000 s, so it is not quoted."
+	other := "The sound's tempo is a guess."
+	d["breakdown"].(map[string]any)["uncertainty"] = []any{text, other}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	e.MustRun("claims", film, "--sent")
+	beatAt(d, 1)["shot"] = "The blue holds."
+	writeDraft(t, p, d)
+	out, _ := claimsMD(t, e, film, "--changed")
+	changed, err := os.ReadFile(out.ChangedClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, list := range map[string]string{"claims.md": md, "claims-changed.md": string(changed)} {
+		head, rest, ok := strings.Cut(list, "## Covered by the uncertainty section")
+		if !ok || !strings.Contains(rest, "- "+text) || strings.Contains(rest, other) {
+			t.Errorf("%s should list the uncertainty entry naming text (only) under a Covered section:\n%s", name, list)
+			continue
+		}
+		if !strings.Contains(head+rest, "nor any entry under Covered") {
+			t.Errorf("%s: the unquoted ask should leave out the text the Covered entries name:\n%s", name, list)
+		}
+	}
+}
+
+// A claim the checker found not visible may be fixed only by citing more
+// stills, which re-lists nothing: claims --changed --also <numbers> brings
+// those claims back, numbered as in the list last handed over, without
+// re-sending the rest; a number no claim of that list has is an error.
+func TestClaimsChangedAlsoBringsBackNamedClaims(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	b1 := beatAt(d, 1)
+	b1["shot"] = "The blue fills the frame. The blue holds."
+	writeDraft(t, p, d)
+	first, md := claimsMD(t, e, film)
+	e.MustRun("claims", film, "--sent")
+	n := numbered(md)[fmt.Sprintf("`shot`: The blue holds.")]
+	if n == "" {
+		t.Fatalf("no numbered claim 'The blue holds.' in:\n%s", md)
+	}
+	// Fixed by citing another still: nothing names it, so plain --changed
+	// sends nothing.
+	b1["at"] = append(b1["at"].([]any), fetched(t, e, film, 2)[1])
+	writeDraft(t, p, d)
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed != 0 {
+		t.Fatalf("a still added: changed %d, want 0", out.Changed)
+	}
+	out, _ := claimsMD(t, e, film, "--changed", "--also", n)
+	b, err := os.ReadFile(out.ChangedClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := numbered(string(b))
+	if out.Changed != 1 || len(changed) != 1 || changed["`shot`: The blue holds."] != n {
+		t.Errorf("--also %s: changed %d, %v; want claim %s alone, numbered %s:\n%s", n, out.Changed, changed, n, n, b)
+	}
+	e.MustRun("claims", film, "--sent")
+	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed != 0 {
+		t.Errorf("after --sent: changed %d, want 0", out.Changed)
+	}
+	for _, bad := range [][]string{
+		{"claims", film, "--changed", "--also", strconv.Itoa(first.Count + 1)},
+		{"claims", film, "--changed", "--also", "x"},
+		{"claims", film, "--also", n},
+	} {
+		if r := e.Run(bad...); r.Code == 0 {
+			t.Errorf("%v: exit 0, want an error", bad)
+		}
 	}
 }
 

@@ -243,8 +243,13 @@ func (m *Measure) transition(b *boundary, prev, minLen int) change {
 		if o != nil {
 			ev += fmt.Sprintf("; %s %s (%.0f%% explained)", o.name(), o.way(), 100*o.explained)
 		}
-		return change{KindScale, from, round2(c), ev, mid, camSpan{move: MoveLayer, a: from, e: e, skip: -1,
-			note: fmt.Sprintf("part of the frame scales into the next scene: %s %s, as the scene table measures", r.name(), r.way())}}
+		// The rest is not measured to hold: a part that moves or scales
+		// less than a part is told may still.
+		note := fmt.Sprintf("part of the frame scales into the next scene: %s %s, as the scene table measures; the rest is not measured to hold (it may move or scale less)", r.name(), r.way())
+		if o != nil {
+			note = fmt.Sprintf("parts of the frame scale into the next scene: %s %s while %s %s, as the scene table measures", r.name(), r.way(), o.name(), o.way())
+		}
+		return change{KindScale, from, round2(c), ev, mid, camSpan{move: MoveLayer, a: from, e: e, skip: -1, note: note}}
 	}
 	if left, even, ok := m.blendLeft(a, e); ok && left <= blendLeft {
 		c := 0.6 + 0.4*min(1, (blendLeft-left)/blendLeft)

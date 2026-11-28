@@ -16,21 +16,19 @@ import (
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
 	"github.com/hoangvu12/retake-video/internal/bd"
-	"github.com/hoangvu12/retake-video/internal/ff"
 	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 func init() {
 	register("frames", command{
-		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>] [--sheet] | <film> --index",
-		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to; --sheet also tiles them into contact sheets with their seconds printed; --index lists every still you may cite (sampled or fetched) with its seconds, scene and path",
+		usage: "<film> <scene> [--from <seconds>] [--to <seconds>] [--step <seconds>] [--sheet] | <film> --closer | <film> --index",
+		help:  "write stills a quarter second (or --step) apart across one scene, or the part of it from --from to --to; --sheet also tiles them into contact sheets with their seconds printed; --closer makes every run the task file's step 2 lists, with their sheets, a few stills at a time; --index lists every still you may cite (sampled or fetched) with its seconds, scene and path",
 		run:   runFrames,
 	})
 }
 
 const (
-	stillWidth = 960  // px, every still the CLI writes
-	frameStep  = 0.25 // seconds between requested stills
+	frameStep = 0.25 // seconds between requested stills
 )
 
 // frameItem is one still: the exact time of the frame it shows, and its
@@ -177,9 +175,15 @@ func seenStill(film store.Film, t float64) (fr store.SeenFrame, requested, ok bo
 }
 
 func runFrames(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, []string{"sheet", "index"})
+	words, opts, err := parseFlags(args, []string{"from", "to", "step"}, []string{"sheet", "index", "closer"})
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := opts["closer"]; ok {
+		if len(words) != 1 || len(opts) > 1 {
+			return nil, usagef("frames --closer takes one film and nothing else")
+		}
+		return framesCloser(c, words[0])
 	}
 	if _, ok := opts["index"]; ok {
 		if len(words) != 1 || len(opts) > 1 {
@@ -217,48 +221,151 @@ func runFrames(c *Ctx, args []string) (any, error) {
 		return nil, fmt.Errorf("--from %s --to %s holds no part of scene %d (%.3f to %.3f s)",
 			opts["from"], opts["to"], sc.Index, sc.Start, sc.End)
 	}
-	res := framesResult{Scene: sc.Index, Start: round(sc.Start, 3), End: round(sc.End, 3), Stills: []frameItem{}}
-	dir := filepath.Join("frames", fmt.Sprintf("scene-%d", sc.Index))
-	if err := os.MkdirAll(film.Path(dir), 0o755); err != nil {
+	c.Note("scene %d: writing up to %d stills, %.3f to %.3f s…", sc.Index, len(frameTimes(m, from, to, step, last)), from, to)
+	_, sheet := opts["sheet"]
+	runs, made, err := fetchRuns(film, m, []stillRun{{sc: sc, from: from, to: to, step: step, last: last, sheet: sheet}})
+	if err != nil {
 		return nil, err
 	}
+	res := runs[0].res
+	c.Note("scene %d: %d stills written, %d reused; they count as seen (cite them by seconds)", sc.Index, made, len(res.Stills)-made)
+	if sheet {
+		c.Note("scene %d: %s of the stills with their seconds (not citable: cite the stills)", sc.Index, plural(len(res.Sheets), "contact sheet"))
+	}
+	return res, nil
+}
+
+// stillRun is one frames run: the stills of scene sc from from to to (and
+// to itself when last), a still every step seconds, with contact sheets
+// when sheet; cmd is the command line it stands for (frames --closer).
+type stillRun struct {
+	sc             analyze.Scene
+	from, to, step float64
+	last, sheet    bool
+	cmd            string
+	res            framesResult
+	dir            string
+}
+
+// fetchRuns makes the runs: each still not already on disk is written once
+// (a few ffmpeg processes at a time), all of them recorded as seen in one go,
+// then each run's sheets. made is how many stills were written.
+func fetchRuns(film store.Film, m *analyze.Measure, runs []stillRun) ([]stillRun, int, error) {
+	var ks []int
 	var add []store.SeenFrame
-	made, reused := 0, 0
-	ks := frameTimes(m, from, to, step, last)
-	c.Note("scene %d: writing up to %d stills, %.3f to %.3f s…", sc.Index, len(ks), from, to)
-	for _, k := range ks {
-		t := m.FrameSeconds(k)
-		fr, _, ok, err := seenStill(film, t)
-		if err != nil {
-			return nil, err
+	planned := map[string]bool{}
+	for i := range runs {
+		r := &runs[i]
+		r.res = framesResult{Scene: r.sc.Index, Start: round(r.sc.Start, 3), End: round(r.sc.End, 3), Stills: []frameItem{}}
+		r.dir = filepath.Join("frames", fmt.Sprintf("scene-%d", r.sc.Index))
+		if err := os.MkdirAll(film.Path(r.dir), 0o755); err != nil {
+			return nil, 0, err
 		}
-		if ok {
-			reused++
-		} else {
-			fr = store.SeenFrame{Seconds: t, Path: filepath.ToSlash(filepath.Join(dir, fmt.Sprintf("%08.3f.jpg", t)))}
-			// Through a temporary file: another `frames` on this scene may
-			// be reading the same still.
-			err := store.WriteVia(film.Path(filepath.FromSlash(fr.Path)), func(tmp string) error {
-				return ff.Still(film.Video, m.SourceFPS(), k, stillWidth, tmp)
-			})
+		for _, k := range frameTimes(m, r.from, r.to, r.step, r.last) {
+			t := m.FrameSeconds(k)
+			fr, _, ok, err := seenStill(film, t)
 			if err != nil {
-				return nil, fmt.Errorf("still at %.3f s: %w", t, err)
+				return nil, 0, err
 			}
-			add = append(add, fr)
-			made++
+			if !ok {
+				fr = store.SeenFrame{Seconds: t, Path: filepath.ToSlash(filepath.Join(r.dir, fmt.Sprintf("%08.3f.jpg", t)))}
+				if !planned[fr.Path] {
+					planned[fr.Path] = true
+					ks, add = append(ks, k), append(add, fr)
+				}
+			}
+			r.res.Stills = append(r.res.Stills, frameItem{Seconds: t, Path: film.Path(filepath.FromSlash(fr.Path))})
 		}
-		res.Stills = append(res.Stills, frameItem{Seconds: t, Path: film.Path(filepath.FromSlash(fr.Path))})
+	}
+	if err := stillsAtOnce(film, m, ks, add); err != nil {
+		return nil, 0, fmt.Errorf("still at %w", err)
 	}
 	if err := film.AddRequestedFrames(add); err != nil {
+		return nil, 0, err
+	}
+	for i := range runs {
+		r := &runs[i]
+		if !r.sheet {
+			continue
+		}
+		base := film.Path(filepath.Join(r.dir, fmt.Sprintf("sheet_%08.3f-%08.3f", r.from, r.to)))
+		var err error
+		if r.res.Sheets, err = writeSheets(r.res.Stills, base); err != nil {
+			return nil, 0, err
+		}
+	}
+	return runs, len(ks), nil
+}
+
+// closerResult is what frames --closer prints: each run the task file's
+// step 2 lists, with how many stills it holds and its contact sheets, and
+// how many stills were written.
+type closerResult struct {
+	Runs    []closerRunOut `json:"runs"`
+	Written int            `json:"written"`
+	Next    []string       `json:"next"`
+}
+
+type closerRunOut struct {
+	Run    string   `json:"run"`
+	Stills int      `json:"stills"`
+	Sheets []string `json:"sheets"`
+}
+
+// framesCloser makes every frames run the task file's step 2 lists (see
+// closerRuns), in one go.
+func framesCloser(c *Ctx, arg string) (any, error) {
+	film, err := store.OpenFilm(arg)
+	if err != nil {
 		return nil, err
 	}
-	c.Note("scene %d: %d stills written, %d reused; they count as seen (cite them by seconds)", sc.Index, made, reused)
-	if _, ok := opts["sheet"]; ok {
-		base := film.Path(filepath.Join(dir, fmt.Sprintf("sheet_%08.3f-%08.3f", from, to)))
-		if res.Sheets, err = writeSheets(res.Stills, base); err != nil {
-			return nil, err
+	rec, ok, err := bd.ReadSampled(film)
+	if err != nil {
+		return nil, err
+	}
+	q := quoteArg(filmArg(film))
+	if !ok {
+		return nil, fmt.Errorf("%s has not been prepared (or its source changed since): run retake-video breakdown %s first", film.Title, q)
+	}
+	m, _, err := analyze.Load(film)
+	if err != nil {
+		return nil, err
+	}
+	scenes := m.Scenes()
+	closer := closerRuns(m, taskScenes(sceneItems(m, scenes, nil)), rec)
+	cmds := bd.CloserCommands(filmArg(film), closer)
+	var runs []stillRun
+	total := 0
+	for i, cl := range closer {
+		sc := scenes[cl.Scene-1]
+		r := stillRun{sc: sc, from: sc.Start, to: sc.End, step: frameStep, sheet: true, cmd: cmds[i]}
+		if cl.To > cl.From {
+			// As frames --from --to reads the run's printed seconds.
+			from, to := round(cl.From, 3), round(cl.To, 3)
+			r.last = to < sc.End-0.0005
+			r.from, r.to = max(from, sc.Start), min(to, sc.End)
 		}
-		c.Note("scene %d: %s of the stills with their seconds (not citable: cite the stills)", sc.Index, plural(len(res.Sheets), "contact sheet"))
+		if cl.Step > 0 {
+			r.step, _ = strconv.ParseFloat(strconv.FormatFloat(cl.Step, 'g', -1, 64), 64)
+		}
+		total += len(frameTimes(m, r.from, r.to, r.step, r.last))
+		runs = append(runs, r)
+	}
+	c.Note("making the %s the task file's step 2 lists: up to %d stills, a few at a time…", plural(len(runs), "frames run"), total)
+	runs, made, err := fetchRuns(film, m, runs)
+	if err != nil {
+		return nil, err
+	}
+	res := closerResult{Runs: []closerRunOut{}, Written: made}
+	sheets := 0
+	for _, r := range runs {
+		res.Runs = append(res.Runs, closerRunOut{Run: r.cmd, Stills: len(r.res.Stills), Sheets: r.res.Sheets})
+		sheets += len(r.res.Sheets)
+	}
+	c.Note("%d stills written, the rest already there; %s (not citable: cite the stills)", made, plural(sheets, "contact sheet"))
+	res.Next = []string{
+		fmt.Sprintf("Run retake-video frames %s --index once: it lists every still you may cite, with its seconds, scene and path.", q),
+		"Read each run's contact sheets (its seconds printed on every still) and open the stills you cite.",
 	}
 	return res, nil
 }

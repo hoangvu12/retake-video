@@ -41,6 +41,12 @@ type Claims struct {
 	// ChangedRun says claims --changed writes this claims.md: the checker
 	// gets claims-changed.md instead, which claims.md says up top.
 	ChangedRun bool
+	// Covered are the draft's uncertainty entries that name on-screen text
+	// (see CoveredText): the checker lists none of it as unquoted.
+	Covered []string
+	// Also are claims of the list last sent to bring back as changed though
+	// they are not (claims --changed --also): fixed only by citing stills.
+	Also []ClaimKey
 }
 
 // Still is one still of the film on disk. A look image (Look) has its crop
@@ -226,6 +232,20 @@ func (c Claims) markChanged(out []Claim) {
 			}
 		}
 		out[i].Changed = !slices.ContainsFunc(c.Before, out[i].sameAs)
+	}
+	// Each claim named with Also comes back: the claim under the same heading
+	// with its words, else one in the same section (its beat retimed).
+	for _, k := range c.Also {
+		same := func(cl Claim) bool { return cl.Text == k.Text && cl.Field == k.Field && cl.Heading == k.Heading }
+		i := slices.IndexFunc(out, same)
+		if i < 0 {
+			i = slices.IndexFunc(out, func(cl Claim) bool {
+				return cl.Text == k.Text && cl.Field == k.Field && section(cl.Heading) == section(k.Heading)
+			})
+		}
+		if i >= 0 {
+			out[i].Changed = true
+		}
 	}
 }
 
@@ -448,6 +468,23 @@ func (c Claims) Markdown(d Draft) (string, []Claim) {
 	return c.render(claims, false), claims
 }
 
+// textEntry says an uncertainty entry is about on-screen text: it quotes
+// some, or names text, words or lines left unread.
+var textEntry = regexp.MustCompile(`(?i)(?:^|[\s(])['‘“"]\S|\b(texts?|words?|lines?|labels?|paragraphs?|captions?|letters?|copy|illegible|legible|blurred|unreadable|cut off|truncated|small type|quoted)\b`)
+
+// CoveredText are the uncertainty entries of the draft that name on-screen
+// text: what the draft says it could not read or quote, which the checker
+// does not list as unquoted.
+func CoveredText(d Draft) []string {
+	var out []string
+	for _, u := range d.Breakdown.Uncertainty {
+		if u = strings.TrimSpace(u); u != "" && textEntry.MatchString(u) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
 // ChangedMarkdown renders the claims that are new or changed since the list
 // last sent to the checker (see Claims.Before), numbered as in claims.md,
 // each heading with every still its claims need.
@@ -577,6 +614,16 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 		p("Still paths are relative to the film folder `%s`: open `%s` for `%s`.\n\n", c.Folder,
 			filepath.Join(c.Folder, "sampled", "0001.000.jpg"), filepath.Join("sampled", "0001.000.jpg"))
 	}
+	covered := ""
+	if len(c.Covered) > 0 {
+		covered = " nor any entry under Covered names"
+		p("## Covered by the uncertainty section, don't list as unquoted\n\n")
+		p("The draft says it could not read or quote this text (small, blurred or cut off): in an `unquoted:` answer, leave out any text these entries name. They are not claims: don't answer them.\n\n")
+		for _, u := range c.Covered {
+			p("- %s\n", u)
+		}
+		p("\n")
+	}
 	p("## Claims\n\n")
 	var last []string
 	head := ""
@@ -673,11 +720,11 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 			// After a beat's last changed claim, the ask against the
 			// beat's whole text: the changed quotes and the context.
 			if section(head) == "breakdown.beats" && !slices.ContainsFunc(claims[i+1:], func(n Claim) bool { return n.Changed && n.Heading == head }) {
-				p("   - (also answer `%d: unquoted: …` with every legible text these stills show that neither the on-screen claims above nor the text already quoted in this beat gives, or `%d: unquoted: none`)\n", i+1, i+1)
+				p("   - (also answer `%d: unquoted: …` with every legible text these stills show that neither the on-screen claims above nor the text already quoted in this beat gives%s, or `%d: unquoted: none`)\n", i+1, covered, i+1)
 			}
 		case cl.Field == "onScreenText" && strings.HasPrefix(cl.Text, "on screen: ") &&
 			(i+1 >= len(claims) || claims[i+1].Heading != cl.Heading || claims[i+1].Field != "onScreenText"):
-			p("   - (also answer `%d: unquoted: …` with every legible text these stills show that no on-screen claim of this beat quotes, or `%d: unquoted: none`)\n", i+1, i+1)
+			p("   - (also answer `%d: unquoted: …` with every legible text these stills show that no on-screen claim of this beat quotes%s, or `%d: unquoted: none`)\n", i+1, covered, i+1)
 		}
 		if i+1 < len(claims) && claims[i+1].Heading != head {
 			p("\n")

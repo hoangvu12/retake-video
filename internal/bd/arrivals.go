@@ -16,6 +16,9 @@ type Arrival struct {
 	From  float64     `json:"from"`
 	To    float64     `json:"to"`
 	Box   *[4]float64 `json:"box"`
+	// Leaving says more ink went than came over most of it: mostly
+	// something leaving (or moving off), not arriving.
+	Leaving bool `json:"leaving,omitempty"`
 }
 
 // ArrivalWindow is how long after an arrival a still cited by its beat
@@ -70,7 +73,11 @@ func uncitedArrivals(d Draft, r Rules) []Problem {
 			if a.To > a.From+0.0005 {
 				span += "–" + secs(a.To)
 			}
-			missed = append(missed, fmt.Sprintf("%s s (scene %d, %s)", span, a.Scene, a.where()))
+			where := a.where()
+			if a.Leaving {
+				where = "leaving: " + where
+			}
+			missed = append(missed, fmt.Sprintf("%s s (scene %d, %s)", span, a.Scene, where))
 		}
 		if first == nil {
 			continue
@@ -100,7 +107,7 @@ func coarseHook(d Draft, r Rules) []Problem {
 	at := math.Inf(1)
 	later := func(t float64) bool { return t > b.StartSeconds+HookLead && t < b.EndSeconds-0.0005 }
 	for _, a := range r.Arrivals {
-		if later(a.From) {
+		if later(a.From) && !a.Leaving {
 			at = math.Min(at, a.From)
 		}
 	}
@@ -130,10 +137,15 @@ func (t Task) arrivals(p func(string, ...any)) {
 	}
 	p("Moments text or a mark arrived on a held picture (a line typing on, a label landing, an item popping in), measured frame by frame: `from` is the first frame showing it, `to` the last of those close together, and `where` the box around what changed, in %% of the frame, with a `look --crop` to read it. ")
 	p("For each, the beat it falls in cites a still from its `from` to %g s after its `to` and says what arrived, quoting any text (`validate` warns otherwise). ", ArrivalWindow)
-	p("If that still shows no real change (some arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time.\n\n")
+	p("If that still shows no real change (some arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time. ")
+	p("A row marked leaving is a moment where far more ink went than came (a headline typing off, a part sliding away): describe what goes there, never as something arriving.\n\n")
 	p("| scene | from | to | where |\n|---|---|---|---|\n")
 	for _, a := range t.Arrivals {
-		p("| %d | %s | %s | %s |\n", a.Scene, secs(a.From), secs(a.To), a.where())
+		where := a.where()
+		if a.Leaving {
+			where = "leaving: " + where
+		}
+		p("| %d | %s | %s | %s |\n", a.Scene, secs(a.From), secs(a.To), where)
 	}
 	p("\n")
 }

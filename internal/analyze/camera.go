@@ -156,7 +156,20 @@ func (c CameraMove) Size() string {
 	if c.Factor > 0 {
 		return fmt.Sprintf("%.2f×", c.Factor)
 	}
-	return fmt.Sprintf("%.1f", c.Amount)
+	if c.Move == MoveUnclear || c.Move == MoveHold {
+		return fmt.Sprintf("%.1f", c.Amount)
+	}
+	return fmt.Sprintf("%.1f %% of the %s", c.Amount, c.Axis())
+}
+
+// Axis is the frame's side a move's amount is measured on: the height for a
+// tilt or a layer whose note says a part moves up or down, else the width.
+func (c CameraMove) Axis() string {
+	if c.Move == MoveTiltUp || c.Move == MoveTiltDown ||
+		c.Move == MoveLayer && (strings.Contains(c.Note, "moves up") || strings.Contains(c.Note, "moves down")) {
+		return "height"
+	}
+	return "width"
 }
 
 // Step judgements, see the comment at the top.
@@ -180,8 +193,15 @@ type stepJudgement struct {
 	sx, sy [tilesX * tilesY]float64
 }
 
-// Camera lists the camera's moves over scenes[i], end to end.
+// Camera lists the camera's moves over scenes[i], end to end (kept in
+// derived.json: see memo).
 func (m *Measure) Camera(scenes []Scene, i int) []CameraMove {
+	var out []CameraMove
+	m.memo("camera", fmt.Sprint(i, scenesKey(scenes)), &out, func() { out = m.camera(scenes, i) })
+	return out
+}
+
+func (m *Measure) camera(scenes []Scene, i int) []CameraMove {
 	s := scenes[i]
 	fps := m.FPS
 	a := m.clamp(int(math.Round(s.Start * fps)))
@@ -866,9 +886,12 @@ func layerOf(judged []stepJudgement, lo, hi, from, to, per int) (float64, string
 		ty += my[k]
 		path += math.Hypot(mx[k], my[k])
 	}
+	// How far, in % of the frame: a move one way on each axis's own length
+	// (up or down in % of the height, as the row says: see Size), a spread
+	// along its path in % of the width.
 	amount := 0.0
 	if k := float64(len(moves)); k > 0 {
-		amount = math.Hypot(tx/k, ty/k)
+		amount = math.Hypot(tx/k/rgbW, ty/k/rgbH) * rgbW
 		if !strings.HasPrefix(way, "moves") {
 			amount = path / k
 		}

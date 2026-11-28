@@ -28,6 +28,10 @@ var (
 	unfinishedPhrase = regexp.MustCompile(`(?i)\b(never (?:completes?|finishes|finished|completed)|unfinished|half[- ]typed|mid[- ]word|mid[- ]typing|still typing)\b`)
 	bracketNote      = regexp.MustCompile(`[(\[]([^)\]]*)[)\]]`)
 	unfinishedNote   = regexp.MustCompile(`(?i)\b(typing|typed on|partial(?:ly)?|incomplete|cut off|truncated)\b`)
+	// A note saying only that the frame's edge cuts the text off ("cut off at
+	// the frame edge") is about where it sits, not about it typing.
+	typingNote = regexp.MustCompile(`(?i)\b(typing|typed on|partial(?:ly)?|incomplete|mid[- ]word)\b`)
+	edgeNote   = regexp.MustCompile(`(?i)\b(edges?|frame|crop(?:ped)?|border|margin|left|right|top|bottom)\b`)
 )
 
 func unfinished(quote string) bool {
@@ -35,7 +39,7 @@ func unfinished(quote string) bool {
 		return true
 	}
 	for _, m := range bracketNote.FindAllStringSubmatch(quote, -1) {
-		if unfinishedNote.MatchString(m[1]) {
+		if unfinishedNote.MatchString(m[1]) && (typingNote.MatchString(m[1]) || !edgeNote.MatchString(m[1])) {
 			return true
 		}
 	}
@@ -95,7 +99,12 @@ func endOfText(bt Beat, scenes []Scene, frame float64) (lastStill, bool) {
 		}
 	}
 	end := min(s.End, bt.EndSeconds)
+	// The scene's last frame; a beat ending inside its scene may cite the
+	// still at its own end for its text's last state (the edge rule).
 	last := math.Round((end-frame)/frame) * frame
+	if end < s.End-0.0005 {
+		last = math.Round(end/frame) * frame
+	}
 	if last < s.Start {
 		return lastStill{}, false
 	}
@@ -145,17 +154,17 @@ func halfTyped(d Draft, r Rules) []Problem {
 				continue
 			}
 			var msg string
+			var have []string
+			for _, t := range slices.Sorted(slices.Values(r.Frames)) {
+				if ls.in(t) && !slices.Contains(have, secs(t)) {
+					have = append(have, secs(t))
+				}
+			}
+			on := "none yet"
+			if len(have) > 0 {
+				on = strings.Join(have, ", ") + " s"
+			}
 			if ls.through != "" {
-				var have []string
-				for _, t := range slices.Sorted(slices.Values(r.Frames)) {
-					if ls.in(t) && !slices.Contains(have, secs(t)) {
-						have = append(have, secs(t))
-					}
-				}
-				on := "none yet"
-				if len(have) > 0 {
-					on = strings.Join(have, ", ") + " s"
-				}
 				plain := ""
 				if ls.plain > 0 {
 					plain = fmt.Sprintf(", plain ground at %s s", secs(ls.plain))
@@ -165,9 +174,9 @@ func halfTyped(d Draft, r Rules) []Problem {
 					"Fetch the stills through it with retake-video frames %s %d --from %s --to %s --step %s, cite the latest where the text still reads, and quote the fullest state those stills show.",
 					q, ls.through, secs(ls.from), secs(ls.last), ls.scene, plain, on, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(throughStep(ls, r.Frame)))
 			} else {
-				msg = fmt.Sprintf("%q is marked unfinished, but this beat cites no still of its final state: the last still before the text goes is at %s s (scene %d). "+
-					"Fetch it with retake-video frames %s %d --from %s --to %s --step %s, cite it, and quote what it shows, as far as the text has typed there.",
-					q, secs(ls.last), ls.scene, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(r.Frame))
+				msg = fmt.Sprintf("%q is marked unfinished, but this beat cites no still of its final state, from %s to %s s (scene %d), just before the text goes. Stills of that span on disk: %s. "+
+					"Cite the latest (or fetch every frame of it with retake-video frames %s %d --from %s --to %s --step %s and cite the last), and quote what it shows, as far as the text has typed there.",
+					q, secs(ls.from), secs(ls.last), ls.scene, on, r.filmArg(), ls.scene, secs(ls.from), secs(ls.last), stepArg(r.Frame))
 			}
 			ps = append(ps, Problem{Path: fmt.Sprintf("breakdown.beats[%d].onScreenText", i), Message: msg})
 			break

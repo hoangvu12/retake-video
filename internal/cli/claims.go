@@ -19,8 +19,8 @@ import (
 
 func init() {
 	register("claims", command{
-		usage: "<film> [--changed | --sent]",
-		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded, or with a still lost or re-extracted since the list last sent to the checker (a still added counts only for a claim naming its time); --sent marks exactly the list last written (the first one too) as given to the checker, and names any claim changed since it was written",
+		usage: "<film> [--changed [--also <numbers>] | --sent]",
+		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded, or with a still lost or re-extracted since the list last sent to the checker (a still added counts only for a claim naming its time), and --also 12,40 adds those claims, numbered as in that list (fixed by citing stills); --sent marks exactly the list last written (the first one too) as given to the checker, and names any claim changed since it was written",
 		run:   runClaims,
 	})
 }
@@ -42,7 +42,7 @@ type claimsResult struct {
 }
 
 func runClaims(c *Ctx, args []string) (any, error) {
-	words, opts, err := parseFlags(args, nil, []string{"changed", "sent"})
+	words, opts, err := parseFlags(args, []string{"also"}, []string{"changed", "sent"})
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +50,10 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		return nil, usagef("claims takes one film")
 	}
 	_, onlyChanged := opts["changed"]
+	alsoArg, hasAlso := opts["also"]
+	if hasAlso && !onlyChanged {
+		return nil, usagef("--also goes with --changed: claims <film> --changed --also <numbers>")
+	}
 	if _, sent := opts["sent"]; sent {
 		if onlyChanged {
 			return nil, usagef("claims takes --changed or --sent, not both")
@@ -86,6 +90,12 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	}
 	in.Before = sentClaims(film)
 	in.ChangedRun = onlyChanged
+	in.Covered = bd.CoveredText(draft)
+	if hasAlso {
+		if in.Also, err = alsoClaims(alsoArg, in.Before); err != nil {
+			return nil, err
+		}
+	}
 	md, claims := in.Markdown(draft)
 	path := film.Path(bd.ClaimsFile)
 	if err := store.WriteFile(path, []byte(md)); err != nil {
@@ -187,6 +197,26 @@ func readWritten(film store.Film) (writtenList, bool, error) {
 		return writtenList{}, false, fmt.Errorf("%s: %w", film.Path(bd.WrittenFile), err)
 	}
 	return w, true, nil
+}
+
+// alsoClaims are the claims --also names ("12,40"), each a number as the
+// checker saw it in the list last sent (sent, in claims.md's order).
+func alsoClaims(arg string, sent []bd.ClaimKey) ([]bd.ClaimKey, error) {
+	if sent == nil {
+		return nil, usagef("--also names claims of the list last sent to the checker, and none is marked sent yet: run claims --sent after handing a list over")
+	}
+	var out []bd.ClaimKey
+	for _, f := range strings.FieldsFunc(arg, func(r rune) bool { return r == ',' || r == ' ' }) {
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 1 || n > len(sent) {
+			return nil, usagef("--also takes claim numbers from 1 to %d, as in the list last sent to the checker, separated by commas, got %q", len(sent), f)
+		}
+		out = append(out, sent[n-1])
+	}
+	if len(out) == 0 {
+		return nil, usagef("--also takes claim numbers, separated by commas (--also 12,40)")
+	}
+	return out, nil
 }
 
 // sentClaims are the claims last marked sent to the checker (nil: none).

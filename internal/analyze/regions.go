@@ -432,6 +432,7 @@ type scaleFacts struct {
 	shrink    float64               // the steps' log scales above 0 summed: the part shrinking
 	grow      float64               // the steps' -log scales above 0 summed: growing
 	explained float64
+	leads     bool // it explains enough of its change to be the part named first
 }
 
 func (f scaleFacts) path() float64 { return f.shrink + f.grow }
@@ -529,19 +530,24 @@ func (m *Measure) regionScale(a, e int, whole float64) (best scaleFacts, other *
 			continue
 		}
 		f.explained = 1 - d/d0
-		if f.explained >= regionExplains && f.explained >= whole+regionLead &&
-			float64(scaling) >= regionAgree*float64(changing) && math.Exp(f.path()) >= regionScaleMin {
+		// A part that scales: its own fit beats the whole frame's, mostly by
+		// scaling, by regionScaleMin or more. To lead, it must also explain
+		// regionExplains of its change; the opposite part, beside one that
+		// leads, needn't (a phone shrinking a little as the panel beside it
+		// grows is partly covered by it).
+		if f.explained >= whole+regionLead && float64(scaling) >= regionAgree*float64(changing) && math.Exp(f.path()) >= regionScaleMin {
+			f.leads = f.explained >= regionExplains
 			found = append(found, f)
 		}
 	}
-	if len(found) == 0 {
-		return scaleFacts{}, nil, false
-	}
-	bi := 0
+	bi := -1
 	for i, f := range found {
-		if f.explained*f.path() > found[bi].explained*found[bi].path() {
+		if f.leads && (bi < 0 || f.explained*f.path() > found[bi].explained*found[bi].path()) {
 			bi = i
 		}
+	}
+	if bi < 0 {
+		return scaleFacts{}, nil, false
 	}
 	best = found[bi]
 	for i, f := range found {

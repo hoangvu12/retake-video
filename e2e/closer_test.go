@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -245,5 +246,79 @@ func TestFramesPrintsOneLinePerStillAndNotesItsProgress(t *testing.T) {
 	}
 	if !strings.Contains(r.Stderr, "writing") {
 		t.Errorf("frames should note the stills it is writing:\n%s", r.Stderr)
+	}
+}
+
+// frames --closer makes every run the next steps list in one command, its
+// stills written a few at a time: the same stills and contact sheets as
+// running the listed commands one after another, each run's sheets listed
+// with it. The next steps name it before the list.
+func TestFramesCloserMakesEveryListedRunAtOnce(t *testing.T) {
+	film := testkit.FilmCuts.Path(t)
+	one := testkit.New(t)
+	p := prepare(t, one, film)
+	cmds := frameCommands(p)
+	if len(cmds) < 3 {
+		t.Fatalf("next steps list %d frames runs, want several:\n%s", len(cmds), strings.Join(p.Next, "\n"))
+	}
+	closer := fmt.Sprintf("retake-video frames %s --closer", filepath.ToSlash(film))
+	if next := strings.Join(p.Next, "\n"); !strings.Contains(next, closer) || strings.Index(next, closer) > strings.Index(next, cmds[0]) {
+		t.Errorf("next steps should name %q before the list:\n%s", closer, next)
+	}
+	sheets := 0
+	for _, cmd := range cmds {
+		var out struct {
+			Sheets []string `json:"sheets"`
+		}
+		one.MustRun(strings.Fields(strings.TrimPrefix(cmd, "retake-video "))...).Decode(t, &out)
+		sheets += len(out.Sheets)
+	}
+	all := testkit.New(t)
+	prepare(t, all, film)
+	var got struct {
+		Runs []struct {
+			Run    string   `json:"run"`
+			Stills int      `json:"stills"`
+			Sheets []string `json:"sheets"`
+		} `json:"runs"`
+		Written int      `json:"written"`
+		Next    []string `json:"next"`
+	}
+	all.MustRun("frames", film, "--closer").Decode(t, &got)
+	if len(got.Runs) != len(cmds) {
+		t.Fatalf("--closer made %d runs, want the %d listed: %+v", len(got.Runs), len(cmds), got.Runs)
+	}
+	gotSheets := 0
+	for i, r := range got.Runs {
+		if r.Run != cmds[i] || r.Stills == 0 || len(r.Sheets) == 0 {
+			t.Errorf("run %d: %+v, want %q with its stills and sheets", i, r, cmds[i])
+		}
+		for _, s := range r.Sheets {
+			if _, err := os.Stat(s); err != nil {
+				t.Errorf("sheet %s: %v", s, err)
+			}
+		}
+		gotSheets += len(r.Sheets)
+	}
+	if gotSheets != sheets {
+		t.Errorf("--closer wrote %d contact sheets, the listed runs %d", gotSheets, sheets)
+	}
+	if !strings.Contains(strings.Join(got.Next, "\n"), "--index") {
+		t.Errorf("next %q should point to frames --index", got.Next)
+	}
+	type idx struct {
+		Stills []struct {
+			Seconds float64 `json:"seconds"`
+			Scene   int     `json:"scene"`
+		} `json:"stills"`
+	}
+	a, b := testkit.JSON[idx](one, "frames", film, "--index"), testkit.JSON[idx](all, "frames", film, "--index")
+	if fmt.Sprint(a.Stills) != fmt.Sprint(b.Stills) {
+		t.Errorf("--closer's stills differ from the listed runs':\n%v\n%v", b.Stills, a.Stills)
+	}
+	// Run again: every still is there, none written.
+	all.MustRun("frames", film, "--closer").Decode(t, &got)
+	if got.Written != 0 {
+		t.Errorf("second --closer wrote %d stills, want 0", got.Written)
 	}
 }

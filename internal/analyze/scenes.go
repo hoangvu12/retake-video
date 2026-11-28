@@ -1,9 +1,13 @@
 package analyze
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"slices"
 	"sort"
+
+	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 // Thresholds for scene detection, all in one place. Pixel values run 0..255;
@@ -186,8 +190,100 @@ type boundary struct {
 	dip   bool // the change passes through a plain ground
 }
 
-// Scenes finds the film's scenes.
+// Scenes finds the film's scenes: from scenes.json while it stands (the same
+// measurements, by the same build of the program), else by finding them and
+// keeping them there. Finding them takes seconds on a long film, and every
+// command that names a scene needs them.
 func (m *Measure) Scenes() []Scene {
+	if m.scenes != nil {
+		return slices.Clone(m.scenes)
+	}
+	stamp, keep := m.scenesStamp()
+	if keep {
+		var rec scenesRec
+		if ok, _ := store.ReadStamped(m.film.Path(scenesFile), stamp, &rec); ok && rec.Scenes != nil {
+			m.scenes = make([]Scene, len(rec.Scenes))
+			for i, s := range rec.Scenes {
+				m.scenes[i] = s.scene()
+			}
+			return slices.Clone(m.scenes)
+		}
+	}
+	m.scenes = m.findScenes()
+	if keep {
+		rec := scenesRec{Stamp: stamp, Scenes: make([]sceneRec, len(m.scenes))}
+		for i, s := range m.scenes {
+			rec.Scenes[i] = recOf(s)
+		}
+		store.WriteJSON(m.film.Path(scenesFile), rec) // a cache: a failed write only costs time
+	}
+	return slices.Clone(m.scenes)
+}
+
+// scenesFile caches the scenes found (see Scenes).
+const scenesFile = "scenes.json"
+
+// scenesRec is scenes.json: the scenes found, unexported fields included,
+// stamped with the measurements' stamp and the program's build.
+type scenesRec struct {
+	store.Stamp
+	Scenes []sceneRec `json:"scenes"`
+}
+
+type sceneRec struct {
+	Index      int     `json:"index"`
+	Start      float64 `json:"start"`
+	End        float64 `json:"end"`
+	OpensWith  string  `json:"opensWith"`
+	Kind       string  `json:"kind"`
+	From       float64 `json:"from"`
+	To         float64 `json:"to"`
+	Confidence float64 `json:"confidence"`
+	Evidence   string  `json:"evidence"`
+	Still      float64 `json:"still"`
+	First      int     `json:"first"`
+	At         int     `json:"at"`
+	CamMove    string  `json:"camMove"`
+	CamA       int     `json:"camA"`
+	CamE       int     `json:"camE"`
+	CamSkip    int     `json:"camSkip"`
+	CamNote    string  `json:"camNote"`
+	CamFactor  float64 `json:"camFactor"`
+	CamAmount  float64 `json:"camAmount"`
+}
+
+func recOf(s Scene) sceneRec {
+	return sceneRec{s.Index, s.Start, s.End, s.OpensWith, s.Kind, s.From, s.To, s.Confidence, s.Evidence, s.Still,
+		s.first, s.at, s.cam.move, s.cam.a, s.cam.e, s.cam.skip, s.cam.note, s.cam.factor, s.cam.amount}
+}
+
+func (r sceneRec) scene() Scene {
+	return Scene{Index: r.Index, Start: r.Start, End: r.End, OpensWith: r.OpensWith, Kind: r.Kind, From: r.From, To: r.To,
+		Confidence: r.Confidence, Evidence: r.Evidence, Still: r.Still, first: r.First, at: r.At,
+		cam: camSpan{move: r.CamMove, a: r.CamA, e: r.CamE, skip: r.CamSkip, note: r.CamNote, factor: r.CamFactor, amount: r.CamAmount}}
+}
+
+// scenesStamp is the stamp scenes.json carries: the measurements' own, with
+// the program's build (its size and time) added to the source, so a new
+// build finds the scenes afresh. keep is false when the measurements came
+// from no film folder or the program can't be read.
+func (m *Measure) scenesStamp() (store.Stamp, bool) {
+	if m.film.Dir == "" || m.Stamp.Source == "" {
+		return store.Stamp{}, false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return store.Stamp{}, false
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return store.Stamp{}, false
+	}
+	return store.Stamp{Version: m.Stamp.Version, Source: fmt.Sprintf("%s|%d-%d", m.Stamp.Source, st.Size(), st.ModTime().UnixNano())}, true
+}
+
+// findScenes finds the film's scenes from its measurements.
+func (m *Measure) findScenes() []Scene {
 	fps := m.FPS
 	var bs []boundary
 	for _, i := range m.hardCuts() {

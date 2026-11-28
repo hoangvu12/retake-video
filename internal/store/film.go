@@ -14,7 +14,16 @@
 //	  luma80x45.bin  cached 80x45 luma frames, n*3600 bytes, for fitting a
 //	                 part's scale and shift; valid only while measure.json is
 //	  arrivals.json  the frames where text or a mark arrives, measured by the
-//	                 sampling pass, stamped with the source's fingerprint
+//	                 sampling pass, with the first frame each one's ink shows
+//	                 in and those where more ink goes than comes (leaving),
+//	                 stamped with the source's fingerprint
+//	  scenes.json    the scenes found from measure.json, kept so commands
+//	                 don't find them again; stamped with measure.json's stamp
+//	                 and the program's build (a new build finds them afresh)
+//	  derived.json   what is worked out from the measurements and takes
+//	                 seconds (each scene's camera rows, the end-card
+//	                 candidate), each keyed by its inputs; stands while
+//	                 scenes.json's stamp does
 //	  frames/scene-<n>/<seconds>.jpg
 //	                 stills asked for with `frames`, 960 px wide (a time
 //	                 a sampled frame already shows is not written again)

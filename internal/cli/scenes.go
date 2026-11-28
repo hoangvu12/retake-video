@@ -66,7 +66,7 @@ type transition struct {
 	Evidence   string  `json:"evidence"`
 	// Still is the time of the frame the evidence names (the plain ground of
 	// a dissolve, the peak blur of a whip, the blend of a crossfade, else the
-	// middle of the change), 0 for a cut.
+	// middle of the change), 0 for a cut (null in the JSON).
 	Still float64 `json:"still"`
 }
 

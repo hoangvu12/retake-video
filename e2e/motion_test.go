@@ -55,6 +55,37 @@ func TestALayerRowNeedsAPartThatTrulyHolds(t *testing.T) {
 	})
 }
 
+// A layer row's amount names the axis it is measured on: a part moving up or
+// down in % of the frame's height, one moving left or right in % of its
+// width, in the task file's camera table.
+func TestALayerRowsAmountNamesItsAxis(t *testing.T) {
+	cases := []struct {
+		f        testkit.Film
+		at       float64
+		way      string
+		axis     string
+		min, max float64
+	}{
+		{testkit.FilmLayerUp, 2.25, "moves up", "of the height", 26, 40}, // 60 px of 180
+		{testkit.FilmLayerRise, 1.4, "moves up", "of the height", 8, 12}, // 18 px of 180
+		{testkit.FilmLayer, 2.5, "left", "of the width", 25, 50},         // 130 px of 320
+	}
+	for _, tc := range cases {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			t.Parallel()
+			p := prepare(t, testkit.New(t), tc.f.Path(t))
+			got := moveAt(p.Scenes[0].Camera, tc.at)
+			if got.Move != "layer" || !strings.Contains(got.Note, tc.way) || got.Amount < tc.min || got.Amount > tc.max {
+				t.Fatalf("at %.2f s the camera %+v, want a layer that %s %.0f-%.0f %% %s (all %+v)", tc.at, got, tc.way, tc.min, tc.max, tc.axis, p.Scenes[0].Camera)
+			}
+			row := fmt.Sprintf("| layer | %.1f %% %s | %s |", got.Amount, tc.axis, got.Note)
+			if task := readTask(t, p); !strings.Contains(task, row) {
+				t.Errorf("task file lacks the row ending %q", row)
+			}
+		})
+	}
+}
+
 // No camera move is read through a dissolve: the rows over it are unclear,
 // and the pan before it stops where the picture starts to fade.
 func TestACameraSpanOverlappingADissolveIsUnclear(t *testing.T) {

@@ -318,8 +318,17 @@ func (m *Measure) settles(lo, ref int) (int, xform) {
 }
 
 // EndCard finds the film's end-card candidate (see the comment above): ok
-// is false when there is none.
+// is false when there is none (kept in derived.json: see memo).
 func (m *Measure) EndCard(scenes []Scene) (EndHold, bool) {
+	var r struct {
+		Hold EndHold
+		OK   bool
+	}
+	m.memo("endcard", scenesKey(scenes), &r, func() { r.Hold, r.OK = m.endCard(scenes) })
+	return r.Hold, r.OK
+}
+
+func (m *Measure) endCard(scenes []Scene) (EndHold, bool) {
 	for s := len(scenes) - 1; s >= 0; s-- {
 		a := m.clamp(int(scenes[s].Start*m.FPS + 0.5))
 		e := min(m.Frames, int(scenes[s].End*m.FPS+0.5))

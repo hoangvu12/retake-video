@@ -17,8 +17,8 @@ the order of work and the standard to write to.
 with forward slashes. Every `retake-video` command prints pure JSON on stdout, with full paths, and progress notes on
 stderr: read the JSON yourself, without python or jq, which may not be installed. On exit 1, read the `error` and the
 line on stderr, fix what it says, and run the command again. Run `retake-video` commands one after another, never two
-at once. `breakdown` and `frames` can take over 2 minutes on a one-minute film: give them a 10-minute timeout, or run
-them in the background and wait for them to finish. Write any scratch file of your own (an index dump) inside the
+at once. `breakdown` and `frames --closer` can take several minutes on a long or large film: run them in the
+background and wait for them to finish before the next command. Write any scratch file of your own (an index dump) inside the
 film's work folder (the folder task.md is in), never in the shared work folder above it.
 
 ## 1. Prepare
@@ -38,11 +38,11 @@ the cookie in the chat.
 
 ## 2. Look closer first
 
-Before you write anything, and before any helper starts, run every `retake-video frames` command listed under the
-task file's step 2, one at a time, in order. They fetch stills between the sampled frames: whole scenes, dense runs
-before scene changes that cut off changing text, and every frame of the last 0.5 s before each scene change, where
-short states fall between stills. Each run's `--sheet` writes its contact sheets (`sheets`: 25 stills each with their
-seconds printed, not citable) for reading many stills at a glance.
+Before you write anything, and before any helper starts, run `retake-video frames <film> --closer` once, in the
+background, and wait for it. It makes every `frames` run the task file's step 2 lists: stills between the sampled
+frames over whole scenes, dense runs before scene changes that cut off changing text, and every frame of the last
+0.5 s before each scene change, where short states fall between stills. Each run comes back with its contact sheets
+(`sheets`: 25 stills each with their seconds printed, not citable) for reading many stills at a glance.
 
 Then run `retake-video frames <film> --index` once. It lists every still you may cite (sampled or fetched) with its
 seconds, scene and path: take paths from it, not from each run's output. Cite every still by its seconds exactly as
@@ -118,7 +118,8 @@ you guess it to be. Aim for posts.design's standard:
     (a black frame, corner brackets flashing on): the every-frame stills before each scene change show them.
   - **Arrivals:** for each row of the task file's Arrivals table, the beat it falls in cites a still just after it
     and says what arrived (its text quoted, read with the row's crop). If that still shows no real change (some
-    arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time.
+    arrivals are faint shifts), cite it anyway and say so in one short `uncertainty` line naming the time. A row
+    marked leaving is mostly something going: describe what goes, never as an arrival.
 - **Scene changes:** describe each one by the `kind` the task file's Scenes table gives it, citing its mid-change
   still and drawing on its `evidence`; never a kind of your own, and "cut" only where the table says cut. A
   dissolve or crossfade gives its `from`–`to` seconds and the pictures it leaves and lands on. A `scale` change is
@@ -137,7 +138,9 @@ you guess it to be. Aim for posts.design's standard:
   - **Any other `layer`, pan or tilt row:** check it before you state it. Run `look` at the row's `from` and at its
     `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and
     for a layer one around the part that should hold, whose box stays within about 0.5 %. If either end doesn't
-    bear it out, leave the row out of the draft; never state a layer, pan or tilt from the table alone. A layer is
+    bear it out, leave the row out of the draft; never state a layer, pan or tilt from the table alone. For a pan or
+    tilt, where nothing holds, one crop is enough: the same crop at both ends, around a thing with clear edges,
+    whose box shifts the row's way by about its amount (in % of the side the amount names). A layer is
     no camera move: describe what moves and what holds. A layer whose note says a part moves up, down, left or
     right is a move of that part: write that it moves that way, at its size.
   - `unclear`: claim no camera move there; describe what changes.
@@ -234,12 +237,15 @@ and the stills, catches that.
    - "Between a and b s": if the still at a already shows the thing, or the one at b doesn't show it complete,
      re-date it.
    - `unquoted:` quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or
-     add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.
+     add an `uncertainty` entry naming the text and the crop's still that shows it illegible, blurred or cut off.
+     `claims` lists that entry as covered, and the checker stops listing its text.
 4. **Check what you changed:** `retake-video claims <film> --changed` writes `claims-changed.md` (its
    `changedClaims` path): only the claims new or changed since the last list marked sent, numbered as in
    `claims.md`, with their stills and each changed beat's text already quoted. Hand `claims-changed.md` over, not
    `claims.md` (rewritten in full, for reference only), and run `--sent` as in 2. `--sent` names any claim edited
-   after the list was written (`changedSince`); the next `--changed` lists it.
+   after the list was written (`changedSince`); the next `--changed` lists it. A claim you fixed only by citing
+   more stills counts as unchanged unless it names their time: bring it back with `--also` and its number in the
+   list the checker answered (`retake-video claims <film> --changed --also 12,40`).
 
    Repeat 3 and 4 until the checker confirms every claim it gets. Make no edit after your last `claims --sent`:
    `validate` warns at `claims` when you do; then run `--changed` and re-check again.
@@ -270,7 +276,9 @@ Then answer with one line per claim, in the list's order:
   visible when any one part is.
 - Text must match letter for letter: case, punctuation and spelling, unusual spellings included.
 - Sizes, extents and positions must match what the image shows; on an image with a 10 % grid, read them off the
-  grid.
+  grid. A measured number (a % size, height or position) comes from the look crop listed with the claim: confirm
+  that the crop shows that text or thing and that the number is plausible for it. Don't measure it yourself, and
+  never answer not visible only because you can't measure it by eye.
 - A colour must be the colour the element shows; a hex value must name that colour.
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
   with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
@@ -290,7 +298,8 @@ Then answer with one line per claim, in the list's order:
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
   "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
   <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
-  unquoted only when it reads plainly and the beat doesn't already quote it.
+  unquoted only when it reads plainly and the beat doesn't already quote it. Text an entry under "Covered by the
+  uncertainty section" names is accounted for: don't list it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.

@@ -138,6 +138,30 @@ func TestTheCameraRowAgreesWithTheMeasuredTransition(t *testing.T) {
 	}
 }
 
+// When a panel grows while the phone beside it shrinks, the layer row names
+// both parts; when only one part scales, the row doesn't say the rest holds.
+func TestALayerRowNamesBothPartsThatScale(t *testing.T) {
+	for _, tc := range []struct {
+		f    testkit.Film
+		at   float64
+		want []string
+	}{
+		{testkit.FilmScaleBoth, 2.7, []string{"the right half grows", "the left half shrinks"}},
+		{testkit.FilmScale, 2.9, []string{"the rest is not measured to hold"}},
+	} {
+		t.Run(tc.f.Name, func(t *testing.T) {
+			t.Parallel()
+			sc := scenesOf(t, testkit.New(t), tc.f.Path(t)).Scenes[0]
+			got := moveAt(sc.Camera, tc.at)
+			for _, w := range tc.want {
+				if got.Move != "layer" || !strings.Contains(got.Note, w) {
+					t.Errorf("at %.2f s the camera %+v, want a layer row saying %q", tc.at, got, w)
+				}
+			}
+		})
+	}
+}
+
 // Part of the frame settling under a band that holds still is no pan or
 // tilt, however little the rest moves.
 func TestNoPanOrTiltWhileALargeRegionHolds(t *testing.T) {
@@ -164,7 +188,7 @@ func TestTheTaskFilesCameraTableListsLayerMovesWithTheirNote(t *testing.T) {
 		t.Fatalf("task file's camera table lacks layer moves and notes:\n%s", task)
 	}
 	for _, c := range p.Scenes[0].Camera {
-		if row := fmt.Sprintf("| 1 | %.3f | %.3f | %s | %.1f | %s |", c.From, c.To, c.Move, c.Amount, c.Note); !strings.Contains(task, row) {
+		if row := fmt.Sprintf("| 1 | %.3f | %.3f | %s | %.1f ", c.From, c.To, c.Move, c.Amount); !strings.Contains(task, row) || !strings.Contains(task, c.Note+" |") {
 			t.Errorf("task file lacks the camera row %q", row)
 		}
 	}

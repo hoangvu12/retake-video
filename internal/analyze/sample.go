@@ -153,16 +153,23 @@ func (m *Measure) Detail(f store.Film) ([]float64, error) {
 	}
 	// The moments things arrive, kept for the camera rows (see heldChange).
 	m.arrived = []int{}
-	for k, on := range m.arrivals(m.Scenes()) {
-		if on {
+	shows := []int{}
+	on, first, goes := m.arrivals(m.Scenes())
+	leaving := []int{}
+	for k := range on {
+		if on[k] {
 			m.arrived = append(m.arrived, k)
+			shows = append(shows, first[k])
+			if goes[k] {
+				leaving = append(leaving, k)
+			}
 		}
 	}
 	stamp, err := f.StampFor(measureVersion)
 	if err != nil {
 		return out, err
 	}
-	return out, store.WriteJSON(f.Path(arrivalsFile), arrivalsRec{Stamp: stamp, Frames: m.arrived})
+	return out, store.WriteJSON(f.Path(arrivalsFile), arrivalsRec{Stamp: stamp, Frames: m.arrived, Shows: shows, Leaving: leaving})
 }
 
 func laplacianVariance(g []byte, w, h int) float64 {

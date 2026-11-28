@@ -228,9 +228,10 @@ func denseLooks(scenes []Scene, changing []Changing) []Closer {
 // NextSteps are the steps that follow preparing, in order; closer are the
 // `frames` runs to make (CloserLooks) for a film of the given length. The
 // runs are listed one command a line, under the step.
-func NextSteps(film, draft string, duration float64, closer []Closer) []string {
+// CloserCommands are the command lines of the runs closer, for film.
+func CloserCommands(film string, closer []Closer) []string {
 	q := quote(film)
-	var runs strings.Builder
+	out := []string{}
 	for _, c := range closer {
 		run := fmt.Sprintf("retake-video frames %s %d", q, c.Scene)
 		if c.To > c.From {
@@ -241,7 +242,15 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 		}
 		// Every run is read through its contact sheets: a whole scene, a
 		// stretch, a dense or an every-frame run alike.
-		run += " --sheet"
+		out = append(out, run+" --sheet")
+	}
+	return out
+}
+
+func NextSteps(film, draft string, duration float64, closer []Closer) []string {
+	q := quote(film)
+	var runs strings.Builder
+	for _, run := range CloserCommands(film, closer) {
 		fmt.Fprintf(&runs, "\n   - `%s`", run)
 	}
 	which := "every scene whole: the film is under a minute"
@@ -256,8 +265,8 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 	}
 	return []string{
 		"Open and look at every frame in the task file's Frames table.",
-		"Before writing, look closer: run these `frames` commands one after another (" + which + "):" + runs.String() + "\n   " +
-			"A run can take over 2 minutes on a one-minute film: allow it a long timeout or run it in the background and wait. Its stdout is pure JSON (progress notes go to stderr): read it directly, without python or jq. " +
+		"Before writing, look closer: run retake-video frames " + q + " --closer once. It makes all of these `frames` runs (" + which + "), writing their stills a few at a time:" + runs.String() + "\n   " +
+			"It can take several minutes on a long or large film: start it in the background and wait for it to finish. Its stdout is pure JSON (progress notes go to stderr): read it directly, without python or jq; it lists each run with its contact sheets. Any one run can also be made alone with its command above. " +
 			"--sheet tiles a run's stills into contact sheets (`sheets`: 25 stills a sheet, each with its seconds printed; not citable), to read many stills at a glance and open the ones you cite. " +
 			"Then run retake-video frames " + q + " --index once: it lists every still you may cite (sampled or fetched, each with its seconds, scene and path) in one list, instead of reading each run's output. " +
 			"Open the stills inside the unseen and changing stretches, the dense ones and those of the hook and the end card; cite a still by its seconds exactly as printed. " +
@@ -300,7 +309,9 @@ Then answer with one line per claim, in the list's order:
   visible when any one part is.
 - Text must match letter for letter: case, punctuation and spelling, unusual spellings included.
 - Sizes, extents and positions must match what the image shows; on an image with a 10 % grid, read them off the
-  grid.
+  grid. A measured number (a % size, height or position) comes from the look crop listed with the claim: confirm
+  that the crop shows that text or thing and that the number is plausible for it. Don't measure it yourself, and
+  never answer not visible only because you can't measure it by eye.
 - A colour must be the colour the element shows; a hex value must name that colour.
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
   with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
@@ -320,7 +331,8 @@ Then answer with one line per claim, in the list's order:
   that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none". A beat's
   "Already quoted in this beat, don't check" line counts as quoted: don't check it. In a still marked "inside the
   <change> from a to b s" (a dissolve, crossfade or other scene change), where pictures blend or move, list text as
-  unquoted only when it reads plainly and the beat doesn't already quote it.
+  unquoted only when it reads plainly and the beat doesn't already quote it. Text an entry under "Covered by the
+  uncertainty section" names is accounted for: don't list it.
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.
@@ -407,12 +419,12 @@ func (t Task) Markdown() string {
 
 	p("### Camera (measured)\n\n")
 	p("The camera's motion over each scene, measured region by region: hold, pan-left, pan-right, tilt-up, tilt-down, push-in, pull-out or drift (moving several ways at once) only when the whole frame moves; ")
-	p("layer when part of the frame moves while a large part holds still (cards sliding under a fixed headline, a thread scrolling in a still phone), its `note` saying what holds and how the rest moves; ")
+	p("layer when part of the frame moves while a large part holds still (cards sliding under a fixed headline, a thread scrolling in a still phone), its `note` saying what holds and how the rest moves (a part its note doesn't name holding is not measured to hold); ")
 	p("unclear when the picture changes in ways no move explains (a fade, graphics appearing, things changing shape). ")
-	p("`amount` is how far it went: for a pan or tilt the picture's shift in %% of the frame's width or height, for a push-in or pull-out the factor the picture scales by (2.20× grows it, 0.75× shrinks it; the note says when a part, the subject, scales more than the frame), for a drift or a layer move its shift in %% of the width. ")
+	p("`amount` is how far it went: for a push-in or pull-out the factor the picture scales by (2.20× grows it, 0.75× shrinks it; the note says when a part, the subject, scales more than the frame); for any other move the shift, saying the side it is measured on: %% of the height for a tilt or a part moving up or down, else %% of the width. ")
 	p("Camera motion comes from this table and the Scenes table, never from the stills alone:\n\n")
 	p("- A push-in or pull-out row, a row whose note says \"as the scene table measures\", or a `push`, `pull`, `slide` or `scale` scene change is measured: describe it as measured, a push or pull quoting the table's × factor (a scale change's evidence names its own); when the note gives the fastest-growing part, add that the subject grows more than that; you needn't size its subject with `look`.\n")
-	p("- Any other `layer`, pan or tilt row is stated only after you check it with `look` at its `from` and at its `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and for a layer one around the part that should hold, whose box stays within about 0.5 %%. If either end doesn't bear it out, leave the row out of the draft and name it, with its times, in `uncertainty`. A layer is no camera move: describe what moves and what holds, never a pan, tilt or zoom; a layer whose note says a part moves up, down, left or right is a move of that part at its size.\n")
+	p("- Any other `layer`, pan or tilt row is stated only after you check it with `look` at its `from` and at its `to` with the same crops: one around a thing that should move, whose box shifts the way and about as far as the row says, and for a layer one around the part that should hold, whose box stays within about 0.5 %%. For a pan or tilt, where nothing holds, one crop is enough: the same crop at both ends, around a thing with clear edges, whose box shifts the row's way by about its amount (in %% of the side the amount names). If either end doesn't bear it out, leave the row out of the draft and name it, with its times, in `uncertainty`. A layer is no camera move: describe what moves and what holds, never a pan, tilt or zoom; a layer whose note says a part moves up, down, left or right is a move of that part at its size.\n")
 	p("- At an unclear row claim no camera move; describe what changes.\n\n")
 	p("| scene | from | to | camera | amount | note |\n|---|---|---|---|---|---|\n")
 	for _, s := range t.Scenes {
@@ -600,9 +612,10 @@ func (t Task) Markdown() string {
 	p("3. Act on every answer:\n")
 	p("   - contradicted or not visible: when the answer differs from what you read, re-open that still yourself before you change the draft; checkers misread too. Then rewrite the claim to what the still shows, cite a still that shows it, or move it to `uncertainty`; a rejected on-screen text stays in `onScreenText`, corrected;\n")
 	p("   - \"between a and b s\": if the still at a already shows the thing, or the one at b doesn't show it complete, re-date it;\n")
-	p("   - `unquoted:`: quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.\n")
+	p("   - `unquoted:`: quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or add an `uncertainty` entry naming the text and the crop's still that shows it illegible, blurred or cut off; `claims` lists that entry as covered, and the checker stops listing its text.\n")
 	p("4. Check what you changed: run `retake-video claims %s --changed`, which writes `%s` beside claims.md with only the claims new or changed since the last list marked sent, numbered as in claims.md, with their stills and each changed beat's text already quoted; hand `%s` over, not claims.md (rewritten in full, for reference only), and run `--sent` as in 2. ", quote(t.Film), ChangedFile, ChangedFile)
 	p("`--sent` names any claim edited after the list was written (`changedSince`); the next `--changed` lists it. ")
+	p("A claim you fixed only by citing more stills counts as unchanged unless it names their time: bring it back with `--also` and its number in the list the checker answered (`retake-video claims %s --changed --also 12,40`). ", quote(t.Film))
 	p("Repeat 3 and 4 until the checker confirms every claim it gets, and make no edit after your last `claims --sent` (`validate` warns at `claims` when you do: run `--changed` and re-check again). Then run `validate`.\n\n")
 	p("The checker's brief:\n\n```text\n%s```\n", CheckerBrief)
 	return b.String()

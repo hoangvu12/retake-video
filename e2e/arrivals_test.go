@@ -163,3 +163,29 @@ func TestValidateWarnsOnAHookThatLumpsInALaterArrival(t *testing.T) {
 		t.Errorf("a 2 s hook ending before the squares: warnings %+v, want none", ws)
 	}
 }
+
+// An arrival starts at the first frame showing its ink, not where it
+// settles: a caption fading in over 1.5-1.9 s is readable from about 1.6 s.
+// A moment where far more ink goes than comes (a headline going as a small
+// mark lands) reads as leaving, and no arrival row of the caption does.
+func TestAnArrivalStartsWhereItsInkShowsAndALeavingRowSaysSo(t *testing.T) {
+	e := testkit.New(t)
+	fade := prepare(t, e, testkit.FilmFadeCaption.Path(t))
+	task := readTask(t, fade)
+	rows := arrivalRows(t, task)
+	if len(rows) != 1 || rows[0].from < 1.5 || rows[0].from > 1.7 {
+		t.Errorf("arrivals %+v, want the caption from its first frame showing (1.5-1.7 s), not where it settles", rows)
+	}
+	if strings.Contains(task, "| leaving:") {
+		t.Errorf("a caption fading in is no leaving row:\n%s", task)
+	}
+	off := prepare(t, e, testkit.FilmHeadlineOff.Path(t))
+	task = readTask(t, off)
+	rows = arrivalRows(t, task)
+	if len(rows) != 1 || !near(rows[0].from, 2.0, 0.1) {
+		t.Fatalf("arrivals %+v, want one row at 2.0 s", rows)
+	}
+	if !regexp.MustCompile(`(?m)^\| 1 \| 2\.\d{3} \| 2\.\d{3} \| leaving: `).MatchString(task) {
+		t.Errorf("the headline going should read as leaving:\n%s", task)
+	}
+}

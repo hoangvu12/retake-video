@@ -240,19 +240,32 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 			return nil, err
 		}
 	}
-	for _, s := range res.Scenes {
-		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
-		if tr := s.Transition; tr != nil {
-			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
-		}
-		task.Scenes = append(task.Scenes, sc)
-	}
-	res.Next = bd.NextSteps(task.Film, res.Draft, task.Duration, bd.CloserLooks(task.Duration, task.FPS, task.Scenes, res.Unseen, rec.Changing))
+	task.Scenes = taskScenes(res.Scenes)
+	res.Next = bd.NextSteps(task.Film, res.Draft, task.Duration, closerRuns(m, task.Scenes, rec))
 	if err := store.WriteFile(res.Task, []byte(task.Markdown())); err != nil {
 		return nil, err
 	}
 	c.Note("%s: %d frames sampled, %d unseen stretches; task written to %s", film.Title, len(res.Frames), len(res.Unseen), res.Task)
 	return &res, nil
+}
+
+// taskScenes are the scenes as the task file lists them.
+func taskScenes(items []sceneItem) []bd.Scene {
+	var out []bd.Scene
+	for _, s := range items {
+		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
+		if tr := s.Transition; tr != nil {
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
+		}
+		out = append(out, sc)
+	}
+	return out
+}
+
+// closerRuns are the frames runs the task file's step 2 lists (see
+// bd.CloserLooks), which frames --closer makes.
+func closerRuns(m *analyze.Measure, scenes []bd.Scene, rec bd.Sampled) []bd.Closer {
+	return bd.CloserLooks(round(m.Duration(), 3), m.Info.FPS, scenes, rec.Unseen, rec.Changing)
 }
 
 // filmArg is how later commands should name the film: a local file by its
@@ -329,29 +342,43 @@ func sample(c *Ctx, film store.Film, m *analyze.Measure, scenes []analyze.Scene)
 // writeStills writes the picked analysis frames as 960 px JPEGs, a few
 // ffmpeg processes at a time.
 func writeStills(film store.Film, m *analyze.Measure, picks []int, frames []store.SeenFrame) error {
+	src := make([]int, len(picks))
+	for k, i := range picks {
+		src[k] = m.SourceFrameOf(i)
+	}
+	if err := stillsAtOnce(film, m, src, frames); err != nil {
+		return fmt.Errorf("sampled frame at %w", err)
+	}
+	return nil
+}
+
+// stillsAtOnce writes the film's frames ks (source frame indexes) to the
+// stills frames (paths relative to the film folder) as 960 px JPEGs, a few
+// ffmpeg processes at a time, each through a temporary file (another process
+// may be reading the same still). An error names the still's seconds.
+func stillsAtOnce(film store.Film, m *analyze.Measure, ks []int, frames []store.SeenFrame) error {
 	jobs := make(chan int)
-	errs := make([]error, len(picks))
+	errs := make([]error, len(ks))
 	var wg sync.WaitGroup
-	for range min(len(picks), max(1, runtime.NumCPU()/2), 6) {
+	for range min(len(ks), max(1, runtime.NumCPU()/2), 6) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for k := range jobs {
-				src := m.SourceFrameOf(picks[k])
 				errs[k] = store.WriteVia(film.Path(filepath.FromSlash(frames[k].Path)), func(tmp string) error {
-					return ff.Still(film.Video, m.SourceFPS(), src, bd.FrameWidth, tmp)
+					return ff.Still(film.Video, m.SourceFPS(), ks[k], bd.FrameWidth, tmp)
 				})
 			}
 		}()
 	}
-	for k := range picks {
+	for k := range ks {
 		jobs <- k
 	}
 	close(jobs)
 	wg.Wait()
 	for k, err := range errs {
 		if err != nil {
-			return fmt.Errorf("sampled frame at %.3f s: %w", frames[k].Seconds, err)
+			return fmt.Errorf("%.3f s: %w", frames[k].Seconds, err)
 		}
 	}
 	return nil

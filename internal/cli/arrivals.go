@@ -3,6 +3,7 @@ package cli
 import (
 	"math"
 	"os"
+	"slices"
 
 	"github.com/hoangvu12/retake-video/internal/analyze"
 	"github.com/hoangvu12/retake-video/internal/bd"
@@ -34,6 +35,11 @@ const (
 type arrivalsRec struct {
 	store.Stamp
 	Frames []int `json:"frames"`
+	// Shows is, for each frame, the first frame its ink shows in (none in a
+	// file from before it was kept: the frames themselves).
+	Shows []int `json:"shows,omitempty"`
+	// Leaving are those of the frames where more ink went than came.
+	Leaving []int `json:"leaving,omitempty"`
 }
 
 // filmArrivals reads the film's measured arrivals, joined (see arrivalGap)
@@ -68,11 +74,28 @@ func filmArrivals(film store.Film, m *analyze.Measure, scenes []analyze.Scene) [
 			j++
 		}
 		last := rec.Frames[j]
-		a := bd.Arrival{Scene: sc.Index, From: m.FrameSeconds(m.SourceFrameOf(first)), To: m.FrameSeconds(m.SourceFrameOf(last))}
+		// From the first frame its ink shows in, which may come before it
+		// settles (a caption fading in, a first letter typed).
+		shows := first
+		if len(rec.Shows) == len(rec.Frames) {
+			for _, s := range rec.Shows[i : j+1] {
+				if s >= int(math.Ceil(sc.Start*m.FPS-1e-6)) {
+					shows = min(shows, s)
+				}
+			}
+		}
+		// Leaving when more ink went than came over most of its frames.
+		goes := 0
+		for _, k := range rec.Frames[i : j+1] {
+			if slices.Contains(rec.Leaving, k) {
+				goes++
+			}
+		}
+		a := bd.Arrival{Scene: sc.Index, From: m.FrameSeconds(m.SourceFrameOf(shows)), To: m.FrameSeconds(m.SourceFrameOf(last)), Leaving: 2*goes > j+1-i}
 		if luma != nil {
 			lo := int(math.Ceil(sc.Start * m.FPS))
 			hi := min(m.Frames-1, int(math.Floor(sc.End*m.FPS))-1)
-			before := max(lo, first-arrivalBefore)
+			before := max(lo, min(first-arrivalBefore, shows-1))
 			after := min(hi, last+1)
 			if before < first && after >= last {
 				a.Box = changedBox(luma[before*lumaW*lumaH:(before+1)*lumaW*lumaH], luma[after*lumaW*lumaH:(after+1)*lumaW*lumaH])

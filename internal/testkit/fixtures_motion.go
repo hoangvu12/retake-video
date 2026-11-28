@@ -1,5 +1,7 @@
 package testkit
 
+import "fmt"
+
 // Fixtures for telling a layer from a camera move, fades and typing from
 // holds, and where an end card starts.
 var (
@@ -49,6 +51,61 @@ var (
 			"[g1][p]overlay=x=80:y='30-18*" + easeT(1, 1.8) + "':eval=frame:shortest=1[g2];" +
 			"[g2][s]overlay=x=5:y='125+40*" + easeT(1, 1.8) + "':eval=frame:shortest=1,trim=duration=3.5[v]",
 		audio: steady(3.5),
+	}
+	// FilmFadeCaption: a dark card where the caption "COWBOY SPACE" fades in
+	// over 1.5-1.9 s, readable well before it is full (as Stampede's caption
+	// at 2.75 s, settled only at 2.875 s), held to the end. Its arrival
+	// starts at the first frame showing it, not where it settles.
+	FilmFadeCaption = Film{
+		Name: "fade-caption", Duration: 4, FPS: 25, HasAudio: true,
+		video: fmt.Sprintf(card, 4.0) + ",drawtext=fontfile=" + fontFile +
+			":text='COWBOY SPACE':fontsize=22:fontcolor=white:x=40:y=110:alpha='clip((t-1.5)/0.4,0,1)'[v]",
+		audio: steady(4),
+	}
+	// FilmHeadlineOff: a dark card holds a large three-line headline, which
+	// fades out over 1.7-2.2 s as a small white mark lands at the right at
+	// 2.0 s (as Stampede's
+	// headline typing off at 11.2 s while the globe's outline sharpens). Far
+	// more ink goes than comes: its row in the Arrivals table reads as
+	// leaving.
+	FilmHeadlineOff = Film{
+		Name: "headline-off", Duration: 4, FPS: 25, HasAudio: true,
+		video: fmt.Sprintf(card, 4.0) +
+			",drawtext=fontfile=" + fontFile + ":text='20,000':fontsize=34:fontcolor=white:x=20:y=30:alpha='clip((2.2-t)/0.5,0,1)'" +
+			",drawtext=fontfile=" + fontFile + ":text='SATELLITES':fontsize=34:fontcolor=white:x=20:y=70:alpha='clip((2.2-t)/0.5,0,1)'" +
+			",drawtext=fontfile=" + fontFile + ":text='IN ORBIT':fontsize=34:fontcolor=white:x=20:y=110:alpha='clip((2.2-t)/0.5,0,1)'" +
+			",drawbox=x=270:y=84:w=5:h=5:color=white:t=fill:enable='gte(t,2)'[v]",
+		audio: steady(4),
+	}
+	// FilmScaleBoth: on a light ground a phone (a frame of the test pattern)
+	// stands on the left and a panel (bars) on the right. Over 2.5-2.9 s the
+	// panel grows from 0.3x to full size while the phone shrinks to 0.8x
+	// about its centre (as Codex's panel growing as its phone shrinks
+	// 0.81x, 16.067-16.433 s): two parts scale, nothing on that side holds.
+	FilmScaleBoth = Film{
+		Name: "scale-both", Duration: 5, FPS: 25, HasAudio: true,
+		// The eased scale's last frames move less than a step: the new
+		// picture settles by 2.84 s.
+		Scales: []Span{{2.5, 2.84}},
+		video: "color=c=0xdde2e6:" + size + ":d=5[g];" +
+			"testsrc=s=90x150:d=0.04,loop=loop=124:size=1,setpts=N/25/TB" +
+			",scale=w='2*trunc(45*(1-0.2*" + easeT(2.5, 2.9) + "))':h='2*trunc(75*(1-0.2*" + easeT(2.5, 2.9) + "))':eval=frame[ph];" +
+			"smptebars=s=140x110:d=0.04,loop=loop=124:size=1,setpts=N/25/TB" +
+			",scale=w='2*trunc(70*(0.3+0.7*" + easeT(2.5, 2.9) + "))':h='2*trunc(55*(0.3+0.7*" + easeT(2.5, 2.9) + "))':eval=frame[a];" +
+			"[g][ph]overlay=x='70-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1[g1];" +
+			"[g1][a]overlay=x='235-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1,trim=duration=5[v]",
+		audio: steady(5),
+	}
+	// FilmLayerUp: the wall of cards slides up 60 px (a third of the
+	// frame's height, under a fifth of its width) over 1.5-3.0 s beside a
+	// fixed band of bars down the left of the frame, which holds still. A
+	// layer moving up gives its amount in % of the height.
+	FilmLayerUp = Film{
+		Name: "layer-up", Duration: 4.5, FPS: 25, HasAudio: true,
+		video: wall("u", 113) + ",zoompan=d=1:s=320x180:fps=25:z=2:x=300:y='100+120*" + ease(1.5, 3.0) + "'[w];" +
+			"smptebars=s=80x180:d=0.04,loop=loop=112:size=1,setpts=N/25/TB[o];" +
+			"[w][o]overlay=0:0:shortest=1,trim=duration=4.5[v]",
+		audio: steady(4.5),
 	}
 	// FilmPanDissolve: the camera pans right over the wall of cards from
 	// 0.5 s and keeps panning as the picture dissolves through its plain

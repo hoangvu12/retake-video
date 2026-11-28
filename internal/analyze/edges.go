@@ -1,6 +1,9 @@
 package analyze
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Changing stretches: where something arrived on screen (text typing on,
 // squares appearing one by one, a countdown ticking) at more than one moment
@@ -65,6 +68,17 @@ const (
 	stepCells = 2
 
 	localShare = 0.25
+
+	// An arrival's onset is the first frame one of its cells, or a cell
+	// within onsetNear of one rising just before it, is over its level before
+	// by onsetTrace and onsetShare of its rise (see arrivals).
+	onsetTrace = 0.005
+	onsetShare = 0.02
+	onsetNear  = stepNear + 1 // cells
+	// A moment where over leavingShare times as many cells lose their ink as
+	// gain it is mostly something leaving (a headline typing off as the
+	// picture behind it sharpens): its row says so.
+	leavingShare = 8.0
 )
 
 // edgeMap fills cells (edgeCells shares, 0..1) from one grey frame at
@@ -115,16 +129,16 @@ func edgeMap(g []byte, cells []float32) {
 // arrivals returns, per analysed frame k, whether something arrived on
 // screen at k: the first frame showing it settled (see the comment at the
 // top). It is false everywhere when Detail has not run.
-func (m *Measure) arrivals(scenes []Scene) []bool {
+func (m *Measure) arrivals(scenes []Scene) (out []bool, shows []int, leaving []bool) {
 	n := m.Frames
-	out := make([]bool, n)
+	out = make([]bool, n)
 	if len(m.edges) != n*edgeCells {
-		return out
+		return out, nil, nil
 	}
 	h := max(2, int(math.Round(stepHold*m.FPS)))
 	w := max(1, int(math.Round(stepTake*m.FPS)))
 	if n < 2*h+1 {
-		return out
+		return out, nil, nil
 	}
 	// Frames in a scene change, from where it begins to stepHold after it
 	// settles.
@@ -206,8 +220,11 @@ func (m *Measure) arrivals(scenes []Scene) []bool {
 		}
 		return true
 	}
-	// steps[k]: the cells that rose and settled at k.
+	// steps[k]: the cells that rose and settled at k; rises, every cell's rise
+	// with the first frame showing it (its onset), counted or not.
 	steps := make([]int, n)
+	type rise struct{ k, c, onset int }
+	var rises []rise
 	for c := range edgeCells {
 		last := -1 // the frame the cell last settled at, counted once
 		for j := h - 1; j+1+h <= n; j++ {
@@ -228,6 +245,16 @@ func (m *Measure) arrivals(scenes []Scene) []bool {
 				if d >= edgeStep && bHi-bLo <= stepFlat*d && aHi-aLo <= stepFlat*d && sharp(c, j, k, d) {
 					if k != last && boxed(c, j, k, d) && fresh(c, j, d, aLo, aHi) {
 						steps[k]++
+						// The first frame the new ink shows in: over its level
+						// before by more than a trace.
+						onset := k
+						for f := j + 1; f < k; f++ {
+							if m.edges[f*edgeCells+c]-bHi > max(onsetTrace, onsetShare*d) {
+								onset = f
+								break
+							}
+						}
+						rises = append(rises, rise{k, c, onset})
 					}
 					last = k
 					break
@@ -235,11 +262,49 @@ func (m *Measure) arrivals(scenes []Scene) []bool {
 			}
 		}
 	}
+	// falls(k): the cells whose ink went away clearly (by edgeStep) over the
+	// stepTake to k, within the scene.
+	falls := func(k int) int {
+		b := k - w - h + 1
+		if b < 0 || b < from[k] || k+h > n || until[b] < k+h {
+			return 0
+		}
+		count := 0
+		for c := range edgeCells {
+			if lo[b*edgeCells+c]-hi[k*edgeCells+c] >= edgeStep {
+				count++
+			}
+		}
+		return count
+	}
 	r := max(1, int(math.Round(stepRise*m.FPS)))
+	leaving = make([]bool, n)
 	for k, s := range steps {
 		out[k] = s >= stepCells && float64(s) < localShare*edgeCells && m.Dist(k-r, k) < stepMove
+		leaving[k] = out[k] && float64(falls(k)) > leavingShare*float64(s)
 	}
-	return out
+	// Each arrival shows from the first frame its cells show their ink, and
+	// so do cells next to them (within onsetNear) rising alone over the
+	// stepTake before it: a first letter typed is too small to count by
+	// itself.
+	shows = make([]int, n)
+	for k := range shows {
+		shows[k] = k
+	}
+	near := func(a, b int) bool {
+		return max(abs(a%edgeCols-b%edgeCols), abs(a/edgeCols-b/edgeCols)) <= onsetNear
+	}
+	for _, x := range rises {
+		for k := x.k; k <= min(n-1, x.k+w); k++ {
+			if !out[k] || from[x.onset] != from[k] || x.onset >= shows[k] {
+				continue
+			}
+			if slices.ContainsFunc(rises, func(y rise) bool { return y.k == k && near(x.c, y.c) }) {
+				shows[k] = x.onset
+			}
+		}
+	}
+	return out, shows, leaving
 }
 
 // Changing is a stretch between sampled frames where something arrived on
@@ -258,7 +323,7 @@ type Changing struct {
 func (m *Measure) ChangingStretches(picks []int, scenes []Scene) []Changing {
 	n, fps := m.Frames, m.FPS
 	r := max(1, int(math.Round(stepRise*fps)))
-	arrived := m.arrivals(scenes)
+	arrived, _, _ := m.arrivals(scenes)
 	ends := append(append([]int{0}, picks...), n)
 	sec := func(i int) float64 { return math.Round(float64(i)/fps*1000) / 1000 }
 	var out []Changing

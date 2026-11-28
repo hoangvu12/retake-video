@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -243,6 +244,32 @@ func TestTheTaskFilesSceneTableGivesEachTransitionAndItsMidChangeStill(t *testin
 	}
 }
 
+// A cut has no mid-change still: the JSON gives its still as null, as the
+// task file's table gives none.
+func TestACutsStillIsNullInTheJSON(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmCuts.Path(t)
+	for _, args := range [][]string{{"breakdown", film, "--full"}, {"scenes", film}} {
+		out := e.MustRun(args...).Stdout
+		var res struct {
+			Scenes []struct {
+				Transition map[string]any `json:"transition"`
+			} `json:"scenes"`
+		}
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if len(res.Scenes) < 2 {
+			t.Fatalf("%v: scenes %+v, want the cuts", args, res.Scenes)
+		}
+		for _, sc := range res.Scenes[1:] {
+			if still, ok := sc.Transition["still"]; sc.Transition["kind"] == "cut" && (!ok || still != nil) {
+				t.Errorf("%v: a cut's transition %v, want still null", args, sc.Transition)
+			}
+		}
+	}
+}
+
 func TestALocalFileIsAnalysedInPlaceAndItsMeasurementsAreCached(t *testing.T) {
 	e := testkit.New(t)
 	src := filepath.Join(t.TempDir(), "My Film.mp4")
@@ -481,8 +508,13 @@ func TestPrepareAndTheTaskFileListTheCamerasMotion(t *testing.T) {
 	}
 	for _, c := range cam {
 		size := fmt.Sprintf("%.1f", c.Amount)
-		if c.Factor > 0 { // a push or pull: its factor
+		switch {
+		case c.Factor > 0: // a push or pull: its factor
 			size = fmt.Sprintf("%.2f×", c.Factor)
+		case strings.HasPrefix(c.Move, "tilt"): // a shift, on the side it is measured on
+			size += " % of the height"
+		case c.Move != "hold" && c.Move != "unclear":
+			size += " % of the width"
 		}
 		if row := fmt.Sprintf("| 1 | %.3f | %.3f | %s | %s |", c.From, c.To, c.Move, size); !strings.Contains(task, row) {
 			t.Errorf("task file lacks the camera row %q", row)

@@ -695,6 +695,38 @@ func TestAHalfTypedQuoteCitesTheLastStillBeforeItsTextGoes(t *testing.T) {
 	}
 }
 
+// The error for an unfinished quote at a cut names only stills on disk:
+// those of the span its final state lies in, else none yet and the frames
+// command that fetches them. A beat ending inside its scene may cite the
+// still at its own end (the edge rule) for that state. Text cut off by the
+// frame's edge is no unfinished quote.
+func TestAnUnfinishedQuotesErrorNamesOnlyStillsOnDisk(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // blue 2-4 s, then a cut to bars, 25 fps
+	const path = "breakdown.beats[1].onScreenText"
+	q := filepath.ToSlash(film)
+	beatAt(d, 1)["onScreenText"] = "BLU (cut off at the frame edge)"
+	writeDraft(t, p, d)
+	if v := testkit.JSON[validateOut](e, "validate", film); !v.Valid {
+		t.Errorf("text cut off by the frame edge: %+v, want a pass", v)
+	}
+	beatAt(d, 1)["onScreenText"] = "BLU (never completes)"
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), path, "none yet", "retake-video frames "+q+" 2 --from 3.800 --to 3.960 --step 0.04")
+	fetched(t, e, film, 2, "--from", "3.800", "--to", "3.960", "--step", "0.08")
+	ps := invalid(t, e, film)
+	wantProblem(t, ps, path, "3.800, 3.880, 3.960 s")
+	// Beat 1 ends at 3.000 s, inside its scene: the still at its end shows
+	// the text's final state there.
+	fetched(t, e, film, 2, "--from", "3.000", "--to", "3.010")
+	beatAt(d, 1)["endSeconds"], beatAt(d, 2)["startSeconds"] = 3.0, 3.0
+	beatAt(d, 2)["at"] = append([]any{3.0}, beatAt(d, 2)["at"].([]any)...)
+	beatAt(d, 1)["at"] = append(beatAt(d, 1)["at"].([]any), 3.0)
+	writeDraft(t, p, d)
+	if hasProblem(testkit.JSON[validateOut](e, "validate", film).Errors, path) {
+		t.Errorf("a beat ending at 3.000 s citing the still at its end: want no problem at %s", path)
+	}
+}
+
 // Text cut off by a dissolve or fade may keep typing into it: its last state
 // is on the last still where it still reads, anywhere from the change's
 // start to its end. A still before the change fails; the error gives the
