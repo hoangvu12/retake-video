@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -328,6 +330,8 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	}
 	p("Each heading is the part of the draft its claims come from, with every still that part cites listed once under it: ")
 	p("for each cited second, its still (sampled or fetched with `frames`) and the `look` images of it still in use. ")
+	p("Under a claim that says \"between a and b s\", the stills at a and at b are listed again, first: the checker says what each end shows. ")
+	p("After each beat's last on-screen text, the checker also answers `unquoted:` with the legible text the beat's stills show that none of its quotes gives. ")
 	p("Give this file and the checker's brief (the task file's Blind re-check section) to the checker.\n\n")
 	if c.Folder != "" {
 		p("Still paths are relative to the film folder `%s`: open `%s` for `%s`.\n\n", c.Folder,
@@ -364,6 +368,26 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 			p("\n")
 		}
 		p("%d. `%s`: %s\n", i+1, cl.Field, cl.Text)
+		// The stills at both ends of a "between a and b", for the checker to
+		// say what each shows.
+		for _, t := range betweenEnds(cl.Text) {
+			stills, missing := c.resolve([]float64{t})
+			if len(missing) > 0 {
+				p("   - at %s s: (no still shows it: fetch it with frames or look, or cite another)\n", secs(t))
+				continue
+			}
+			rel := make([]string, len(stills))
+			for k, s := range stills {
+				rel[k] = c.rel(s)
+			}
+			p("   - at %s s: %s\n", secs(t), strings.Join(rel, ", "))
+		}
+		// After a beat's last on-screen text, the ask for legible text its
+		// stills show that no quote of the beat gives.
+		if cl.Field == "onScreenText" && strings.HasPrefix(cl.Text, "on screen: ") &&
+			(i+1 >= len(claims) || claims[i+1].Heading != cl.Heading || claims[i+1].Field != "onScreenText") {
+			p("   - (also answer `%d: unquoted: …` with every legible text these stills show that no on-screen claim of this beat quotes, or `%d: unquoted: none`)\n", i+1, i+1)
+		}
 		if i+1 < len(claims) && claims[i+1].Heading != head {
 			p("\n")
 		}
@@ -396,6 +420,23 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	b.WriteString(soundLines(c.Sound))
 	b.WriteString(paletteLines(c.Palette))
 	return b.String()
+}
+
+// betweenAnd is "between a and b" (s optional after each).
+var betweenAnd = regexp.MustCompile(`(?i)\bbetween\s+(\d+(?:\.\d+)?)\s*s?\s+and\s+(\d+(?:\.\d+)?)`)
+
+// betweenEnds are the times a and b of each "between a and b" in text, in
+// order, each once.
+func betweenEnds(text string) []float64 {
+	var out []float64
+	for _, m := range betweenAnd.FindAllStringSubmatch(unquoted(text), -1) {
+		for _, n := range m[1:] {
+			if v, err := strconv.ParseFloat(n, 64); err == nil && !slices.ContainsFunc(out, func(x float64) bool { return math.Abs(x-v) < 0.0005 }) {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
 }
 
 // soundLines is the measured sound for the measured block.

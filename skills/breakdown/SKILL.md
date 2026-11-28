@@ -104,7 +104,9 @@ Write `draft.json` at the `draft` path with only `breakdown`, `acts` and `model`
 file's format. Describe only what the cited still shows: write each claim with its still open, not from memory of
 it. Aim for posts.design's standard:
 
-- **Hook:** what the first one or two seconds show with the sound off, and why a viewer keeps watching.
+- **Hook:** what the first one or two seconds show with the sound off, and why a viewer keeps watching. The first
+  beat is that opening moment: when something arrives after its first 1.5 s and it would run over 3 s, end it
+  before that and start the next beat there.
 - **Timed beats:** a beat is a scene-level unit of purpose, usually one to three per scene and rarely more than
   about twice the scene count. Each has its purpose and its shot (framing, subject, motion); moments inside a beat
   (a line landing, a zoom, a flash) go in its `shot`.
@@ -113,9 +115,11 @@ it. Aim for posts.design's standard:
   - A beat starts elsewhere only for a clear new purpose inside a long scene, and then on the time of a still you
     cite. A beat may run across a scene change when the film's action carries across it.
   - A still exactly on the edge between two beats belongs to the beat that starts there; the beat ending there may
-    cite it too, for its on-screen text's last state only. A beat may also cite the nearest still before its start,
-    as the still at a of a "between a and b s" claim.
-  - **Cover every change:** every `changing` stretch and every visible change of state (a title's colour flashing,
+    cite it too, for its on-screen text's last state only. A beat may also cite a still before its start, as the
+    still at a of a "between a and b s" claim: any from the last still before the start that is sampled or cited
+    elsewhere in the draft, up to the start.
+  - **Cover every change:** every `changing` stretch, every measured arrival (the task file's Arrivals table, with
+    a `look` crop for each) and every visible change of state (a title's colour flashing,
     a wireframe becoming a render, a ring shrinking) is described in some beat's `shot`, cited at stills before
     and after it.
 - **Scene changes:** describe each one by the `kind` the task file's Scenes table gives it, citing its mid-change
@@ -153,9 +157,12 @@ it. Aim for posts.design's standard:
   - **Changing text:** for each `changing` stretch with text in it, quote the text's last legible state, from the
     latest `frames` still that shows it (the dense `--step` stills before the scene change). A line that never
     completes is quoted as far as it gets and marked "(never completes)": `Everyone deserv (never completes)`.
-  - **Legible text is quoted**, small text included (read it with a `look` crop), never parked as "not
-    transcribed", "left out", "omitted", "texture" or "too small". Only text the crop can't read either goes in
-    `uncertainty`, called illegible and naming the crop's still. When a spelling stays unsure (a space you can't
+    A half-typed or changing state (a word part typed, a count still running, the text at either end of a
+    "between a and b s") is quoted only from a `look` crop on its still, cited with the claim.
+  - **Legible text is quoted**, small text included (read it with a `look` crop): never write that text, digits,
+    labels or names were not quoted, read, given or claimed ("not all quoted", "digits are not read"), or park
+    them as "left out", "omitted", "texture" or "too small". Only text the crop can't read either goes in
+    `uncertainty`, called illegible, blurred or cut off and naming the crop's still. When a spelling stays unsure (a space you can't
     settle), quote the best reading and add an `uncertainty` entry for it.
 - **Type:** family style (serif, sans, mono, script), weight, case, colour, position, and the measured height of
   the main line of each kind of text (see Measure with `look`), each in a sentence naming its kind ("In the phone,
@@ -215,7 +222,10 @@ and the stills, catches that.
    only the claims file and the brief, and open every still it lists.
 3. **Act on every answer.** Rewrite each claim answered contradicted or not visible to what the still shows, cite
    a still that does show it, or move it to `uncertainty`. A rejected on-screen text is corrected and stays in
-   `onScreenText`. Then check what you changed:
+   `onScreenText`. Read each "between a and b s" answer's ends: if the still at a already shows the thing, or the
+   one at b doesn't show it complete, re-date it. Quote every text answered `unquoted:` in its beat's
+   `onScreenText` (read with a `look` crop), or say in `uncertainty` why not (illegible, blurred or cut off on
+   that crop, naming its still). Then check what you changed:
    1. `retake-video claims <film> --changed` writes `claims-changed.md` (its `changedClaims` path): only the
       claims new or changed since the checker last got a list, numbered as in `claims.md`, with their stills.
    2. Give the checker that file with the brief, as in 2.
@@ -227,9 +237,9 @@ and the stills, catches that.
    the listed frame that shows the claim, or a still you fetch with `frames`; an onset dated at the first still you
    cited gets the earlier still of its scene opened and cited, or becomes "between a and X s". Run `validate` again
    until it exits 0 with `valid: true`; it then writes the checked breakdown.
-5. Clear every one of its `warnings` by its rule in section 4 (type sizes, legible text parked, a size word with no
-   measured %, a "by X s" with no still just before X, changing text, uncertain scene changes, too many beats),
-   then validate again.
+5. Clear every one of its `warnings` by its rule in section 4 (type sizes, legible text left out, a size word with
+   no measured %, a "by X s" with no still just before X, changing text, an arrival a beat cites no still of, a
+   hook lumping in a later change, uncertain scene changes, too many beats), then validate again.
 
 ### The checker's brief
 
@@ -255,8 +265,14 @@ Then answer with one line per claim, in the list's order:
 - A claim that something appears at a time must show it on that time's still, and not on any earlier still listed
   with the claim. "Between a and b s" must show it absent on the still at a and present on the still at b; "by a
   s" must show it on the still at a.
+- Under a "between a and b s" claim its stills at a and at b are listed again. Whatever the verdict, end its line
+  with what each shows: "<number>: confirmed - at a: <what the still at a shows>; at b: <what the still at b
+  shows>", any text in them quoted letter for letter as it stands there (half typed included).
 - A quote marked "(never completes)" must match the fullest state its stills show, with no listed still showing
   more of it.
+- After a beat's last on-screen text claim, answer one more line, "<number>: unquoted: <text> (<still>); ...",
+  with every legible text the beat's stills show (headlines, labels, list items, names, counters, body lines)
+  that none of that beat's on-screen claims quotes, letter for letter, or "<number>: unquoted: none".
 - Counts and mechanisms (how many, "grows into", "slides in") must be what the stills show, in the summary and the
   ideas to borrow too.
 - A beat's purpose or an act's title is confirmed when its stills fit it, and contradicted when they plainly don't.

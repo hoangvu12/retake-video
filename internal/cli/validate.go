@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -140,7 +141,12 @@ func measured(film store.Film) (filmMeasures, error) {
 		},
 	}
 	fm.rules.Changing = rec.Changing
+	fm.rules.Arrivals = filmArrivals(film, m, scenes)
 	fm.rules.Frame = 1 / m.SourceFPS()
+	fm.rules.Sampled = []float64{}
+	for _, fr := range rec.Frames {
+		fm.rules.Sampled = append(fm.rules.Sampled, fr.Seconds)
+	}
 	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}
@@ -148,6 +154,15 @@ func measured(film store.Film) (filmMeasures, error) {
 		fm.rules.TitleCards = append(fm.rules.TitleCards, c.Start)
 	}
 	fm.rules.EndCard = endCandidate(m, scenes, rec.Frames)
+	looks, err := film.Looks()
+	if err != nil {
+		return filmMeasures{}, err
+	}
+	for _, im := range looks {
+		if strings.Contains(path.Base(im.Path), "_crop-") {
+			fm.rules.Crops = append(fm.rules.Crops, im.Seconds)
+		}
+	}
 	for _, s := range scenes[min(1, len(scenes)):] {
 		fm.rules.SceneChanges = append(fm.rules.SceneChanges, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith,
 			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence, Still: s.Still}})

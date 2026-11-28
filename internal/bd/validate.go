@@ -42,6 +42,15 @@ type Rules struct {
 	// Frame is one frame's length, seconds: a state within a frame of its
 	// scene's start begins with the scene (see onsetChecks).
 	Frame float64
+	// Sampled are the sampled frames' times (nil: take Frames), for the
+	// still a beat may cite before its start (see beforeStart).
+	Sampled []float64
+	// Arrivals are the measured arrivals of text or marks, for the uncited
+	// arrival and coarse hook warnings.
+	Arrivals []Arrival
+	// Crops are the times of the film's look crops: text called illegible
+	// on one may stay unquoted (see parkedText).
+	Crops []float64
 }
 
 // BeatsPerScene is how many beats per measured scene a draft may have before
@@ -61,8 +70,10 @@ func Warnings(d Draft, r Rules) []Problem {
 	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
 	ws = append(ws, looseBys(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
-	ws = append(ws, parkedText(d)...)
+	ws = append(ws, parkedText(d, r.Crops)...)
 	ws = append(ws, unmeasuredSizes(d)...)
+	ws = append(ws, uncitedArrivals(d, r)...)
+	ws = append(ws, coarseHook(d, r)...)
 	return ws
 }
 
@@ -147,6 +158,12 @@ func Validate(raw []byte, r Rules) (Draft, []Problem) {
 		c.add("draft", "has more than one JSON value; write one object")
 	}
 	d := c.draft(v)
+	for _, e := range c.early {
+		if !c.beforeStart(d, e) {
+			c.add(e.path, "%s lies outside this beat, which runs %s–%s s; cite a frame inside it, or the last still before its start (the still at a of a \"between a and b s\")",
+				secs(e.t), secs(e.start), secs(e.end))
+		}
+	}
 	// Checks on what the draft says, once it has parsed.
 	c.ps = append(c.ps, typeSizes(d)...)
 	c.ps = append(c.ps, lateOnsets(d, r)...)
@@ -157,6 +174,16 @@ type checker struct {
 	r      Rules
 	frames []float64
 	ps     []Problem
+	early  []early
+}
+
+// early is a beat's citation before its start, judged once the whole draft
+// is read (see beforeStart).
+type early struct {
+	path       string
+	t          float64
+	beat       int // the beat's index in the parsed beats
+	start, end float64
 }
 
 func (c *checker) add(path, format string, a ...any) {
@@ -448,8 +475,13 @@ func (c *checker) beats(path string, v any) []Beat {
 		ap := join(p, "at")
 		b.At = c.at(ap, get(m, "at"))
 		for k, t := range b.At {
-			if sp.ok && (t < sp.start-0.0005 && !c.beforeStart(t, sp.start) || t > sp.end+0.0005) {
+			switch {
+			case !sp.ok:
+			case t > sp.end+0.0005:
 				c.add(index(ap, k), "%s lies outside this beat, which runs %s–%s s; cite a frame inside it", secs(t), secs(sp.start), secs(sp.end))
+			case t < sp.start-0.0005:
+				// Judged once every citation is known (see beforeStart).
+				c.early = append(c.early, early{path: index(ap, k), t: t, beat: len(out), start: sp.start, end: sp.end})
 			}
 		}
 		out = append(out, b)

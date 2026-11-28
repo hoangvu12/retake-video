@@ -405,9 +405,10 @@ func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
 			t.Errorf("%d: an entry parking no text: warnings %+v, want none", i, ws)
 		}
 	}
-	// Text that really can't be read, named with a cited still, stays; and
-	// "left out" about something other than text is no parked text.
+	// Text that really can't be read, named with a look crop's still, stays;
+	// and "left out" about something other than text is no parked text.
 	cited := fmt.Sprintf("%.3f", p.Frames[0].Seconds)
+	e.MustRun("look", film, cited, "--crop", "10,70,80,25")
 	for _, u := range []string{
 		"The footer is illegible on the look crop at " + cited + " s.",
 		"The caption is too blurred to read at " + cited + " s, even cropped.",
@@ -427,6 +428,66 @@ func TestValidateWarnsOnTextParkedAsNotTranscribed(t *testing.T) {
 	beatAt(d, 1)["shot"] = "A blue field."
 	d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)["description"] = "White capitals, cap height 12 % of the frame's height. Smaller label text is not quoted."
 	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.typeTreatment.description"), "not quoted", "look")
+}
+
+// Text left out is caught by what a sentence means, not by a list of
+// phrases: any sentence saying text, wording, digits or labels were not
+// quoted, read, transcribed, given, claimed or listed parks it, unless the
+// same entry cites a look crop and calls the text illegible, blurred or cut
+// off.
+func TestValidateWarnsOnTextLeftOutByMeaning(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	b := d["breakdown"].(map[string]any)
+	for _, u := range []string{
+		"The minutes countdown on the flight pill ('Arrives in ... m') changes, and its digits are not read here.",
+		"No claim is made about the wording of the paragraph lines on the book and paper cards.",
+		"The sidebar chat list, Finder title and small Slack names and times were read at reduced size and are not all quoted.",
+		"The card labels are not given.",
+		"The names in the list aren't listed one by one.",
+		"Body copy was never transcribed.",
+		"The numbers on the dial weren't read.",
+		"No attempt was made to read the small print.",
+		"Its wording is not claimed.",
+	} {
+		b["uncertainty"] = []any{u}
+		wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"), "look", "--crop", "quote")
+	}
+	for _, u := range []string{
+		"The headline does not read as a zoom: the camera holds.",
+		"No camera move is claimed at 3.000 s.",
+		"The cut at 2.000 s is not given a kind by the table beyond cut.",
+		"The title's colour is not given in the palette.",
+	} {
+		b["uncertainty"] = []any{u}
+		if ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"); len(ws) != 0 {
+			t.Errorf("%q: warnings %+v, want none", u, ws)
+		}
+	}
+	// Called illegible, blurred or cut off on a look crop's still: it stays.
+	// On a still with no look crop, or with no such word, it is parked.
+	plain := fmt.Sprintf("%.3f", p.Frames[1].Seconds)
+	crop := fmt.Sprintf("%.3f", p.Frames[0].Seconds)
+	e.MustRun("look", film, crop, "--crop", "0,60,100,40")
+	for u, want := range map[string]bool{
+		"The footer's digits are not read: they are blurred on the look crop at " + crop + " s.":     false,
+		"The edge label is cut off by the frame on the crop at " + crop + " s, so it is not quoted.": false,
+		"The search bar's text could not be read after " + crop + " s, as the picture had faded.":    false,
+		"The footer's digits are not read: they are blurred at " + plain + " s.":                     true,
+		"The footer's digits are not read; the crop at " + crop + " s shows them.":                   true,
+	} {
+		b["uncertainty"] = []any{u}
+		if ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"); (len(ws) == 1) != want {
+			t.Errorf("%q: warnings %+v, want a warning: %v", u, ws, want)
+		}
+	}
+	b["uncertainty"] = []any{}
+	// A beat citing the crop's still may say its text is cut off there.
+	beatAt(d, 0)["shot"] = "A moving pattern; a label at its edge is cut off, so its text is not quoted."
+	if ws := warningsAt(t, e, film, p, d, "breakdown.beats[0].shot"); len(ws) != 0 {
+		t.Errorf("a beat citing the look crop's still: warnings %+v, want none", ws)
+	}
+	beatAt(d, 1)["shot"] = "A blue field; a label at its edge is cut off, so its text is not quoted."
+	wantWarning(t, warningsAt(t, e, film, p, d, "breakdown.beats[1].shot"), "look")
 }
 
 // A beat may cite the nearest still before its start: the still at a of a
@@ -452,6 +513,45 @@ func TestABeatMayCiteTheNearestStillBeforeItsStart(t *testing.T) {
 		t.Errorf("citing the nearest still before the beat: %+v, want a pass", v)
 	}
 	beatAt(d, 1)["at"] = []any{0.0, 2.0}
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[0]", "outside this beat")
+
+	// Stills fetched between it and the start don't push the sampled one out:
+	// any still from the last sampled or cited one before the start is
+	// citable. An earlier fetched still is not.
+	var from float64
+	for _, fr := range p.Frames {
+		if fr.Seconds < before-0.0005 {
+			from = fr.Seconds
+		}
+	}
+	stills := fetched(t, e, film, 1, "--from", fmt.Sprintf("%.3f", from), "--to", "2.000")
+	var between, earlier []float64
+	for _, s := range stills {
+		switch {
+		case s > before+0.0005 && s < 2-0.0005:
+			between = append(between, s)
+		case s > from+0.0005 && s < before-0.0005:
+			earlier = append(earlier, s)
+		}
+	}
+	if len(between) == 0 || len(earlier) == 0 {
+		t.Fatalf("stills %v: want some between %.3f and 2.000 and some between %.3f and %.3f", stills, before, from, before)
+	}
+	for _, at := range [][]any{{before, 2.0}, {between[0], 2.0}, {before, between[len(between)-1], 2.0}} {
+		beatAt(d, 1)["at"] = at
+		writeDraft(t, p, d)
+		if v := validateRun(t, e, film); !v.Valid {
+			t.Errorf("citing %v with stills fetched before the start: %+v, want a pass", at, v)
+		}
+	}
+	beatAt(d, 1)["at"] = []any{earlier[len(earlier)-1], 2.0}
+	writeDraft(t, p, d)
+	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[0]", "outside this beat")
+	// A fetched still cited by another part of the draft is the last cited
+	// one before the start: the sampled one before it is outside the beat.
+	d["breakdown"].(map[string]any)["typeTreatment"].(map[string]any)["at"] = []any{between[0]}
+	beatAt(d, 1)["at"] = []any{before, 2.0}
 	writeDraft(t, p, d)
 	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[0]", "outside this beat")
 }
@@ -501,17 +601,27 @@ func TestValidateWarnsOnAnUnmeasuredSizeWord(t *testing.T) {
 		"The blue card covers most of the frame.",
 		"It takes up two thirds of the height.",
 		"The bars span most of the width.",
+		// "fills" or "covers" with a region of the frame, too.
+		"The card fills the frame's centre-right.",
+		"A photo covers the left side.",
+		"The headline fills the upper part of the frame.",
+		"The phone covers the bottom corner.",
 	} {
 		beatAt(d, 1)["shot"] = shot
 		wantWarning(t, warningsAt(t, e, film, p, d, path), "look", "%")
 	}
 	for _, shot := range []string{
 		"The blue fills the left half of the frame, 0–50 % of the width.",
+		"The card fills the frame's centre-right, 52–96 % of the width.",
 		"The blue fills the frame.",
 		"The rocket fills the whole frame.",
 		"Three magazine covers slide in.",
 		"The blue holds for half a second.",
 		"A white flash fills the frame for half a second.",
+		"The ground fills with violet from the left.",
+		"A magenta magazine cover enters from the right edge.",
+		"Three covers slide in from the left.",
+		"The headline sits at the top; a photo covers it.",
 	} {
 		beatAt(d, 1)["shot"] = shot
 		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {

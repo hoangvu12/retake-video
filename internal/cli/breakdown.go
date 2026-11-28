@@ -232,7 +232,7 @@ func prepare(c *Ctx, film store.Film) (*prepareResult, error) {
 		Width: m.Info.Width, Height: m.Info.Height, FPS: m.Info.FPS, HasAudio: m.Info.HasAudio,
 		Duration: res.Video.DurationSeconds, Opening: res.SummaryOpening,
 		Frames: res.Frames, Unseen: res.Unseen, Changing: rec.Changing, Sound: res.Sound, Palette: &res.Palette, TitleCards: res.TitleCards,
-		EndCard: res.EndCard,
+		EndCard: res.EndCard, Arrivals: filmArrivals(film, m, scenes),
 	}
 	if len(res.Frames) > 0 {
 		// Every still is scaled the same way: the first one gives their size.
