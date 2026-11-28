@@ -3,6 +3,7 @@ package bd
 import (
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,6 +35,9 @@ type Claims struct {
 	// Before are the claims last sent to the checker (nil: none), to tell
 	// which claims are new or changed since.
 	Before []ClaimKey
+	// Frame is one frame's length, seconds, for the last still before a
+	// half-typed text goes (see unfinishedEnd).
+	Frame float64
 }
 
 // Still is one still of the film on disk. A look image (Look) has its crop
@@ -69,6 +73,12 @@ type Claim struct {
 	// Changed is true when the claim is new or changed since the list last
 	// sent to the checker (see sameAs).
 	Changed bool
+	// Last is where a quote marked unfinished goes (see endOfText): the
+	// checker reads its final state on the still there. Long says the quote
+	// is LongQuote words or more: the checker compares it word by word
+	// against the look crops listed.
+	Last *lastStill
+	Long bool
 }
 
 // ClaimKey is a claim as sent to the checker, to tell later whether it
@@ -126,8 +136,13 @@ func (c Claims) List(d Draft) []Claim {
 			add(h, "onScreenText", "null: no main text on screen", bt.At)
 			continue
 		}
-		for _, t := range strings.Split(*bt.OnScreenText, "; ") {
+		for _, t := range quotes(bt) {
 			add(h, "onScreenText", `on screen: "`+t+`"`, bt.At)
+			cl := &out[len(out)-1]
+			cl.Long = quoteWords(t) >= LongQuote
+			if ls, ok := endOfText(bt, c.Scenes, c.Frame); ok && unfinished(t) {
+				cl.Last = &ls
+			}
 		}
 	}
 	sentences("breakdown.typeTreatment", "description", b.TypeTreatment.Description, b.TypeTreatment.At)
@@ -169,10 +184,91 @@ func (c Claims) List(d Draft) []Claim {
 		cl.Stills, cl.Missing = c.resolve(cl.At)
 		out = append(out, cl)
 	}
-	for i := range out {
-		out[i].Changed = !slices.ContainsFunc(c.Before, out[i].sameAs)
-	}
+	c.markChanged(out)
 	return out
+}
+
+// markChanged marks the claims new or changed since the list last sent
+// (Before). A claim sent before with the same words whose stills only grew
+// (a still added to its field, none lost) is changed only when the still
+// was added for it: it names an added time. When no claim under its heading
+// names one, the still was added for the heading as a whole, and every claim
+// under it whose stills grew is changed.
+func (c Claims) markChanged(out []Claim) {
+	grown := map[int][]float64{} // a claim whose stills only grew → the added times
+	for i := range out {
+		cl := &out[i]
+		if slices.ContainsFunc(c.Before, cl.sameAs) {
+			continue
+		}
+		cl.Changed = true
+		for _, k := range c.Before {
+			if added, ok := cl.grewFrom(k); ok {
+				grown[i] = added
+				break
+			}
+		}
+	}
+	if len(grown) == 0 {
+		return
+	}
+	names := func(cl Claim, added []float64) bool {
+		for _, n := range decimal.FindAllString(cl.Text, -1) {
+			v, err := strconv.ParseFloat(n, 64)
+			if err == nil && slices.ContainsFunc(added, func(t float64) bool { return math.Abs(t-v) <= AtTolerance+1e-9 }) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, added := range grown {
+		if names(out[i], added) {
+			continue
+		}
+		// Changed only when no claim under its heading names an added time.
+		named := false
+		for j, a := range grown {
+			named = named || out[j].Heading == out[i].Heading && names(out[j], a)
+		}
+		out[i].Changed = !named
+	}
+}
+
+// grewFrom says whether the claim is k with the same words, field and
+// section, citing every time and still k did and more: the times added
+// (those of the added stills too, read from their names).
+func (c Claim) grewFrom(k ClaimKey) ([]float64, bool) {
+	if k.Text != c.Text || k.Field != c.Field || section(k.Heading) != section(c.Heading) || k.Stills == nil {
+		return nil, false
+	}
+	now := c.Key()
+	var added []float64
+	for _, a := range k.At {
+		if !slices.Contains(now.At, a) {
+			return nil, false
+		}
+	}
+	for _, s := range k.Stills {
+		if !slices.Contains(now.Stills, s) {
+			return nil, false
+		}
+	}
+	for _, a := range now.At {
+		if !slices.Contains(k.At, a) {
+			if v, err := strconv.ParseFloat(a, 64); err == nil {
+				added = append(added, v)
+			}
+		}
+	}
+	for _, s := range now.Stills {
+		if !slices.Contains(k.Stills, s) {
+			name := path.Base(s)
+			if v, err := strconv.ParseFloat(name[:min(8, len(name))], 64); err == nil {
+				added = append(added, v)
+			}
+		}
+	}
+	return added, len(added) > 0
 }
 
 // section is the part of the draft a heading names, without its index or
@@ -241,8 +337,9 @@ const SameCrop = 0.5
 // fetched with frames) and the look images still in use, latest first among
 // the looks: the latest crop of each place (a crop overlapping a later one
 // by SameCrop or more was abandoned for it), never a crop clipped both
-// across and down, the latest grid, and the plain full frame only when no
-// still shows the frame. When every look of a frame no still shows was
+// across and down unless it carries a grid (a grid measures positions), the
+// latest grid of each place (the whole frame for a grid with no crop), and
+// the plain full frame only when no still shows the frame. When every look of a frame no still shows was
 // dropped, the latest stays, so the frame keeps an image.
 func inUse(of []Still) []string {
 	var base []string
@@ -257,14 +354,22 @@ func inUse(of []Still) []string {
 	}
 	sort.SliceStable(looks, func(i, j int) bool { return looks[i].Order > looks[j].Order })
 	var kept []Still
-	grid := false
+	// place is a look's crop, the whole frame when it has none.
+	place := func(s Still) [4]float64 {
+		if s.Crop == nil {
+			return [4]float64{0, 0, 100, 100}
+		}
+		return *s.Crop
+	}
 	for _, s := range looks {
 		switch {
-		case s.Sizeless:
 		case s.Grid:
-			if !grid {
-				kept, grid = append(kept, s), true
+			// A grid measures positions, so a clipped content box drops none;
+			// a later grid of the same place replaces it.
+			if !slices.ContainsFunc(kept, func(k Still) bool { return k.Grid && overlap(place(k), place(s)) >= SameCrop }) {
+				kept = append(kept, s)
 			}
+		case s.Sizeless:
 		case s.Crop == nil:
 			if len(base) == 0 && !slices.ContainsFunc(kept, func(k Still) bool { return k.Crop == nil && !k.Grid }) {
 				kept = append(kept, s)
@@ -331,7 +436,13 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	p("Each heading is the part of the draft its claims come from, with every still that part cites listed once under it: ")
 	p("for each cited second, its still (sampled or fetched with `frames`) and the `look` images of it still in use. ")
 	p("Under a claim that says \"between a and b s\", the stills at a and at b are listed again, first: the checker says what each end shows. ")
-	p("After each beat's last on-screen text, the checker also answers `unquoted:` with the legible text the beat's stills show that none of its quotes gives. ")
+	p("Under a quote marked unfinished, the last still before its text goes is listed: the checker judges the quote against what that still shows, its final state. ")
+	p("Under a long quote, the checker compares it word by word against the look crop listed and gives every word missing, added or different. ")
+	if changedOnly {
+		p("Under each beat, the text it already quotes is given as context (\"Already quoted in this beat, don't check\"); after the beat's last claim here, the checker also answers `unquoted:` with the legible text the beat's stills show that neither its on-screen claims here nor that context gives. ")
+	} else {
+		p("After each beat's last on-screen text, the checker also answers `unquoted:` with the legible text the beat's stills show that none of its quotes gives. ")
+	}
 	p("Give this file and the checker's brief (the task file's Blind re-check section) to the checker.\n\n")
 	if c.Folder != "" {
 		p("Still paths are relative to the film folder `%s`: open `%s` for `%s`.\n\n", c.Folder,
@@ -365,6 +476,11 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 				}
 				last = cl.Stills
 			}
+			// On a --changed round, a beat's text the checker does not get
+			// as claims is context: it is quoted already.
+			if changedOnly && section(head) == "breakdown.beats" {
+				p("- Already quoted in this beat, don't check: %s\n", quotedContext(claims, head))
+			}
 			p("\n")
 		}
 		p("%d. `%s`: %s\n", i+1, cl.Field, cl.Text)
@@ -382,10 +498,44 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 			}
 			p("   - at %s s: %s\n", secs(t), strings.Join(rel, ", "))
 		}
+		// A quote marked unfinished: the still where its text goes, for its
+		// final state.
+		if ls := cl.Last; ls != nil {
+			if stills, missing := c.resolve([]float64{ls.last}); len(missing) == 0 {
+				rel := make([]string, len(stills))
+				for k, s := range stills {
+					rel[k] = c.rel(s)
+				}
+				p("   - unfinished: the last still before the text goes, at %s s: %s (say what it shows: the quote is its final state)\n", secs(ls.last), strings.Join(rel, ", "))
+			} else {
+				p("   - unfinished: no still shows %s s, the last before the text goes (fetch it with frames --from %s --to %s, or say the quote is unchecked)\n", secs(ls.last), secs(ls.from), secs(ls.last))
+			}
+		}
+		// A long quote: compared word by word against the look crops.
+		if cl.Long {
+			var crops []string
+			for _, s := range cl.Stills {
+				if strings.Contains(filepath.Base(s), "_crop-") {
+					crops = append(crops, c.rel(s))
+				}
+			}
+			if len(crops) > 0 {
+				p("   - long quote: compare it word by word against the look crop %s, and give every word missing, added or different\n", strings.Join(crops, ", "))
+			} else {
+				p("   - long quote: no look crop is listed; compare it word by word against the stills above, and give every word missing, added or different\n")
+			}
+		}
 		// After a beat's last on-screen text, the ask for legible text its
 		// stills show that no quote of the beat gives.
-		if cl.Field == "onScreenText" && strings.HasPrefix(cl.Text, "on screen: ") &&
-			(i+1 >= len(claims) || claims[i+1].Heading != cl.Heading || claims[i+1].Field != "onScreenText") {
+		switch {
+		case changedOnly:
+			// After a beat's last changed claim, the ask against the
+			// beat's whole text: the changed quotes and the context.
+			if section(head) == "breakdown.beats" && !slices.ContainsFunc(claims[i+1:], func(n Claim) bool { return n.Changed && n.Heading == head }) {
+				p("   - (also answer `%d: unquoted: …` with every legible text these stills show that neither the on-screen claims above nor the text already quoted in this beat gives, or `%d: unquoted: none`)\n", i+1, i+1)
+			}
+		case cl.Field == "onScreenText" && strings.HasPrefix(cl.Text, "on screen: ") &&
+			(i+1 >= len(claims) || claims[i+1].Heading != cl.Heading || claims[i+1].Field != "onScreenText"):
 			p("   - (also answer `%d: unquoted: …` with every legible text these stills show that no on-screen claim of this beat quotes, or `%d: unquoted: none`)\n", i+1, i+1)
 		}
 		if i+1 < len(claims) && claims[i+1].Heading != head {
@@ -420,6 +570,31 @@ func (c Claims) render(claims []Claim, changedOnly bool) string {
 	b.WriteString(soundLines(c.Sound))
 	b.WriteString(paletteLines(c.Palette))
 	return b.String()
+}
+
+// quotedContext is the on-screen text of the beat under heading that is not
+// a changed claim, the quotes joined with "; ": the text the checker
+// confirmed before.
+func quotedContext(claims []Claim, heading string) string {
+	var qs []string
+	null := false
+	for _, cl := range claims {
+		if cl.Heading != heading || cl.Field != "onScreenText" || cl.Changed {
+			continue
+		}
+		if t, ok := strings.CutPrefix(cl.Text, "on screen: "); ok {
+			qs = append(qs, t)
+		} else {
+			null = true
+		}
+	}
+	switch {
+	case len(qs) > 0:
+		return strings.Join(qs, "; ")
+	case null:
+		return "none (the beat claims no main text on screen)"
+	}
+	return "none besides the on-screen claims below"
 }
 
 // betweenAnd is "between a and b" (s optional after each).

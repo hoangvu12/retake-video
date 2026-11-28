@@ -239,9 +239,9 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 		if c.Step > 0 {
 			run += fmt.Sprintf(" --step %g", c.Step)
 		}
-		if edgeRun(c) || c.To <= c.From { // every frame, or a whole scene: read through contact sheets
-			run += " --sheet"
-		}
+		// Every run is read through its contact sheets: a whole scene, a
+		// stretch, a dense or an every-frame run alike.
+		run += " --sheet"
 		fmt.Fprintf(&runs, "\n   - `%s`", run)
 	}
 	which := "every scene whole: the film is under a minute"
@@ -265,7 +265,7 @@ func NextSteps(film, draft string, duration float64, closer []Closer) []string {
 			"Write any scratch file of your own (an index dump, a montage) inside the film folder, never in the shared work folder above it.",
 		"Measure, don't guess: every size, extent or position claim, every hex for one element and every quote of small text comes from " + lookCmd(q) + " on the still you cite (see Measuring with look), and so does one height for the largest line of each kind of text (" + kindList() + "), the first main title always.",
 		"Write the draft breakdown to " + draft + ", describing only what the cited stills show: all the legible text each beat's stills show quoted in its `onScreenText`, camera moves only as the Camera section allows, every time named in a sentence shown by a cited still, every changing stretch, arrival and visible change of state in some beat, and acts at the title cards when there are two or more.",
-		"Blind re-check before validating, as the Blind re-check section says: retake-video claims " + q + " writes " + claimsPath(draft) + " for a checker who sees only it and its stills; act on every answer, then run claims --changed, give the checker only " + ChangedFile + ", and run claims --sent right after; repeat until the checker confirms every claim it gets.",
+		"Blind re-check before validating, as the Blind re-check section says: retake-video claims " + q + " writes " + claimsPath(draft) + " for a checker who sees only it and its stills; act on every answer, then run claims --changed, give the checker only " + ChangedFile + "; run claims --sent right after handing over each list, the first claims.md too; repeat until the checker confirms every claim it gets.",
 		"retake-video validate " + q + " — fix every error it lists and run it again until it passes; act on any warnings.",
 		"retake-video breakdown " + q + " then returns the checked breakdown (state: ready).",
 	}
@@ -553,6 +553,7 @@ func (t Task) Markdown() string {
 		"With text on screen, `typeTreatment.description` gives at least one height in % of the frame.",
 		"An onset (\"from X s\", \"appears at X s\", \"arrives at X s\", \"complete at X s\", \"by X s\") is dated at a still only when its field cites the still just before X in the same scene (sampled or fetched) or an earlier one of that scene, or the sentence says \"between a and X s\": otherwise the thing may already show there. A state that begins at its scene's start (within a frame) needs no earlier still. " +
 			"Open that still: cite the earliest still that shows the thing, or write \"between a and X s\" and cite both.",
+		fmt.Sprintf("A quote marked unfinished (\"(never completes)\", \"(typing)\", \"unfinished\", \"cut off mid-word\") is cited at a still within %g s before its text goes: the end of its scene at a cut, or the start of a dissolve or fade out of it, within its beat. The error names that still and the `frames` command that fetches it; quote what it shows.", LastStillSpan),
 	}
 	if k := t.EndCard; k != nil {
 		rules = append(rules, fmt.Sprintf("`endCard.present` is true, since the film has an end-card candidate (%s–%s s, see End card), unless the description names that span and says it is not a sign-off.", secs(k.From), secs(k.To)))
@@ -569,7 +570,9 @@ func (t Task) Markdown() string {
 	p("- text left out (\"digits are not read\", \"no claim is made about the wording\", \"not all quoted\", \"treated as texture\"): quote it, or call it illegible, blurred or cut off and name the `look` crop's still in the same entry;\n")
 	p("- a size by eye (\"fills the left half\", \"covers most of the frame\") with no measured %%: measure it or use a softer word;\n")
 	p("- an arrival (see Arrivals) its beat cites no still of within %g s after it: see Arrivals;\n", ArrivalWindow)
-	p("- a first beat over %g s that something arrives in after its first %g s: end the hook before it.\n\n", CoarseHook, HookLead)
+	p("- a first beat over %g s that something arrives in after its first %g s: end the hook before it;\n", CoarseHook, HookLead)
+	p("- a quote of %d words or more in a beat citing no `look` crop: crop it, cite the crop's still, and compare the quote word by word;\n", LongQuote)
+	p("- claims changed since the last list marked sent to the checker (`claims --sent`), or no list marked at all: run `claims --changed`, give the checker the list, run `claims --sent`; `report` prints the same note.\n\n")
 
 	p("## Writing honestly\n\n")
 	p("- Describe only what the cited still shows, and cite it. Write each claim with that still open, not from memory of it. A claim about a moment you did not see is a guess: put it in `uncertainty` or look closer first.\n")
@@ -583,13 +586,14 @@ func (t Task) Markdown() string {
 	p("Since the checker sees each sentence on its own, write each one in the draft as a single checkable statement, and cite every still it needs: the checker judges a sentence only by its field's `at` (the summary by the structure's), the picture before a change included. ")
 	p("Fetch a still for every time it lists as unresolved (with `frames` or `look`), or cite another, then run it again.\n")
 	p("2. Give a helper on your own model (passed explicitly, e.g. `model: \"sonnet\"` for Sonnet 5.5, `model: \"opus\"` for Opus 5.5) the brief below with, under it, the claims list pasted or its full path, and nothing else. ")
-	p("Without helpers, be the checker yourself in a fresh step: put the draft aside and reread only the claims list and the brief, opening every still it lists.\n")
+	p("Without helpers, be the checker yourself in a fresh step: put the draft aside and reread only the claims list and the brief, opening every still it lists. ")
+	p("Right after handing it over, run `retake-video claims %s --sent`: it marks exactly the list last written as sent, this first one too.\n", quote(t.Film))
 	p("3. Act on every answer:\n")
 	p("   - contradicted or not visible: rewrite the claim to what the still shows, cite a still that shows it, or move it to `uncertainty`; a rejected on-screen text stays in `onScreenText`, corrected;\n")
 	p("   - \"between a and b s\": if the still at a already shows the thing, or the one at b doesn't show it complete, re-date it;\n")
 	p("   - `unquoted:`: quote each text it lists in that beat's `onScreenText` (read with a `look` crop when small), or add an `uncertainty` entry naming the crop's still that shows it illegible, blurred or cut off.\n")
 	p("4. Check what you changed: run `retake-video claims %s --changed`, which writes `%s` beside claims.md with only the claims new or changed since the checker last got a list, numbered as in claims.md, with their stills; give the checker that file with the brief. ", quote(t.Film), ChangedFile)
-	p("Right after handing it over, before you edit the draft again, run `retake-video claims %s --sent`: without it, the next `--changed` sends the confirmed claims again. ", quote(t.Film))
+	p("Right after handing it over, before you edit the draft again, run `retake-video claims %s --sent`: without it, the next `--changed` sends the confirmed claims again; it names any claim edited since the list was written, which the next `--changed` lists. ", quote(t.Film))
 	p("Repeat 3 and 4 until the checker confirms every claim it gets. Then run `validate`.\n\n")
 	p("The checker's brief:\n\n```text\n%s```\n", CheckerBrief)
 	return b.String()

@@ -245,7 +245,7 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 							continue // run whole, below
 						}
 						sc := p.Scenes[s-1]
-						want = append(want, fmt.Sprintf("%s %d --from %.3f --to %.3f", q, s, max(u.From, sc.Start), min(u.To, sc.End)))
+						want = append(want, fmt.Sprintf("%s %d --from %.3f --to %.3f --sheet", q, s, max(u.From, sc.Start), min(u.To, sc.End)))
 					}
 				}
 				want = append(want, q+" 1 --sheet", fmt.Sprintf("%s %d --sheet", q, last))
@@ -265,8 +265,13 @@ func TestTheNextStepsNameTheScenesToRunFramesOn(t *testing.T) {
 					t.Errorf("next steps should not list %q", cmd)
 				}
 			}
-			// A stretch run (no --step) is not listed for a short film.
+			// A stretch run (no --step) is not listed for a short film; every
+			// run, whole scene, stretch or dense, tiles its stills in contact
+			// sheets.
 			for _, cmd := range cmds {
+				if !strings.HasSuffix(cmd, " --sheet") {
+					t.Errorf("run %q, want --sheet on every run", cmd)
+				}
 				if f.Duration < 60 && strings.Contains(cmd, "--from") && !strings.Contains(cmd, "--step") {
 					t.Errorf("short film: stretch run %q, want whole scenes", cmd)
 				}

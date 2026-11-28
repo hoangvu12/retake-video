@@ -77,7 +77,7 @@ func TestTheNextStepsFetchOverlappingStretchesOfASceneOnce(t *testing.T) {
 			t.Errorf("the run %.3f-%.3f leaves the stretch %+v out", plain[0].from, plain[0].to, s)
 		}
 	}
-	if task := readTask(t, p); !strings.Contains(task, fmt.Sprintf("frames %s 2 --from %.3f --to %.3f`", filepath.ToSlash(film), plain[0].from, plain[0].to)) {
+	if task := readTask(t, p); !strings.Contains(task, fmt.Sprintf("frames %s 2 --from %.3f --to %.3f --sheet`", filepath.ToSlash(film), plain[0].from, plain[0].to)) {
 		t.Errorf("the task file should list the merged run")
 	}
 }

@@ -55,14 +55,16 @@
 //	                 CLI never reads it)
 //	  claims.json    the claims last sent to the checker (heading, field,
 //	                 text, cited times, the stills listed for them):
-//	                 written by the first `claims` run and by each
-//	                 `claims --sent`, kept by every other run; a claim
-//	                 new, reworded or citing other stills since is a
-//	                 changed one
+//	                 written only by `claims --sent` (the first list
+//	                 too), read by `claims` and `validate`; a claim new,
+//	                 reworded or citing other stills since is a changed
+//	                 one (a still added to a field changes only the
+//	                 claims naming its time, when one does)
 //	  claims-written.json
-//	                 the claims as they stood when claims.md or
-//	                 claims-changed.md was last written: `claims --sent`
-//	                 copies it to claims.json
+//	                 {list, claims}: the list last written (claims.md or
+//	                 claims-changed.md) and the claims as they stood
+//	                 then: `claims --sent` copies its claims to
+//	                 claims.json
 //	  claims-changed.md
 //	                 only the claims new or changed since claims.json,
 //	                 numbered as in claims.md, each heading with every
