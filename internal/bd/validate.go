@@ -51,6 +51,17 @@ type Rules struct {
 	// Crops are the times of the film's look crops: text called illegible
 	// on one may stay unquoted (see parkedText).
 	Crops []float64
+	// Film is the film as commands take it, for the commands a message
+	// names ("" writes <film>).
+	Film string
+}
+
+// filmArg is the film in a command a message names.
+func (r Rules) filmArg() string {
+	if r.Film == "" {
+		return "<film>"
+	}
+	return quote(r.Film)
 }
 
 // BeatsPerScene is how many beats per measured scene a draft may have before
@@ -71,6 +82,7 @@ func Warnings(d Draft, r Rules) []Problem {
 	ws = append(ws, looseBys(d, r)...)
 	ws = append(ws, earlyQuotes(d, r)...)
 	ws = append(ws, parkedText(d, r.Crops)...)
+	ws = append(ws, longQuotes(d, r)...)
 	ws = append(ws, unmeasuredSizes(d)...)
 	ws = append(ws, uncitedArrivals(d, r)...)
 	ws = append(ws, coarseHook(d, r)...)
@@ -167,6 +179,7 @@ func Validate(raw []byte, r Rules) (Draft, []Problem) {
 	// Checks on what the draft says, once it has parsed.
 	c.ps = append(c.ps, typeSizes(d)...)
 	c.ps = append(c.ps, lateOnsets(d, r)...)
+	c.ps = append(c.ps, halfTyped(d, r)...)
 	return d, c.ps
 }
 

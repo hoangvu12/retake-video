@@ -58,6 +58,15 @@ func runValidate(c *Ctx, args []string) (any, error) {
 
 	draft, problems := bd.Validate(raw, ms.rules)
 	warnings := bd.Warnings(draft, ms.rules)
+	if len(problems) == 0 || problems[0].Path != "draft" {
+		w, err := uncheckedClaims(film, ms)
+		if err != nil {
+			return nil, err
+		}
+		if w != nil {
+			warnings = append(warnings, *w)
+		}
+	}
 	for _, w := range warnings {
 		c.Note("warning: %s", w)
 	}
@@ -143,6 +152,7 @@ func measured(film store.Film) (filmMeasures, error) {
 	fm.rules.Changing = rec.Changing
 	fm.rules.Arrivals = filmArrivals(film, m, scenes)
 	fm.rules.Frame = 1 / m.SourceFPS()
+	fm.rules.Film = filmArg(film)
 	fm.rules.Sampled = []float64{}
 	for _, fr := range rec.Frames {
 		fm.rules.Sampled = append(fm.rules.Sampled, fr.Seconds)

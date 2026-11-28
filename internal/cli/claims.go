@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -18,7 +19,7 @@ import (
 func init() {
 	register("claims", command{
 		usage: "<film> [--changed | --sent]",
-		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded or citing other stills since the list last sent to the checker; --sent marks the list last written as given to the checker (the first claims run is marked by itself)",
+		help:  "write claims.md: every sentence of the draft, word for word, with the stills it cites, for the blind re-check; --changed also writes claims-changed.md, the claims new, reworded or citing other stills since the list last sent to the checker; --sent marks exactly the list last written (the first one too) as given to the checker, and names any claim changed since it was written",
 		run:   runClaims,
 	})
 }
@@ -33,7 +34,10 @@ type claimsResult struct {
 	ChangedClaims string `json:"changedClaims,omitempty"`
 	// Unresolved are the cited times no still on disk shows.
 	Unresolved []float64 `json:"unresolved"`
-	Next       []string  `json:"next"`
+	// NeedsSent says a list to give the checker was written: run claims
+	// --sent right after handing it over (the first list too).
+	NeedsSent bool     `json:"needsSent"`
+	Next      []string `json:"next"`
 }
 
 func runClaims(c *Ctx, args []string) (any, error) {
@@ -59,41 +63,15 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	draftPath := film.Path(bd.DraftFile)
-	raw, err := os.ReadFile(draftPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no draft breakdown at %s: write it as %s describes, then run claims again", draftPath, film.Path(bd.TaskFile))
-	}
+	draft, err := readDraft(film, ms, "run claims again")
 	if err != nil {
 		return nil, err
 	}
-	// Claims are listed from whatever parses; validate judges the rest.
-	draft, problems := bd.Validate(raw, ms.rules)
-	if len(problems) > 0 && problems[0].Path == "draft" {
-		return nil, fmt.Errorf("%s: %s", draftPath, problems[0].Message)
-	}
-
-	stills, err := claimStills(film, ms)
+	in, err := claimsInput(film, ms, true)
 	if err != nil {
 		return nil, err
 	}
-	sound, err := ms.m.Sound(film, ms.scenes)
-	if err != nil {
-		return nil, err
-	}
-	palette := ms.m.Palette(ms.scenes)
-	in := bd.Claims{Title: film.Title, Draft: draftPath, Folder: film.Dir, Opening: ms.rules.Opening, Stills: stills, Sound: sound, Palette: &palette}
-	for _, s := range sceneItems(ms.m, ms.scenes, nil) {
-		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
-		if tr := s.Transition; tr != nil {
-			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
-		}
-		in.Scenes = append(in.Scenes, sc)
-	}
-	listPath := film.Path(bd.ClaimsListFile)
-	if err := store.ReadJSON(listPath, &in.Before); err != nil && !errors.Is(err, os.ErrNotExist) {
-		in.Before = nil // an unreadable list: every claim counts as new
-	}
+	in.Before = sentClaims(film)
 	md, claims := in.Markdown(draft)
 	path := film.Path(bd.ClaimsFile)
 	if err := store.WriteFile(path, []byte(md)); err != nil {
@@ -113,37 +91,32 @@ func runClaims(c *Ctx, args []string) (any, error) {
 		}
 	}
 	slices.Sort(res.Unresolved)
-	changedPath := film.Path(bd.ChangedFile)
+	give := path
 	if onlyChanged {
+		changedPath := film.Path(bd.ChangedFile)
 		if err := store.WriteFile(changedPath, []byte(in.ChangedMarkdown(claims))); err != nil {
 			return nil, err
 		}
-		res.ChangedClaims = changedPath
+		res.ChangedClaims, give = changedPath, changedPath
 	}
 	// The claims as they stand in the list just written: claims --sent makes
-	// them the list sent to the checker. The first run's whole claims.md is
-	// sent by itself. Until a list is marked sent, --changed keeps listing
-	// every claim changed since the last one, so none goes unchecked.
-	if err := store.WriteJSON(film.Path(bd.WrittenFile), keys); err != nil {
+	// exactly them the list sent to the checker, the first list too. Until a
+	// list is marked sent, --changed keeps listing every claim changed since
+	// the last one, so none goes unchecked.
+	if err := store.WriteJSON(film.Path(bd.WrittenFile), writtenList{List: filepath.Base(give), Claims: keys}); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(listPath); errors.Is(err, os.ErrNotExist) {
-		if err := store.WriteJSON(listPath, keys); err != nil {
-			return nil, err
-		}
-	}
+	q := quoteArg(filmArg(film))
 	task := filepath.Base(film.Path(bd.TaskFile))
-	give := path
-	if onlyChanged {
-		give = changedPath
-	}
-	res.Next = []string{fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task)}
-	switch {
-	case onlyChanged && res.Changed == 0:
+	if onlyChanged && res.Changed == 0 {
 		// Nothing for the checker: every claim is as last sent.
-		res.Next = []string{fmt.Sprintf("No claim is new or changed since the list last sent to the checker, so there is nothing to check: run retake-video validate %s.", quoteArg(filmArg(film)))}
-	case onlyChanged:
-		res.Next = append(res.Next, fmt.Sprintf("Once the checker has it, run retake-video claims %s --sent; until then each claims --changed lists these claims again with any changed since.", quoteArg(filmArg(film))))
+		res.Next = []string{fmt.Sprintf("No claim is new or changed since the list last sent to the checker, so there is nothing to check: run retake-video validate %s.", q)}
+	} else {
+		res.NeedsSent = true
+		res.Next = []string{
+			fmt.Sprintf("Give the checker %s and the checker's brief (the Blind re-check section of %s), and nothing else.", give, task),
+			fmt.Sprintf("Run retake-video claims %s --sent right after handing it over, before you edit the draft again: it marks exactly this list as sent (the first list too); until then each claims --changed lists these claims again with any changed since.", q),
+		}
 	}
 	if len(res.Unresolved) > 0 {
 		res.Next = append([]string{"Fetch a still for every unresolved time (frames or look) or cite another, then run claims again."}, res.Next...)
@@ -152,35 +125,174 @@ func runClaims(c *Ctx, args []string) (any, error) {
 	return res, nil
 }
 
+// writtenList is claims-written.json: the claims as they stood when the
+// list (claims.md or claims-changed.md) was last written.
+type writtenList struct {
+	List   string        `json:"list"`
+	Claims []bd.ClaimKey `json:"claims"`
+}
+
+// readWritten reads claims-written.json (ok false: none written yet). A
+// file from before it named its list holds the claims alone.
+func readWritten(film store.Film) (writtenList, bool, error) {
+	raw, err := os.ReadFile(film.Path(bd.WrittenFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return writtenList{}, false, nil
+	}
+	if err != nil {
+		return writtenList{}, false, err
+	}
+	var w writtenList
+	if json.Unmarshal(raw, &w) == nil && w.Claims != nil {
+		return w, true, nil
+	}
+	w = writtenList{List: bd.ClaimsFile}
+	if err := json.Unmarshal(raw, &w.Claims); err != nil {
+		return writtenList{}, false, fmt.Errorf("%s: %w", film.Path(bd.WrittenFile), err)
+	}
+	return w, true, nil
+}
+
+// sentClaims are the claims last marked sent to the checker (nil: none).
+func sentClaims(film store.Film) []bd.ClaimKey {
+	var keys []bd.ClaimKey
+	if err := store.ReadJSON(film.Path(bd.ClaimsListFile), &keys); err != nil {
+		return nil // none, or unreadable: every claim counts as new
+	}
+	return keys
+}
+
+// readDraft reads and parses the film's draft; then is what to do once one
+// is written.
+func readDraft(film store.Film, ms filmMeasures, then string) (bd.Draft, error) {
+	draftPath := film.Path(bd.DraftFile)
+	raw, err := os.ReadFile(draftPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return bd.Draft{}, fmt.Errorf("no draft breakdown at %s: write it as %s describes, then %s", draftPath, film.Path(bd.TaskFile), then)
+	}
+	if err != nil {
+		return bd.Draft{}, err
+	}
+	// Claims are listed from whatever parses; validate judges the rest.
+	draft, problems := bd.Validate(raw, ms.rules)
+	if len(problems) > 0 && problems[0].Path == "draft" {
+		return bd.Draft{}, fmt.Errorf("%s: %s", draftPath, problems[0].Message)
+	}
+	return draft, nil
+}
+
+// claimsInput is what the claims are listed from; full adds the measured
+// context claims.md prints (scene changes with their camera, sound and
+// palette).
+func claimsInput(film store.Film, ms filmMeasures, full bool) (bd.Claims, error) {
+	stills, err := claimStills(film, ms)
+	if err != nil {
+		return bd.Claims{}, err
+	}
+	in := bd.Claims{Title: film.Title, Draft: film.Path(bd.DraftFile), Folder: film.Dir, Opening: ms.rules.Opening, Stills: stills, Frame: ms.rules.Frame}
+	if !full {
+		for _, s := range ms.scenes {
+			sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith}
+			if s.Index > 1 {
+				sc.Transition = &bd.Transition{Kind: s.Kind, From: s.From, To: s.To}
+			}
+			in.Scenes = append(in.Scenes, sc)
+		}
+		return in, nil
+	}
+	sound, err := ms.m.Sound(film, ms.scenes)
+	if err != nil {
+		return bd.Claims{}, err
+	}
+	palette := ms.m.Palette(ms.scenes)
+	in.Sound, in.Palette = sound, &palette
+	for _, s := range sceneItems(ms.m, ms.scenes, nil) {
+		sc := bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith, Camera: s.Camera}
+		if tr := s.Transition; tr != nil {
+			sc.Transition = &bd.Transition{Kind: tr.Kind, From: tr.From, To: tr.To, Confidence: tr.Confidence, Evidence: tr.Evidence, Still: tr.Still}
+		}
+		in.Scenes = append(in.Scenes, sc)
+	}
+	return in, nil
+}
+
+// unsent are the draft's claims new or changed since the claims in before,
+// each as "<n>. `<field>`: <text>" numbered as in claims.md; nil when the
+// draft can't be read.
+func unsent(film store.Film, ms filmMeasures, before []bd.ClaimKey) ([]string, error) {
+	draft, err := readDraft(film, ms, "list its claims")
+	if err != nil {
+		return nil, nil
+	}
+	in, err := claimsInput(film, ms, false)
+	if err != nil {
+		return nil, err
+	}
+	in.Before = before
+	out := []string{}
+	for i, cl := range in.List(draft) {
+		if cl.Changed {
+			out = append(out, fmt.Sprintf("%d. `%s`: %s", i+1, cl.Field, cl.Text))
+		}
+	}
+	return out, nil
+}
+
 type claimsSentResult struct {
 	// Sent is how many claims the list marked sent holds; the next claims
 	// --changed lists only claims changed since.
-	Sent int      `json:"sent"`
-	List string   `json:"list"`
-	Next []string `json:"next"`
+	Sent int    `json:"sent"`
+	List string `json:"list"`
+	// Of is the list that was marked: claims.md or claims-changed.md, as it
+	// was last written.
+	Of string `json:"of"`
+	// ChangedSince are the claims changed since that list was written (each
+	// "<n>. `<field>`: <text>", numbered as in claims.md): the mark does not
+	// cover them, and the next claims --changed lists them.
+	ChangedSince []string `json:"changedSince"`
+	Next         []string `json:"next"`
 }
 
 // claimsSent marks the list last written (claims.md or claims-changed.md) as
-// given to the checker: the claims as they stood then become the list
-// --changed compares against.
+// given to the checker: the claims as they stood then, not as they stand
+// now, become the list --changed compares against.
 func claimsSent(c *Ctx, arg string) (any, error) {
 	film, err := store.OpenFilm(arg)
 	if err != nil {
 		return nil, err
 	}
-	var keys []bd.ClaimKey
-	if err := store.ReadJSON(film.Path(bd.WrittenFile), &keys); errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no claims list written yet: run retake-video claims %s first", quoteArg(filmArg(film)))
-	} else if err != nil {
+	q := quoteArg(filmArg(film))
+	w, ok, err := readWritten(film)
+	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("no claims list written yet: run retake-video claims %s first", q)
 	}
 	list := film.Path(bd.ClaimsListFile)
-	if err := store.WriteJSON(list, keys); err != nil {
+	if err := store.WriteJSON(list, w.Claims); err != nil {
 		return nil, err
 	}
-	c.Note("%d claims marked as sent to the checker", len(keys))
-	return claimsSentResult{Sent: len(keys), List: list, Next: []string{fmt.Sprintf(
-		"Fix the draft from the checker's answers, then run retake-video claims %s --changed for the claims to check next.", quoteArg(filmArg(film)))}}, nil
+	res := claimsSentResult{Sent: len(w.Claims), List: list, Of: w.List, ChangedSince: []string{}}
+	if ms, err := measured(film); err == nil {
+		since, err := unsent(film, ms, w.Claims)
+		if err != nil {
+			return nil, err
+		}
+		if since != nil {
+			res.ChangedSince = since
+		}
+	}
+	marked := fmt.Sprintf("Marked the %d claims of %s, as it was last written, as sent to the checker; edits to the draft after it was written are not covered.", len(w.Claims), w.List)
+	c.Note("%s", marked)
+	if len(res.ChangedSince) > 0 {
+		res.Next = []string{marked, fmt.Sprintf("%s changed since that list was written, so the checker has not seen them: %s. The next retake-video claims %s --changed lists them.",
+			plural(len(res.ChangedSince), "claim"), strings.Join(res.ChangedSince, " | "), q)}
+		c.Note("%s changed since %s was written: the next claims --changed lists them", plural(len(res.ChangedSince), "claim"), w.List)
+		return res, nil
+	}
+	res.Next = []string{marked, fmt.Sprintf("Fix the draft from the checker's answers, then run retake-video claims %s --changed for the claims to check next.", q)}
+	return res, nil
 }
 
 // claimStills are every still of the film on disk a claim may cite:

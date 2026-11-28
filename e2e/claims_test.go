@@ -375,6 +375,44 @@ func TestClaimsAttachesOnlyTheLookImagesStillInUse(t *testing.T) {
 	}
 }
 
+// A look taken with both --crop and --grid is listed for the claims citing
+// its time: a grid measures positions, so a crop clipped across and down
+// (no size stands on it) keeps its grid, and a crop grid and a whole-frame
+// grid of other places are both in use.
+func TestClaimsListsALookTakenWithACropAndAGrid(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmColours.Path(t)
+	p := prepare(t, e, film)
+	var at float64 = -1
+	for _, fr := range p.Frames {
+		if fr.Seconds >= 3 && at < 0 {
+			at = fr.Seconds
+		}
+	}
+	sec := fmt.Sprintf("%.3f", at)
+	look := func(args ...string) string {
+		return testkit.JSON[lookOut](e, append([]string{"look", film, sec}, args...)...).Path
+	}
+	clippedGrid := look("--crop", "25,25,50,50", "--grid") // clipped left and top
+	fullGrid := look("--grid")
+	cornerGrid := look("--crop", "80,30,20,40", "--grid") // at the right edge, apart from most of the frame
+	d := oneBeatDraft(p)
+	d["breakdown"].(map[string]any)["typeTreatment"] = map[string]any{"description": "A white box.", "at": []any{at}}
+	writeDraft(t, p, d)
+	_, md := claimsMD(t, e, film)
+	_, stills := claimWith(t, claimLines(t, md), "A white box.")
+	for _, s := range []string{fullGrid, cornerGrid} {
+		if !slices.Contains(stills, s) {
+			t.Errorf("stills %v should hold the grid look %s", stills, s)
+		}
+	}
+	// The clipped crop grid overlaps the later whole-frame grid by less than
+	// half: a place of its own.
+	if !slices.Contains(stills, clippedGrid) {
+		t.Errorf("stills %v should hold the clipped crop grid %s", stills, clippedGrid)
+	}
+}
+
 // The measured sound and palette are in the measured block, so a claim
 // about the sound or a colour is judged against them.
 func TestClaimsListsTheMeasuredSoundAndPalette(t *testing.T) {
@@ -435,6 +473,7 @@ func TestClaimsChangedListsOnlyTheClaimsNewOrChangedSinceTheLastRun(t *testing.T
 	if first.Changed != first.Count {
 		t.Errorf("first run: changed %d, want every claim (%d)", first.Changed, first.Count)
 	}
+	e.MustRun("claims", film, "--sent") // the first list needs --sent too
 	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
 	bd := d["breakdown"].(map[string]any)
 	bd["borrow"] = append(bd["borrow"].([]any), map[string]any{"idea": "end on still bars", "at": []any{p.Frames[len(p.Frames)-1].Seconds}})
@@ -494,6 +533,7 @@ func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
 	writeDraft(t, p, d)
 	first, _ := claimsMD(t, e, film) // sent whole to the checker
+	e.MustRun("claims", film, "--sent")
 
 	// Beat 1 retimed: nothing changed.
 	b1 := beatAt(d, 1)
@@ -550,6 +590,166 @@ func TestClaimsChangedComparesAgainstTheListLastSentToTheChecker(t *testing.T) {
 	writeDraft(t, p, d)
 	if out, _ := claimsMD(t, e, film, "--changed"); out.Changed < 3 || out.Changed >= first.Count {
 		t.Errorf("beat 1 lost stills: changed %d, want its claims (and its act's title) only", out.Changed)
+	}
+}
+
+// On a --changed round the checker sees only some claims of a beat: under
+// each beat with a changed claim, claims-changed.md gives the beat's whole
+// on-screen text as context, already quoted and not to check, and asks for
+// unquoted text only against it.
+func TestClaimsChangedGivesEachChangedBeatsWholeOnScreenText(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue fills the frame."
+	beatAt(d, 1)["onScreenText"] = "BLUE; FIELD"
+	writeDraft(t, p, d)
+	claimsMD(t, e, film)
+	e.MustRun("claims", film, "--sent")
+	beatAt(d, 1)["shot"] = "The blue fills the whole frame."
+	writeDraft(t, p, d)
+	out, _ := claimsMD(t, e, film, "--changed")
+	b, err := os.ReadFile(out.ChangedClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(b)
+	if changed := numbered(md); len(changed) != 1 || !hasLine(changed, "The blue fills the whole frame.") {
+		t.Fatalf("changed claims %v, want only the reworded shot", changed)
+	}
+	at := strings.Index(md, "### breakdown.beats[1]")
+	if at < 0 {
+		t.Fatalf("no beats[1] heading:\n%s", md)
+	}
+	sec := md[at:]
+	if end := strings.Index(sec[4:], "###"); end >= 0 {
+		sec = sec[:end+4]
+	}
+	if end := strings.Index(sec, "## Measured"); end >= 0 {
+		sec = sec[:end]
+	}
+	ctx := regexp.MustCompile(`(?m)^- Already quoted in this beat, don't check: (.*)$`).FindStringSubmatch(sec)
+	if ctx == nil || !strings.Contains(ctx[1], `"BLUE"`) || !strings.Contains(ctx[1], `"FIELD"`) {
+		t.Errorf("beats[1] should give its whole on-screen text as context, already quoted:\n%s", sec)
+	}
+	n := numbered(md)["`shot`: The blue fills the whole frame."]
+	ask := regexp.MustCompile(`(?m)^   - \(also answer ` + "`" + n + `: unquoted: …` + "`" + `.*$`).FindString(sec)
+	if ask == "" || !strings.Contains(ask, "already quoted") {
+		t.Errorf("beats[1] should ask once for unquoted text against the text already quoted (answer line %s):\n%s", n, sec)
+	}
+	// A beat with no changed claim gets no context.
+	if strings.Contains(md, "### breakdown.beats[0]") || strings.Count(md, "\n- Already quoted in this beat") != 1 {
+		t.Errorf("only beats[1] changed:\n%s", md)
+	}
+}
+
+type claimsSentOut struct {
+	Sent int    `json:"sent"`
+	List string `json:"list"`
+	// ChangedSince are the claims (numbered as in claims.md) changed since
+	// the list marked was written: the next --changed lists them.
+	ChangedSince []string `json:"changedSince"`
+	Next         []string `json:"next"`
+}
+
+// claims --sent marks exactly the list last written: every list, the first
+// plain one included, needs it right after it is handed over. It says how
+// many claims it marked, that later edits are not covered, and which claims
+// changed since the list was written (the next --changed lists them).
+func TestClaimsSentMarksExactlyTheListLastWritten(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue fills the frame. The blue holds."
+	writeDraft(t, p, d)
+	var first struct {
+		claimsOut
+		NeedsSent bool `json:"needsSent"`
+	}
+	e.MustRun("claims", film).Decode(t, &first)
+	if next := strings.Join(first.Next, "\n"); !first.NeedsSent || !strings.Contains(next, "--sent") || !strings.Contains(next, "right after") {
+		t.Errorf("first list: needsSent %v, next %q: want it to need --sent, right after handing it over", first.NeedsSent, first.Next)
+	}
+	// Not marked: the next --changed lists every claim again.
+	if again, _ := claimsMD(t, e, film, "--changed"); again.Changed != first.Count {
+		t.Errorf("first list never marked sent: --changed lists %d, want all %d", again.Changed, first.Count)
+	}
+	claimsMD(t, e, film)
+	sent := testkit.JSON[claimsSentOut](e, "claims", film, "--sent")
+	if sent.Sent != first.Count || len(sent.ChangedSince) != 0 || !strings.Contains(strings.Join(sent.Next, "\n"), "not covered") {
+		t.Errorf("--sent %+v: want all %d marked, none changed since, and later edits said not to be covered", sent, first.Count)
+	}
+
+	// A list written, then the draft edited before --sent: the list as
+	// written is marked, and the edit is named and listed next.
+	beatAt(d, 1)["shot"] = "The blue fills the whole frame. The blue holds."
+	writeDraft(t, p, d)
+	claimsMD(t, e, film, "--changed") // handed over
+	beatAt(d, 1)["shot"] = "The blue fills the whole frame. The blue holds still."
+	writeDraft(t, p, d)
+	sent = testkit.JSON[claimsSentOut](e, "claims", film, "--sent")
+	if len(sent.ChangedSince) != 1 || !strings.Contains(sent.ChangedSince[0], "The blue holds still.") || !strings.Contains(strings.Join(sent.Next, "\n"), "--changed") {
+		t.Errorf("--sent after an edit: %+v, want the edited claim named and claims --changed next", sent)
+	}
+	out, _ := claimsMD(t, e, film, "--changed")
+	b, _ := os.ReadFile(out.ChangedClaims)
+	if changed := numbered(string(b)); len(changed) != 1 || !hasLine(changed, "The blue holds still.") {
+		t.Errorf("--changed after it: %v, want only the claim edited after the list was written", changed)
+	}
+	e.MustRun("claims", film, "--sent")
+
+	// A still added for one claim (it names the time) re-lists only it, not
+	// the rest of its beat.
+	extra := fetched(t, e, film, 2)[1]
+	beatAt(d, 1)["shot"] = fmt.Sprintf("The blue fills the whole frame. The blue holds still. It is plain at %.3f s.", extra)
+	writeDraft(t, p, d)
+	claimsMD(t, e, film, "--changed")
+	e.MustRun("claims", film, "--sent")
+	b1 := beatAt(d, 1)
+	b1["at"] = append(b1["at"].([]any), extra)
+	writeDraft(t, p, d)
+	out, _ = claimsMD(t, e, film, "--changed")
+	b, _ = os.ReadFile(out.ChangedClaims)
+	changed := numbered(string(b))
+	if !hasLine(changed, fmt.Sprintf("It is plain at %.3f s.", extra)) || hasLine(changed, "The blue holds still.") || hasLine(changed, "The blue fills") || hasLine(changed, `on screen: "BLUE"`) {
+		t.Errorf("a still added for one claim: changed %v, want that claim, not the rest of the beat", changed)
+	}
+	e.MustRun("claims", film, "--sent")
+
+	// Beats renumbered (beat 0 split in two): confirmed claims of the beats
+	// after it are not listed again.
+	bs := beats(d)
+	b0 := bs[0].(map[string]any)
+	split := map[string]any{"startSeconds": 1.0, "endSeconds": b0["endSeconds"], "purpose": b0["purpose"], "shot": "The pattern keeps moving.", "onScreenText": nil, "at": []any{1.0}}
+	b0["endSeconds"] = 1.0
+	d["breakdown"].(map[string]any)["beats"] = append([]any{b0, split}, bs[1:]...)
+	writeDraft(t, p, d)
+	out, _ = claimsMD(t, e, film, "--changed")
+	b, _ = os.ReadFile(out.ChangedClaims)
+	if changed := numbered(string(b)); hasLine(changed, "The blue holds still.") || !hasLine(changed, "The pattern keeps moving.") {
+		t.Errorf("beats renumbered: changed %v, want the new beat's claims, not beat 1's (now beat 2)", changed)
+	}
+}
+
+// Claims changed after the last list marked sent were never checked:
+// validate warns, naming them and pointing to claims --changed, and report
+// prints the same note. Never marking a list at all is the same.
+func TestValidateAndReportNameClaimsChangedAfterTheLastSentList(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	beatAt(d, 1)["shot"] = "The blue fills the frame."
+	ws := warningsAt(t, e, film, p, d, "claims")
+	wantWarning(t, ws, "--sent")
+	claimsMD(t, e, film)
+	e.MustRun("claims", film, "--sent")
+	if ws := warningsAt(t, e, film, p, d, "claims"); len(ws) != 0 {
+		t.Errorf("every claim as sent: warnings %+v, want none", ws)
+	}
+	beatAt(d, 1)["shot"] = "The blue fills the whole frame."
+	ws = warningsAt(t, e, film, p, d, "claims")
+	wantWarning(t, ws, "1 claim", "The blue fills the whole frame.", "claims", "--changed")
+	var rep struct {
+		Report string `json:"report"`
+		Note   string `json:"note"`
+	}
+	e.MustRun("report", film).Decode(t, &rep)
+	if !strings.Contains(rep.Note, "The blue fills the whole frame.") || !strings.Contains(rep.Note, "--changed") {
+		t.Errorf("report note %q, want the claim changed since the last sent list and claims --changed", rep.Note)
 	}
 }
 

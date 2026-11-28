@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -457,6 +458,12 @@ func TestValidateWarnsOnTextLeftOutByMeaning(t *testing.T) {
 		"No camera move is claimed at 3.000 s.",
 		"The cut at 2.000 s is not given a kind by the table beyond cut.",
 		"The title's colour is not given in the palette.",
+		// About a camera move, the size rule's descenders, or which thing a
+		// text names: no text is left out.
+		"No layer or tilt is claimed under the title text: the table's rows are taken as measured.",
+		"The type size is the title line's height in the look crop, descenders left out.",
+		"It is uncertain whether the truck at 2.000 s is the one the callout's label names (not claimed).",
+		"Whether the card is the same one the caption names is not claimed.",
 	} {
 		b["uncertainty"] = []any{u}
 		if ws := warningsAt(t, e, film, p, d, "breakdown.uncertainty[0]"); len(ws) != 0 {
@@ -627,5 +634,104 @@ func TestValidateWarnsOnAnUnmeasuredSizeWord(t *testing.T) {
 		if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
 			t.Errorf("%q: warnings %+v, want none", shot, ws)
 		}
+	}
+}
+
+// A quote marked unfinished ("never completes", "(typing)", "unfinished",
+// "cut off mid-word") fails unless its beat cites a still within 0.2 s
+// before the text goes: the end of its scene at a cut, or the start of a
+// dissolve or fade out of it. The error names that last still's time and
+// the frames command that fetches it, and claims.md lists the last still
+// under the quote, so the checker reads its final state.
+func TestAHalfTypedQuoteCitesTheLastStillBeforeItsTextGoes(t *testing.T) {
+	e, film, p, d := preparedCuts(t) // blue 2-4 s, then a cut to bars
+	const path = "breakdown.beats[1].onScreenText"
+	q := filepath.ToSlash(film)
+	for _, text := range []string{"BLU (never completes)", "BLU (typing)", "BLU, unfinished", "BLU (cut off mid-word)"} {
+		beatAt(d, 1)["onScreenText"] = text
+		writeDraft(t, p, d)
+		wantProblem(t, invalid(t, e, film), path, "3.960", "retake-video frames "+q+" 2 --from 3.800 --to 3.960 --step 0.04")
+	}
+	// Quoted as typed, or with the final state cited, it stands.
+	beatAt(d, 1)["onScreenText"] = "BLUE"
+	writeDraft(t, p, d)
+	if v := testkit.JSON[validateOut](e, "validate", film); !v.Valid {
+		t.Errorf("a quote not marked unfinished: %+v, want a pass", v)
+	}
+	fetched(t, e, film, 2, "--from", "3.800", "--to", "3.960", "--step", "0.04")
+	beatAt(d, 1)["onScreenText"] = "BLU (never completes)"
+	beatAt(d, 1)["at"] = append(beatAt(d, 1)["at"].([]any), 3.96)
+	writeDraft(t, p, d)
+	if v := testkit.JSON[validateOut](e, "validate", film); !v.Valid {
+		t.Errorf("the last still before the cut cited: %+v, want a pass", v)
+	}
+	_, md := claimsMD(t, e, film)
+	lines := strings.Split(md, "\n")
+	at := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "BLU (never completes)"`) })
+	if at < 0 || !strings.Contains(lines[at+1], "3.960 s") || !strings.Contains(lines[at+1], "0003.960.jpg") || !strings.Contains(lines[at+1], "final") {
+		t.Errorf("under the unfinished quote, want its last still (3.960 s) for its final state:\n%s\n%s", lines[at], lines[at+1])
+	}
+}
+
+// Before a dissolve, the text goes where the dissolve starts, not where the
+// next scene settles.
+func TestAHalfTypedQuoteBeforeADissolveCitesTheStillBeforeItStarts(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmDip.Path(t) // fades out to its ground from 2.0 s
+	p := prepare(t, e, film)
+	if len(p.Scenes) != 2 || p.Scenes[1].Transition == nil {
+		t.Fatalf("scenes %+v, want two, the second by a dissolve", p.Scenes)
+	}
+	from := p.Scenes[1].Transition.From
+	d := sceneDraft(t, p, "WAL (never completes)", nil)
+	last := from - 0.04
+	// The still on the plain ground (mid-dissolve) shows no text: not its
+	// final state.
+	beatAt(d, 0)["at"] = []any{0.0, p.Scenes[1].Transition.Still}
+	wantProblem(t, invalid0(t, e, film, p, d), "breakdown.beats[0].onScreenText", fmt.Sprintf("%.3f", last), fmt.Sprintf("--from %.3f --to %.3f", from-0.2, last))
+	if !slices.ContainsFunc(p.Frames, func(f sampledFrame) bool { return near(f.Seconds, last, 0.005) }) {
+		t.Fatalf("no sampled frame at %.3f: %+v", last, p.Frames)
+	}
+	beatAt(d, 0)["at"] = []any{0.0, last}
+	writeDraft(t, p, d)
+	if v := testkit.JSON[validateOut](e, "validate", film); !v.Valid {
+		t.Errorf("the last still before the dissolve cited: %+v, want a pass", v)
+	}
+}
+
+// invalid0 writes the draft and returns validate's problems (it must fail).
+func invalid0(t *testing.T, e *testkit.Env, film string, p prepareOut, d map[string]any) []problemOut {
+	t.Helper()
+	writeDraft(t, p, d)
+	return invalid(t, e, film)
+}
+
+// A quote of 12 words or more is warned unless its beat cites a look crop,
+// read at full resolution; claims.md asks the checker to compare it word by
+// word against the crop.
+func TestALongQuoteIsReadFromALookCrop(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	const path = "breakdown.beats[1].onScreenText"
+	long := "Resistance to change is the enemy of intimate, meaningful, and lasting design work"
+	beatAt(d, 1)["onScreenText"] = "BLUE; " + long
+	wantWarning(t, warningsAt(t, e, film, p, d, path), "look", "--crop", "word by word")
+	beatAt(d, 1)["onScreenText"] = "BLUE; Resistance to change is the enemy of intimate and meaningful design"
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("an 11-word quote: warnings %+v, want none", ws)
+	}
+	crop := testkit.JSON[lookOut](e, "look", film, "2.000", "--crop", "10,10,80,40")
+	beatAt(d, 1)["onScreenText"] = "BLUE; " + long
+	if ws := warningsAt(t, e, film, p, d, path); len(ws) != 0 {
+		t.Errorf("with a look crop cited: warnings %+v, want none", ws)
+	}
+	_, md := claimsMD(t, e, film)
+	lines := strings.Split(md, "\n")
+	at := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "`+long+`"`) })
+	if at < 0 || !strings.Contains(lines[at+1], "word by word") || !strings.Contains(lines[at+1], filepath.Base(crop.Path)) {
+		t.Errorf("under the long quote, want the ask to compare it word by word against %s:\n%s\n%s", crop.Path, lines[at], lines[at+1])
+	}
+	short := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, `on screen: "BLUE"`) })
+	if strings.Contains(lines[short+1], "word by word") {
+		t.Errorf("a short quote gets no word-by-word ask: %q", lines[short+1])
 	}
 }

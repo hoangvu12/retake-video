@@ -351,6 +351,31 @@ func leftUnsaid(s string) string {
 	return ""
 }
 
+// What a sentence leaving something out may be about other than text: the
+// type-size rule's descenders, a camera move (in the clause up to what is
+// left out), or which thing a text names ("whether the truck is the one the
+// callout names (not claimed)").
+var (
+	descenders  = regexp.MustCompile(`(?i)\bdescenders?\b`)
+	cameraWords = regexp.MustCompile(`(?i)\b(layers?|tilt(?:s|ing)?|pan(?:s|ning)?|push(?:-in|es)?|pull(?:-back|s)?|zoom(?:s|ing)?|camera|dolly)\b`)
+	whichOne    = regexp.MustCompile(`(?i)\b(whether|which)\b`)
+	sameOne     = regexp.MustCompile(`(?i)\b(the one|the same|identity|identical)\b`)
+)
+
+// aboutOther says whether a sentence (quotes left out) leaving m out is
+// about something other than text (see descenders).
+func aboutOther(s, m string) bool {
+	if descenders.MatchString(s) || whichOne.MatchString(s) && sameOne.MatchString(s) {
+		return true
+	}
+	i := strings.Index(s, m)
+	if i < 0 {
+		return false
+	}
+	start := strings.LastIndexAny(s[:i], ",;:(—–") + 1
+	return cameraWords.MatchString(s[start : i+len(m)])
+}
+
 // parkedText warns on text parked as left out, not quoted, not read or too
 // small (in an uncertainty entry, a beat or the type treatment): small text
 // is read with a look crop at full resolution and quoted. Text called
@@ -411,6 +436,8 @@ func parkedText(d Draft, crops []float64) []Problem {
 				if m = illegible.FindString(bare); m == "" || namesCited(s) {
 					continue
 				}
+			} else if aboutOther(bare, m) {
+				continue
 			}
 			ws = append(ws, Problem{Path: p.path, Message: fmt.Sprintf(
 				"parks text as %q: text a cited still shows is quoted, not parked. Crop it with retake-video look <film> <seconds> --crop x,y,w,h (full resolution) on that still and quote it in its beat's onScreenText; "+
