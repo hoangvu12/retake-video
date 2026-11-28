@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -242,6 +243,64 @@ func TestLookSplitsACropIntoLinesAndLeavesOutDescenders(t *testing.T) {
 	cap1 := testkit.JSON[lookOut](e, "look", path, "2", "--crop", "2,5,90,30").Content
 	if cap1 == nil || len(cap1.Lines) != 1 || !near(cap1.Lines[0].H, *cap1.H, 0.01) || cap1.Note != "" {
 		t.Errorf("TYPE alone: content %+v, want one line as tall as the box and no note", cap1)
+	}
+}
+
+// Lines set close are still lines: a small line a short gap over a big one
+// is not a dot or an accent of it, and lines of capitals a few px apart,
+// joined by faint ink, split where the ink clearly dips. Each line gives
+// its own cap height, and the note says the box spans them.
+func TestLookSplitsLinesSetClose(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmCloseLines.Path(t)
+	for _, tc := range []struct {
+		name, crop string
+		want       []float64 // each line's cap height, % of the frame's height
+	}{
+		{"CHAPTER 1 over STAMPEDE", "2,10,96,35", []float64{3.2, 12.7}},
+		{"TO 20 / NUCLEAR / PLANTS", "2,58,96,40", []float64{5.6, 5.6, 5.6}},
+	} {
+		c := testkit.JSON[lookOut](e, "look", path, "2", "--crop", tc.crop).Content
+		if c == nil || c.H == nil || len(c.Lines) != len(tc.want) {
+			t.Errorf("%s: content %+v, want a whole box with %d lines", tc.name, c, len(tc.want))
+			continue
+		}
+		for i, l := range c.Lines {
+			if !near(l.H, tc.want[i], 0.6) {
+				t.Errorf("%s: line %d %+v, want a cap height about %.1f %%", tc.name, i+1, l, tc.want[i])
+			}
+		}
+		if !strings.Contains(c.Note, fmt.Sprintf("%d lines", len(tc.want))) {
+			t.Errorf("%s: note %q should say the box spans %d lines", tc.name, c.Note, len(tc.want))
+		}
+	}
+}
+
+// Content clipped on a ground that isn't flat (a gradient, or a dominant
+// colour that is not the corners') gets a hint to name the ground with
+// --ground, with a colour sampled from the crop's corners; on a flat
+// ground, or with --ground given, there is no hint.
+func TestLookHintsAtTheGroundWhenClippedOnAGroundThatIsNotFlat(t *testing.T) {
+	e := testkit.New(t)
+	path := testkit.FilmGradientCard.Path(t) // grey 48 to 176 left to right, a white bar at 60-260 px
+	c := testkit.JSON[lookOut](e, "look", path, "1", "--crop", "30,35,40,30").Content
+	if c == nil || len(c.Clipped) == 0 || !strings.Contains(c.Note, "--ground #") {
+		t.Fatalf("content %+v, want it clipped with a hint to pass --ground", c)
+	}
+	i := strings.Index(c.Note, "--ground #")
+	hex := c.Note[i+len("--ground ") : i+len("--ground ")+7]
+	// The crop spans x 96-224 px: the corners' grey is about 48+128*0.5.
+	if !hexNear(t, hex, [3]float64{112, 112, 112}, 24) {
+		t.Errorf("suggested ground %s, want a grey near the crop's middle, about #707070", hex)
+	}
+	named := testkit.JSON[lookOut](e, "look", path, "1", "--crop", "30,35,40,30", "--ground", hex).Content
+	if named == nil || strings.Contains(named.Note, "--ground") {
+		t.Errorf("with --ground given: content %+v, want no hint", named)
+	}
+	// A flat blue ground, the white box in one corner of the crop: no hint.
+	flat := testkit.JSON[lookOut](e, "look", testkit.FilmColours.Path(t), "4", "--crop", "25,25,50,50").Content
+	if flat == nil || len(flat.Clipped) == 0 || strings.Contains(flat.Note, "--ground") {
+		t.Errorf("flat ground: content %+v, want it clipped with no hint", flat)
 	}
 }
 

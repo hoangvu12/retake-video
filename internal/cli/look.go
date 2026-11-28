@@ -428,6 +428,58 @@ func measureLook(img *image.RGBA, r image.Rectangle, W, H int, ground *[3]float6
 	} else if !across {
 		c.Note += "; its width stands"
 	}
+	if ground == nil {
+		if g, flat := cornerGround(img, dom); !flat {
+			c.Note += fmt.Sprintf("; the crop's ground isn't flat (a gradient, or its dominant colour %s is not its corners'), so the ground may be read as content: pass --ground %s (sampled from its corners) and look again", res.Dominant, hexOf(g[0], g[1], g[2]))
+		}
+	}
+}
+
+// The ground of a crop, from its corners: each corner's mean over a patch
+// cornerPatch of the crop's shorter side (2 px at least). The ground is
+// the per-channel median of the four; it is flat when the three corners
+// nearest it lie within groundFlat of it on every channel (one corner may
+// be the content's) and the dominant colour does too.
+const (
+	cornerPatch = 0.03
+	groundFlat  = 24.0
+)
+
+// cornerGround is the crop's ground by its corners and whether it is flat
+// with the dominant colour dom (see the comment above).
+func cornerGround(img *image.RGBA, dom [3]float64) ([3]float64, bool) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	p := max(2, int(cornerPatch*float64(min(w, h))))
+	p = min(p, w, h)
+	var cs [4][3]float64
+	for k, o := range [4][2]int{{0, 0}, {w - p, 0}, {0, h - p}, {w - p, h - p}} {
+		for y := o[1]; y < o[1]+p; y++ {
+			for x := o[0]; x < o[0]+p; x++ {
+				for c := range 3 {
+					cs[k][c] += float64(img.Pix[4*(y*w+x)+c])
+				}
+			}
+		}
+		for c := range 3 {
+			cs[k][c] /= float64(p * p)
+		}
+	}
+	var g [3]float64
+	for c := range 3 {
+		v := []float64{cs[0][c], cs[1][c], cs[2][c], cs[3][c]}
+		slices.Sort(v)
+		g[c] = (v[1] + v[2]) / 2
+	}
+	off := func(a [3]float64) float64 {
+		d := 0.0
+		for c := range 3 {
+			d = max(d, math.Abs(a[c]-g[c]))
+		}
+		return d
+	}
+	ds := []float64{off(cs[0]), off(cs[1]), off(cs[2]), off(cs[3])}
+	slices.Sort(ds)
+	return g, ds[2] <= groundFlat && off(dom) <= groundFlat
 }
 
 // lookClipped is the clipped edges of a look's content box, for the look

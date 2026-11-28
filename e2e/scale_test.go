@@ -41,6 +41,35 @@ func TestAnEndCardScaleInOnAPlainGroundIsTheMarksOwnGrowth(t *testing.T) {
 	}
 }
 
+// An eased scale-in that keeps growing slowly after its fast part holds
+// only once the mark's own box is within about half a percent of its final
+// size; the factor and boxes run to there, and the task file doesn't call
+// the card held before it.
+func TestAnEasedScaleInHoldsWhenTheMarkReachesItsFinalSize(t *testing.T) {
+	t.Parallel()
+	f := testkit.FilmLogoEase // its ring 15 to 26 px over 2.0-2.4 s, to 30 px (16.7 %) by 3.6 s, within 0.5 % by about 3.4 s
+	e := testkit.New(t)
+	p := prepare(t, e, f.Path(t))
+	k := p.EndCard
+	if k == nil || !near(k.To, 6, f.Frame()) || k.From < 3.2 || k.From > 3.65 {
+		t.Fatalf("candidate %+v, want it held from about 3.4 s (the mark still easing larger before) to 6 s", k)
+	}
+	c := k.ScaleIn
+	if c == nil || !near(c.From, 2, 2*f.Frame()) || !near(c.To, k.From, 0.0005) || c.By != "content" || c.Scale < 1.8 || c.Scale > 2.1 {
+		t.Fatalf("scale-in %+v (boxes %+v to %+v), want the mark's growth to where it holds, about 2x from 2.0 s", c, c.FromBox, c.ToBox)
+	}
+	if c.ToBox == nil || !near(c.ToBox.H, 16.7, 0.6) {
+		t.Fatalf("box at the hold %+v, want about 16.7 %% of the frame's height", c.ToBox)
+	}
+	task := readTask(t, p)
+	if !strings.Contains(task, fmt.Sprintf("grows %.2fx from %.3f to %.3f s", c.Scale, c.From, c.To)) {
+		t.Errorf("the End card section should give the scale-in to the hold:\n%s", task)
+	}
+	if strings.Contains(task, "as held before") {
+		t.Errorf("the End card section should not speak of the card as held before:\n%s", task)
+	}
+}
+
 // A slide's move that runs on past the scene table's span continues as a
 // row of the same move, saying so, instead of a layer row.
 func TestASlideThatKeepsGoingIsOneMove(t *testing.T) {

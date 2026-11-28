@@ -9,7 +9,7 @@ import (
 
 // SampledVersion changes whenever sampling changes, so old samples are
 // redone.
-const SampledVersion = 7
+const SampledVersion = 8
 
 // Sampled is <film>/sampled.json: the frames picked at prepare time, the
 // stretches they leave unseen, and the stretches between them where the

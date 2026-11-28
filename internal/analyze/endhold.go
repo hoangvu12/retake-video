@@ -86,12 +86,21 @@ const (
 // analysis frame k (see the comment above); ok is false when the ground
 // isn't plain, nothing stands out, or the still can't be read.
 func (m *Measure) contentBox(k int) (Box, bool) {
+	b, _, ok := m.content(k)
+	return b, ok
+}
+
+// content is contentBox with the content's ink: the sum, over the box, of
+// how far each pixel that differs from the ground by over groundTol does
+// so. Ink grows with the content's area, to a fraction of a pixel, and a
+// mark turning keeps it.
+func (m *Measure) content(k int) (Box, float64, bool) {
 	if m.src == "" {
-		return Box{}, false
+		return Box{}, 0, false
 	}
 	px, err := ff.Frame(m.src, m.SourceFPS(), m.SourceFrameOf(m.clamp(k)), stillW, stillH)
 	if err != nil || len(px) < 3*stillW*stillH {
-		return Box{}, false
+		return Box{}, 0, false
 	}
 	ring := func(x, y int) bool {
 		return x < groundRing || y < groundRing || x >= stillW-groundRing || y >= stillH-groundRing
@@ -135,7 +144,7 @@ func (m *Measure) contentBox(k int) (Box, bool) {
 		}
 	}
 	if float64(plain) < groundPlain*float64(n) {
-		return Box{}, false
+		return Box{}, 0, false
 	}
 	span := func(v []int) (int, int) {
 		lo, hi := -1, -1
@@ -152,11 +161,91 @@ func (m *Measure) contentBox(k int) (Box, bool) {
 	x0, x1 := span(cols)
 	y0, y1 := span(rows)
 	if x0 < groundRing || y0 < groundRing || x1 >= stillW-groundRing || y1 >= stillH-groundRing {
-		return Box{}, false
+		return Box{}, 0, false
+	}
+	ink := 0.0
+	for y := max(0, y0-2); y <= min(stillH-1, y1+2); y++ {
+		for x := max(0, x0-2); x <= min(stillW-1, x1+2); x++ {
+			if d := off(y*stillW + x); d > groundTol {
+				ink += d
+			}
+		}
 	}
 	r1 := func(v float64) float64 { return math.Round(v*10) / 10 }
 	return Box{X: r1(100 * float64(x0) / stillW), Y: r1(100 * float64(y0) / stillH),
-		W: r1(100 * float64(x1-x0+1) / stillW), H: r1(100 * float64(y1-y0+1) / stillH)}, true
+		W: r1(100 * float64(x1-x0+1) / stillW), H: r1(100 * float64(y1-y0+1) / stillH)}, ink, true
+}
+
+// An eased scale-in can keep growing, slower and slower, long after its
+// fast part: each step then moves by under settleScale, but the mark is
+// not yet its final size. On a plain ground the end card holds from the
+// first frame, from where the picture settles, whose content (see content)
+// keeps its size for sizeStay seconds after: its linear size, the square
+// root of its ink, within sizeHold, and its box within a pixel (of a
+// stillW x stillH still) on each side. Measured forward, so a mark that
+// shrinks away just before black (Stampede's emblem, 25.0-25.25 s) is no
+// final size. The frames before count as the scale-in only when the
+// content at the run's start is the held content scaled (its box's width
+// and height off by the same factor, within sizeAspect as |log|, and by
+// sizeHold or more): content that changes otherwise (a line arriving under
+// a logo, a glow) is no scale-in. Measured on Codex: its logo is 8.15 % of
+// the width at 62.43 s, 14.4 % at 62.83, 15.0 % at 62.93 and 15.6 % from
+// about 63.2 s, where it holds.
+const (
+	sizeHold   = 0.005
+	sizeStay   = 0.3 // seconds
+	sizeAspect = 0.1
+)
+
+// contentHold is the first frame of [from, ref] from which the content
+// keeps its size (see the comment above), the run starting at lo; from
+// when the ground isn't plain, the content never keeps its size, or what
+// comes before is no scale-in.
+func (m *Measure) contentHold(lo, from, ref int) int {
+	type got struct {
+		b   Box
+		ink float64
+		ok  bool
+	}
+	seen := map[int]got{}
+	at := func(k int) got {
+		g, ok := seen[k]
+		if !ok {
+			g.b, g.ink, g.ok = m.content(k)
+			g.ok = g.ok && g.b.W > 0 && g.b.H > 0 && g.ink > 0
+			seen[k] = g
+		}
+		return g
+	}
+	px := [2]float64{100.0 / stillW, 100.0 / stillH}
+	same := func(a, b got) bool {
+		return a.ok && b.ok && math.Abs(a.b.W-b.b.W) <= px[0]+0.1 && math.Abs(a.b.H-b.b.H) <= px[1]+0.1 &&
+			math.Abs(math.Sqrt(a.ink/b.ink)-1) <= sizeHold
+	}
+	stay := max(1, int(math.Round(sizeStay*m.FPS)))
+	per := max(1, m.spanFrames())
+	hold := -1
+	for k := from; k+stay <= ref && hold < 0; k++ {
+		g := at(k)
+		if !g.ok {
+			continue
+		}
+		hold = k
+		for j := k + per; j <= k+stay; j = min(j+per, k+stay+1) {
+			if !same(g, at(j)) {
+				hold = -1
+				break
+			}
+		}
+	}
+	if hold <= from {
+		return from
+	}
+	a, h := at(lo), at(hold)
+	if !a.ok || math.Abs(math.Log(a.b.W/h.b.W)-math.Log(a.b.H/h.b.H)) >= sizeAspect || same(a, h) {
+		return from
+	}
+	return hold
 }
 
 // The candidate starts where the picture stops changing: a held run whose
@@ -265,11 +354,17 @@ func (m *Measure) EndCard(scenes []Scene) (EndHold, bool) {
 			}
 			if hi-lo >= need {
 				out := EndHold{From: round3(float64(lo) / m.FPS), To: round3(float64(last+1) / m.FPS)}
-				if f, t := m.settles(lo, hi-1); f > lo {
-					if hi-f < need {
-						// It never holds long enough once settled.
-						return EndHold{}, false
-					}
+				f, t := m.settles(lo, hi-1)
+				if hi-f < need {
+					// It never holds long enough once settled.
+					return EndHold{}, false
+				}
+				// The content's slow tail may run on into the last
+				// EndHoldSeconds: the run as a whole held, so it stands.
+				if c := m.contentHold(lo, f, hi-1); c > f {
+					f = c
+				}
+				if f > lo {
 					out.ScaleIn = &ScaleIn{From: out.From, To: round3(float64(f) / m.FPS), Scale: math.Round(100/t.s) / 100, By: "frame"}
 					if b0, ok := m.contentBox(lo); ok && b0.W > 0 && b0.H > 0 {
 						if b1, ok := m.contentBox(f); ok {

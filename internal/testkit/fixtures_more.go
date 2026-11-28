@@ -62,6 +62,36 @@ var FilmTypeLines = Film{
 	audio: steady(4),
 }
 
+// FilmCloseLines: a still dark 640x360 card with white Arial type: a small
+// "CHAPTER 1" (16 px, cap height 11.5 px, 3.2 %) from y 60 px, 13 px over
+// "STAMPEDE" (64 px, cap height 46 px, 12.7 %) from y 86 px (as Stampede's
+// 'CHAPTER1' over 'STAMPEDE'); and from y 230 px three lines of 28 px
+// capitals (cap height 20 px, 5.6 %) set 23 px apart, "TO 20", "NUCLEAR"
+// and "PLANTS", the gaps between them a few px and not all empty (as
+// Stampede's '≈ TO 20 / NUCLEAR / PLANTS' label). Each block is that many
+// lines, each line its own cap height.
+var FilmCloseLines = Film{
+	Name: "close-lines", Duration: 4, FPS: 25, HasAudio: true,
+	video: "color=c=0x101418:s=640x360:r=25:d=4" +
+		",drawtext=fontfile=" + fontFile + ":text='CHAPTER 1':fontsize=16:fontcolor=white:x=40:y=60" +
+		",drawtext=fontfile=" + fontFile + ":text='STAMPEDE':fontsize=64:fontcolor=white:x=40:y=86" +
+		",drawtext=fontfile=" + fontFile + ":text='TO 20':fontsize=28:fontcolor=white:x=40:y=230" +
+		",drawtext=fontfile=" + fontFile + ":text='NUCLEAR':fontsize=28:fontcolor=white:x=40:y=253" +
+		",drawtext=fontfile=" + fontFile + ":text='PLANTS':fontsize=28:fontcolor=white:x=40:y=276[v]",
+	audio: steady(4),
+}
+
+// FilmGradientCard: a still card whose grey ground runs from dark (luma
+// 48) at the left edge to light (176) at the right, with a white bar 200
+// px wide and 30 px tall at (60, 75). A crop through the bar runs into its
+// sides on a ground that isn't flat.
+var FilmGradientCard = Film{
+	Name: "gradient-card", Duration: 3, FPS: 25, HasAudio: true,
+	video: "color=c=black:" + size + ":d=3,format=gray,geq=lum='48+128*X/W',format=yuv420p" +
+		",drawbox=x=60:y=75:w=200:h=30:color=white:t=fill[v]",
+	audio: steady(3),
+}
+
 // FilmGlowType: a still dark card with a bar of glowing white type: a word
 // whose capitals touch, drawn as one white bar 240 px wide and 40 px tall
 // (22.22 % of the height) at (40, 70), with a soft glow around it (as

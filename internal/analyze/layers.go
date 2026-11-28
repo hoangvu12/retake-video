@@ -177,7 +177,9 @@ func fineTex(f []float64, b box) float64 {
 //     of the frame or more (less is a hold: the layer only drifts); when it
 //     grows or shrinks by layerZoom or more it is a push-in or pull-out on
 //     the part that holds, with its factor; by fineScaled or more its scale
-//     goes in the note;
+//     goes in the note; within sameWidth of its size (the fit's shift
+//     tried before its scale, see partFit) it moves, the way its fit
+//     carries it, whatever way its tiles' steps seemed to go;
 //   - with none holding, the whole frame's chained fit names the move: a
 //     hold when it travels under layerTravel %, a pan, tilt, push, pull or
 //     drift (as moveOf, on the stretch's whole move) when it explains
@@ -186,7 +188,9 @@ func fineTex(f []float64, b box) float64 {
 // Measured on Stampede: over 15.3-16.5 s and 20.4-20.8 s every part drifts
 // about 1 %. Codex's phone grows 1.85x over 3.8-4.7 s beside a band that
 // holds (a push-in). Timeless's cards slide 20-45 % under a dial and a
-// headline whose blocks hold under 1.
+// headline whose blocks hold under 1. Codex's phone rises 9.7 % of the
+// frame's height at the same width (fitted 1.00x) at 43.1-43.9 s while a
+// sheet slides down under it, which its tiles' steps read as growing.
 const (
 	fineTexture = 2.5 // mean |luma gradient| at fineW x fineH, 0..255
 	holdTravel  = 0.5 // % of the frame
@@ -195,6 +199,7 @@ const (
 	fineReach   = 6 // fine px a step's shift is searched within
 	scaleGain   = 2.5
 	layerZoom   = 1.25
+	sameWidth   = 0.02
 )
 
 // runCheck is a layer row's stretch judged again (see the comment above).
@@ -451,10 +456,20 @@ func (m *Measure) checkLayer(lo, hi int, held [tilesX * tilesY]bool, note string
 			case f >= fineScaled || f <= 1/fineScaled:
 				note += fmt.Sprintf(", its scale changing %.2fx", f)
 			}
-			// Which way it goes, by its fit.
+			// Which way it goes, by its fit. A part that keeps its width moves,
+			// though its tiles' steps go two ways (a phone rising as a sheet
+			// slides down under it reads as spreading out).
 			way := moveFacts{sx: mv.total.dx * rgbW / fineW, sy: mv.total.dy * rgbH / fineH}.direction()
-			if i := strings.Index(note, " while the rest moves "); i >= 0 {
-				note = note[:i] + " while the rest moves " + way + note[strings.Index(note[i+len(" while the rest moves "):]+",", ",")+i+len(" while the rest moves "):]
+			const rest = " while the rest "
+			if i := strings.Index(note, rest); i >= 0 && (strings.HasPrefix(note[i+len(rest):], "moves ") || math.Abs(math.Log(f)) < math.Log(1+sameWidth)) {
+				tail := note[i+len(rest):]
+				if j := strings.Index(tail, ","); j >= 0 {
+					tail = tail[j:]
+				} else {
+					tail = ""
+				}
+				note = note[:i] + rest + "moves " + way + tail
+				far = m.mainTravel(lo, hi, moving, mv.total, far)
 			}
 			return runCheck{MoveLayer, far, note, nil}
 		}
@@ -470,6 +485,26 @@ func (m *Measure) checkLayer(lo, hi int, held [tilesX * tilesY]bool, note string
 	}
 	mv, amount := wholeMove(whole.total)
 	return runCheck{mv, amount, "no part holds still: the whole frame moves, by its fit step by step", nil}
+}
+
+// mainTravel is how far the main part of a layer that moves at the same
+// width travels, in % of the frame: refitted on the moving tiles whose own
+// fit goes the way t (the moving part's fit) does, since parts going
+// another way (a sheet sliding down under a rising phone) pull the joint
+// fit short; far when no tile goes that way.
+func (m *Measure) mainTravel(lo, hi int, moving []box, t xform, far float64) float64 {
+	var with []box
+	for _, b := range moving {
+		c := m.partFit(lo, hi, []box{b})
+		if c.total.dx*t.dx+c.total.dy*t.dy > 0 {
+			with = append(with, b)
+		}
+	}
+	if len(with) == 0 || len(with) == len(moving) {
+		return far
+	}
+	c := m.partFit(lo, hi, with)
+	return max(far, travel(xform{1, c.total.dx, c.total.dy}, with))
 }
 
 // holdsPart is the part of a layer row's note saying what holds ("the top

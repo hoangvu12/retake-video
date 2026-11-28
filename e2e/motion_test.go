@@ -43,6 +43,16 @@ func TestALayerRowNeedsAPartThatTrulyHolds(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a part rising at the same width", func(t *testing.T) {
+		t.Parallel()
+		f := testkit.FilmLayerRise // the phone rises 10 % of the height over 1.0-1.8 s, a sheet slides down
+		s := scenesOf(t, testkit.New(t), f.Path(t))
+		cam := s.Scenes[0].Camera
+		got := moveAt(cam, 1.4)
+		if got.Move != "layer" || !strings.Contains(got.Note, "moves up") || strings.Contains(got.Note, "grows") || got.Amount < 8 || got.Amount > 12 {
+			t.Fatalf("at 1.4 s the camera %+v, want a layer that moves up about 10%% of the frame, nothing growing (all %+v)", got, cam)
+		}
+	})
 }
 
 // No camera move is read through a dissolve: the rows over it are unclear,

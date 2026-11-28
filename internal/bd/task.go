@@ -678,7 +678,7 @@ func (t Task) endCard(p func(string, ...any)) {
 		if c.FromBox != nil && c.ToBox != nil {
 			p(", quoting those box sizes,")
 		}
-		p(" then holding from %s s, never as held before", secs(k.From))
+		p(" then holding from %s s", secs(k.From))
 	}
 	if !k.StartSampled {
 		for _, sc := range t.Scenes {

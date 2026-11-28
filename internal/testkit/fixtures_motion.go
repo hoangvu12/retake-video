@@ -31,6 +31,25 @@ var (
 			"[g1][p]overlay=x='110-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1,trim=duration=3.5[v]",
 		audio: steady(3.5),
 	}
+	// FilmLayerRise: a still band of bars on the right of a light ground
+	// holds while a phone (a frame of the test pattern, 150 px wide) rises
+	// 18 px (10 % of the frame's height) at the same width over 1.0-1.8 s,
+	// and a dark sheet at the bottom left slides down 40 px, partly out of
+	// the frame (as Codex's phone rising about 10 % at 64.2 % wide while a
+	// sheet slides down, 43.1-43.9 s). The parts move two ways, but nothing
+	// grows: the layer moves up.
+	FilmLayerRise = Film{
+		Name: "layer-rise", Duration: 3.5, FPS: 25, HasAudio: true,
+		video: "color=c=0xdde2e6:" + size + ":d=3.5[g];" +
+			"smptebars=s=60x150:d=0.04,loop=loop=87:size=1,setpts=N/25/TB[b];" +
+			"testsrc=s=150x220:d=0.04,loop=loop=87:size=1,setpts=N/25/TB[p];" +
+			"color=c=0x303840:s=70x40:d=0.04,drawbox=x=8:y=10:w=40:h=6:color=white:t=fill" +
+			",drawbox=x=8:y=24:w=54:h=6:color=0xa0a0a0:t=fill,loop=loop=87:size=1,setpts=N/25/TB[s];" +
+			"[g][b]overlay=250:15:shortest=1[g1];" +
+			"[g1][p]overlay=x=80:y='30-18*" + easeT(1, 1.8) + "':eval=frame:shortest=1[g2];" +
+			"[g2][s]overlay=x=5:y='125+40*" + easeT(1, 1.8) + "':eval=frame:shortest=1,trim=duration=3.5[v]",
+		audio: steady(3.5),
+	}
 	// FilmPanDissolve: the camera pans right over the wall of cards from
 	// 0.5 s and keeps panning as the picture dissolves through its plain
 	// ground (fading out over 2.6-3.0 s, held to 3.2 s, bars fading in to
@@ -76,6 +95,27 @@ var (
 			"[c][l]overlay=x='160-overlay_w/2':y='90-overlay_h/2':eval=frame:shortest=1[e];" +
 			"[m][e]concat=n=2:v=1:a=0[v]",
 		audio: steady(5),
+	}
+	// FilmLogoEase: the moving pattern, cut at 2 s to a plain white card
+	// where a grey ring mark grows from 15 to 30 px high (8.4 to 16.7 % of
+	// the frame, 2x): fast to 26 px by 2.4 s, then easing on, slower and
+	// slower, the last 4 px by 3.6 s, and holds to the end at 6 s (as
+	// Codex's logo growing to 14.4 % wide by 62.83 s, then 15.0 % at 62.93
+	// and 15.6 % by about 63.3 s). Drawn at four times the size and scaled
+	// down, so the slow tail grows by fractions of a pixel. The end card
+	// holds once the mark is within half a percent of its final size, about
+	// 3.4 s.
+	FilmLogoEase = Film{
+		Name: "logo-ease", Duration: 6, FPS: 25, HasAudio: true,
+		Cuts: []float64{2},
+		video: src(moving, 2) + "[m];" + "color=c=white:s=1280x720:r=25:d=4[c];" +
+			"color=c=white:s=400x400:d=0.04,format=gray" +
+			",geq=lum='if(lt(abs(hypot(X-200,Y-200)-160),28),90,if(lt(hypot(X-200,Y-200),56),90,255))',format=yuv420p" +
+			",loop=loop=99:size=1,setpts=N/25/TB" +
+			",scale=w='2*trunc(2*(16+12*(1-pow(1-clip(t/0.4,0,1),2))+4*(1-pow(1-clip((t-0.4)/1.2,0,1),2))))':h=-2:eval=frame[l];" +
+			"[c][l]overlay=x='640-overlay_w/2':y='360-overlay_h/2':eval=frame:shortest=1,scale=320:180[e];" +
+			"[m][e]concat=n=2:v=1:a=0[v]",
+		audio: steady(6),
 	}
 	// FilmSlideOn: still bars slide up out of the frame over a white card
 	// with a dark bar near its foot (a phone's text field), which rises
