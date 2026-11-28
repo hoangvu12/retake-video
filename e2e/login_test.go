@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hoangvu12/retake-video/internal/testkit"
@@ -53,6 +55,36 @@ func TestLoginStoresACookieThatUnlocksPageTwo(t *testing.T) {
 	testkit.JSON[listOut](e, "search", "launch", "--all")
 	if n := len(site.Requests()) - before; n < 2 {
 		t.Errorf("search --all made %d requests after login, want more than 1", n)
+	}
+}
+
+func TestLoginsAtOnceEachStoreAWholeLogin(t *testing.T) {
+	site := testkit.NewFakePostsDesign(t)
+	e := testkit.New(t)
+	site.Use(e)
+	results := make([]testkit.Result, 6)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = e.RunInput(testkit.TestCookie+"\r\n", "login", "--cookie", "--stdin")
+		}()
+	}
+	wg.Wait()
+	for i, r := range results {
+		if r.Code != 0 {
+			t.Errorf("login %d: exit %d\nstdout: %s\nstderr: %s", i, r.Code, r.Stdout, r.Stderr)
+		}
+	}
+	left, _ := filepath.Glob(filepath.Join(e.ConfigDir, "*tmp*"))
+	if len(left) > 0 {
+		t.Errorf("temporary files left behind: %v", left)
+	}
+	before := len(site.Requests())
+	testkit.JSON[listOut](e, "search", "launch", "--all")
+	if n := len(site.Requests()) - before; n < 2 {
+		t.Errorf("search --all made %d requests after the logins, want more than 1", n)
 	}
 }
 

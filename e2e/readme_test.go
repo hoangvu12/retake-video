@@ -9,10 +9,6 @@ import (
 	"github.com/hoangvu12/retake-video/internal/testkit"
 )
 
-// notBuiltYet are commands the README documents whose tickets have not
-// landed. Delete each name once its command is registered.
-var notBuiltYet = []string{}
-
 // readmeCommands are the commands the README's command reference documents,
 // one "### `retake-video <name> ...`" heading each.
 func readmeCommands(t *testing.T) []string {
@@ -48,7 +44,7 @@ func usageCommands(t *testing.T) []string {
 func TestEveryCommandInTheReadmeExists(t *testing.T) {
 	have := usageCommands(t)
 	for _, n := range readmeCommands(t) {
-		if !slices.Contains(have, n) && !slices.Contains(notBuiltYet, n) {
+		if !slices.Contains(have, n) {
 			t.Errorf("the README documents %q, but retake-video has no such command (usage lists %v)", n, have)
 		}
 	}

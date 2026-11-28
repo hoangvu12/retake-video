@@ -1,9 +1,13 @@
 package analyze
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"slices"
 	"sort"
+
+	"github.com/hoangvu12/retake-video/internal/store"
 )
 
 // Thresholds for scene detection, all in one place. Pixel values run 0..255;
@@ -82,6 +86,38 @@ const (
 	blankDev  = 12.0
 	blankCut  = 2 * blankDev
 	blankHold = 0.5
+	// A dip (ours): the picture fades to a plain ground and a new picture
+	// comes out of it within dipSeconds of the ground starting. The ground
+	// is not a scene and going to it is not going blank: the dip is one
+	// transition, where the new picture settles (Timeless at 4.5 s, 12.6 s).
+	dipSeconds = 1.0
+
+	// Camera moves are not scene changes (ours). A burst or soft boundary is
+	// dropped when the picture after it is the picture before it, moved: the
+	// camera's global motion (a scale about the centre and a shift, found
+	// frame by frame and chained) explains every frame's change, leaving no
+	// step more than moveStep, and carries the before picture onto the after
+	// one so that, where they still overlap (at least moveOverlap of the
+	// frame), what is left of their difference is at most moveShare of it
+	// and at most moveDist. All on 32x18 frames softened by a [1 2 1] blur.
+	// Measured on Timeless, one drift over a wall of type specimens: its pans
+	// and push-ins leave steps of at most 2.6 and 0.08-0.2 of the change; the
+	// pan fixture's hard-edged cards steps of 4.6 and up to 0.38. Kept:
+	// Codex's pull-back whose phone screen swaps mid-move leaves a 6.2 step;
+	// its UI changes, scroll and Stampede's push-in onto a new picture leave
+	// 0.4 or more. A plain frame between them makes it a dip, never a move.
+	// A frame's step is searched within moveStepX x moveStepY px and
+	// moveStepScale of scale. The after picture is taken where the frame's
+	// change falls to burstFloor, at most moveFollow seconds past the
+	// candidate's own window.
+	moveFollow    = 1.0
+	moveStep      = 5.0
+	moveDist      = 15.0
+	moveShare     = 0.4
+	moveOverlap   = 0.3
+	moveStepX     = 6
+	moveStepY     = 4
+	moveStepScale = 0.08
 
 	// Merging and folding (ours, from the spec).
 	mergeSeconds = 0.75 // boundaries closer than this are one change
@@ -100,12 +136,48 @@ const (
 	OpensTransition = "transition"
 )
 
+// Transition kinds: how a scene after the first comes in (see
+// transitions.go for the evidence each needs).
+const (
+	KindCut       = "cut"       // one frame to the next, also inside a move
+	KindDissolve  = "dissolve"  // through a plain ground (or fading to one)
+	KindCrossfade = "crossfade" // a double image: one picture fading into the next
+	KindWhip      = "whip"      // a move with strong directional motion blur
+	KindPush      = "push"      // the picture scales up, carried through: a push-in
+	KindPull      = "pull"      // the picture scales down, carried through: a pull-back
+	KindSlide     = "slide"     // the picture moves one way, carried through, unblurred
+	KindScale     = "scale"     // part of the frame changes scale while the rest does not
+	KindChange    = "change"    // none of these is well supported
+)
+
 // Scene is one stretch of the film between two boundaries.
 type Scene struct {
 	Index     int
 	Start     float64
 	End       float64
 	OpensWith string
+	// Kind is how the scene comes in (a Kind* value; empty for the first
+	// scene), over From to To seconds: To is Start, where the new picture
+	// has settled; From is where the change began (Start for a cut).
+	Kind     string
+	From, To float64
+	// Confidence (0..1) is how well the measurements support Kind, and
+	// Evidence says what they show.
+	Confidence float64
+	Evidence   string
+	// Still is the time of the frame the evidence names, as its still is
+	// labelled (the plain ground of a dissolve, the peak blur of a whip, the
+	// blend of a crossfade; the middle of a move); 0 for a cut.
+	Still float64
+	// first is the analysis frame where the change began.
+	first int
+	// at is the analysis frame of Still, -1 for none.
+	at int
+	// cam is the camera move the change measured (a push, pull, slide or
+	// whip, part of the frame scaling, or the move a cut sits inside), over
+	// frames that end the scene before and, for a cut inside a move, may
+	// run on into this one.
+	cam camSpan
 }
 
 // boundary is the first frame of a new picture.
@@ -115,10 +187,103 @@ type boundary struct {
 	first int  // first frame of the change (= frame for a cut); after merging, of the earliest merged change
 	last  int  // latest frame of every boundary merged into this one
 	blank bool // the picture goes blank: kept even though little changes
+	dip   bool // the change passes through a plain ground
 }
 
-// Scenes finds the film's scenes.
+// Scenes finds the film's scenes: from scenes.json while it stands (the same
+// measurements, by the same build of the program), else by finding them and
+// keeping them there. Finding them takes seconds on a long film, and every
+// command that names a scene needs them.
 func (m *Measure) Scenes() []Scene {
+	if m.scenes != nil {
+		return slices.Clone(m.scenes)
+	}
+	stamp, keep := m.scenesStamp()
+	if keep {
+		var rec scenesRec
+		if ok, _ := store.ReadStamped(m.film.Path(scenesFile), stamp, &rec); ok && rec.Scenes != nil {
+			m.scenes = make([]Scene, len(rec.Scenes))
+			for i, s := range rec.Scenes {
+				m.scenes[i] = s.scene()
+			}
+			return slices.Clone(m.scenes)
+		}
+	}
+	m.scenes = m.findScenes()
+	if keep {
+		rec := scenesRec{Stamp: stamp, Scenes: make([]sceneRec, len(m.scenes))}
+		for i, s := range m.scenes {
+			rec.Scenes[i] = recOf(s)
+		}
+		store.WriteJSON(m.film.Path(scenesFile), rec) // a cache: a failed write only costs time
+	}
+	return slices.Clone(m.scenes)
+}
+
+// scenesFile caches the scenes found (see Scenes).
+const scenesFile = "scenes.json"
+
+// scenesRec is scenes.json: the scenes found, unexported fields included,
+// stamped with the measurements' stamp and the program's build.
+type scenesRec struct {
+	store.Stamp
+	Scenes []sceneRec `json:"scenes"`
+}
+
+type sceneRec struct {
+	Index      int     `json:"index"`
+	Start      float64 `json:"start"`
+	End        float64 `json:"end"`
+	OpensWith  string  `json:"opensWith"`
+	Kind       string  `json:"kind"`
+	From       float64 `json:"from"`
+	To         float64 `json:"to"`
+	Confidence float64 `json:"confidence"`
+	Evidence   string  `json:"evidence"`
+	Still      float64 `json:"still"`
+	First      int     `json:"first"`
+	At         int     `json:"at"`
+	CamMove    string  `json:"camMove"`
+	CamA       int     `json:"camA"`
+	CamE       int     `json:"camE"`
+	CamSkip    int     `json:"camSkip"`
+	CamNote    string  `json:"camNote"`
+	CamFactor  float64 `json:"camFactor"`
+	CamAmount  float64 `json:"camAmount"`
+}
+
+func recOf(s Scene) sceneRec {
+	return sceneRec{s.Index, s.Start, s.End, s.OpensWith, s.Kind, s.From, s.To, s.Confidence, s.Evidence, s.Still,
+		s.first, s.at, s.cam.move, s.cam.a, s.cam.e, s.cam.skip, s.cam.note, s.cam.factor, s.cam.amount}
+}
+
+func (r sceneRec) scene() Scene {
+	return Scene{Index: r.Index, Start: r.Start, End: r.End, OpensWith: r.OpensWith, Kind: r.Kind, From: r.From, To: r.To,
+		Confidence: r.Confidence, Evidence: r.Evidence, Still: r.Still, first: r.First, at: r.At,
+		cam: camSpan{move: r.CamMove, a: r.CamA, e: r.CamE, skip: r.CamSkip, note: r.CamNote, factor: r.CamFactor, amount: r.CamAmount}}
+}
+
+// scenesStamp is the stamp scenes.json carries: the measurements' own, with
+// the program's build (its size and time) added to the source, so a new
+// build finds the scenes afresh. keep is false when the measurements came
+// from no film folder or the program can't be read.
+func (m *Measure) scenesStamp() (store.Stamp, bool) {
+	if m.film.Dir == "" || m.Stamp.Source == "" {
+		return store.Stamp{}, false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return store.Stamp{}, false
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return store.Stamp{}, false
+	}
+	return store.Stamp{Version: m.Stamp.Version, Source: fmt.Sprintf("%s|%d-%d", m.Stamp.Source, st.Size(), st.ModTime().UnixNano())}, true
+}
+
+// findScenes finds the film's scenes from its measurements.
+func (m *Measure) findScenes() []Scene {
 	fps := m.FPS
 	var bs []boundary
 	for _, i := range m.hardCuts() {
@@ -134,6 +299,7 @@ func (m *Measure) Scenes() []Scene {
 	bs = append(bs, bursts...)
 	bs = append(bs, m.blanks()...)
 	sort.SliceStable(bs, func(a, b int) bool { return bs[a].frame < bs[b].frame })
+	bs = m.dips(bs)
 
 	bs = merge(bs, int(math.Round(mergeSeconds*fps)))
 	// The picture before the (merged) change against the one after it. A
@@ -186,7 +352,7 @@ func (m *Measure) softBoundaries(hardFrames []int) []boundary {
 				near = true
 			}
 		}
-		if !near {
+		if !near && !m.moved(i-k, i+k) {
 			f := m.settle(i, int(settleSeconds*fps))
 			out = append(out, boundary{frame: f, first: i - k + 1, last: f})
 		}
@@ -240,6 +406,10 @@ func (m *Measure) bursts() []boundary {
 			for f < len(w) && f <= b+span && w[f] > calm {
 				f++
 			}
+			if m.moved(a-look, f+look) {
+				a = b
+				continue
+			}
 			// A burst that starts before the last one's picture has held
 			// foldSeconds continues it: one transition, landing here.
 			if k := len(out) - 1; k >= 0 && a+1-out[k].frame < chain {
@@ -270,12 +440,195 @@ func (m *Measure) blanks() []boundary {
 		for end < m.Frames && dev[end] <= blankDev {
 			end++
 		}
-		if end-f >= hold {
+		if end-f >= hold && !m.dip(f) {
 			out = append(out, boundary{frame: f, hard: dev[f-1] > blankCut, first: f, last: f, blank: true})
 		}
 		f = end
 	}
 	return out
+}
+
+// plain says whether frame i is one plain colour (see blankDev).
+func (m *Measure) plain(i int) bool { return m.spread(m.clamp(i)) <= blankDev }
+
+// dip says whether frame f lies on a plain ground that a new picture comes
+// out of within dipSeconds of the ground starting.
+func (m *Measure) dip(f int) bool {
+	if f <= 0 || f >= m.Frames || !m.plain(f) {
+		return false
+	}
+	s, e := f, f
+	for s > 0 && m.plain(s-1) {
+		s--
+	}
+	for e < m.Frames && m.plain(e) {
+		e++
+	}
+	return e < m.Frames && float64(e-s) <= dipSeconds*m.FPS
+}
+
+// dips drops transitions that land on a dip's ground: the transition out of
+// the ground follows, and takes their start as its own, so the dip is one
+// change from the picture before it to the one after.
+func (m *Measure) dips(bs []boundary) []boundary {
+	var out []boundary
+	carry := -1
+	for _, b := range bs {
+		if carry >= 0 {
+			b.first = min(b.first, carry)
+			b.dip = true
+			carry = -1
+		}
+		if !b.hard && !b.blank && m.dip(b.frame) {
+			carry = b.first
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// xform maps a pixel of one frame (from the frame's centre, in 32x18 px) to
+// where it was in an earlier frame: p -> s*p + (dx, dy).
+type xform struct{ s, dx, dy float64 }
+
+// then is t followed by u: first map by u, then by t.
+func (t xform) then(u xform) xform {
+	return xform{t.s * u.s, t.s*u.dx + t.dx, t.s*u.dy + t.dy}
+}
+
+// moved says whether the picture at frame j is the picture at frame i
+// carried there by a camera move (see moveDist).
+func (m *Measure) moved(i, j int) bool {
+	i, j = m.clamp(i), m.clamp(j)
+	if j <= i {
+		return false
+	}
+	// Judge the move where it stops: a move that runs on may still turn
+	// into a new picture (a cube turning away from the shot it zoomed out of).
+	for limit := j + int(math.Round(moveFollow*m.FPS)); j < min(limit, m.Frames-1) && m.Whole[j] > burstFloor; j++ {
+	}
+	for f := i; f <= j; f++ {
+		if m.plain(f) {
+			return false
+		}
+	}
+	luma := make([][]float64, j-i+1)
+	for f := range luma {
+		luma[f] = m.channels(i+f, true)
+	}
+	t := xform{1, 0, 0}
+	for f := 0; f < len(luma)-1; f++ {
+		step, _ := search(luma[f], luma[f+1], xform{1, 0, 0}, moveStepScale, moveStepX, moveStepY, 1, 1, 0.5)
+		step, d := search(luma[f], luma[f+1], step, moveStepScale/4, 1, 1, 0.25, 1, 0.5)
+		if d > moveStep {
+			return false // a change the move does not explain: a cut inside it
+		}
+		t = t.then(step)
+	}
+	a, b := m.channels(i, false), m.channels(j, false)
+	_, d := search(a, b, t, moveStepScale/2, 1.5, 1.5, 0.25, 3, moveOverlap)
+	return d <= moveDist && d <= moveShare*warpDist(a, b, xform{1, 0, 0}, 3, 0)
+}
+
+// channels is frame i at 32x18 as floats, rgb or (when luma is set) luma,
+// softened by a [1 2 1] blur each way: at this size a sharp edge moved by
+// a fraction of a pixel otherwise differs as much as a new picture.
+func (m *Measure) channels(i int, luma bool) []float64 {
+	px := m.rgb[i*rgbBytes : (i+1)*rgbBytes]
+	ch := 3
+	var out []float64
+	if luma {
+		ch = 1
+		out = make([]float64, rgbW*rgbH)
+		for p := range out {
+			out[p] = 0.299*float64(px[3*p]) + 0.587*float64(px[3*p+1]) + 0.114*float64(px[3*p+2])
+		}
+	} else {
+		out = make([]float64, len(px))
+		for p, v := range px {
+			out[p] = float64(v)
+		}
+	}
+	return blur(out, ch)
+}
+
+// blur is a [1 2 1] blur each way over a 32x18 frame of ch channels, the
+// edges repeated.
+func blur(x []float64, ch int) []float64 {
+	at := func(v []float64, xx, yy, c int) float64 {
+		xx, yy = max(0, min(rgbW-1, xx)), max(0, min(rgbH-1, yy))
+		return v[(yy*rgbW+xx)*ch+c]
+	}
+	tmp, out := make([]float64, len(x)), make([]float64, len(x))
+	for y := 0; y < rgbH; y++ {
+		for xx := 0; xx < rgbW; xx++ {
+			for c := 0; c < ch; c++ {
+				tmp[(y*rgbW+xx)*ch+c] = (at(x, xx-1, y, c) + 2*at(x, xx, y, c) + at(x, xx+1, y, c)) / 4
+			}
+		}
+	}
+	for y := 0; y < rgbH; y++ {
+		for xx := 0; xx < rgbW; xx++ {
+			for c := 0; c < ch; c++ {
+				out[(y*rgbW+xx)*ch+c] = (at(tmp, xx, y-1, c) + 2*at(tmp, xx, y, c) + at(tmp, xx, y+1, c)) / 4
+			}
+		}
+	}
+	return out
+}
+
+// search finds the xform near c (scale within c.s*(1±rs), shift within ±rx,
+// ±ry in steps of step) that best carries a onto b, frames of ch channels,
+// among those keeping at least minOverlap of b inside a. It returns the
+// xform and its distance, +Inf when none overlaps enough.
+func search(a, b []float64, c xform, rs, rx, ry, step float64, ch int, minOverlap float64) (xform, float64) {
+	best, bt := math.Inf(1), c
+	for ks := -2; ks <= 2; ks++ {
+		s := c.s * (1 + rs*float64(ks)/2)
+		for dx := c.dx - rx; dx <= c.dx+rx+1e-9; dx += step {
+			for dy := c.dy - ry; dy <= c.dy+ry+1e-9; dy += step {
+				t := xform{s, dx, dy}
+				if d := warpDist(a, b, t, ch, minOverlap); d < best {
+					best, bt = d, t
+				}
+			}
+		}
+	}
+	return bt, best
+}
+
+// warpDist is the mean |b(p) - a(t(p))| over the pixels p of b that t keeps
+// inside a (bilinear), or +Inf when they are under minOverlap of b.
+func warpDist(a, b []float64, t xform, ch int, minOverlap float64) float64 {
+	const w, h = rgbW, rgbH
+	sum, n := 0.0, 0
+	for y := 0; y < h; y++ {
+		ay := (float64(y)+0.5-h/2)*t.s + h/2 + t.dy - 0.5
+		if ay < 0 || ay > h-1 {
+			continue
+		}
+		y0 := int(ay)
+		y1, fy := min(y0+1, h-1), ay-float64(y0)
+		for x := 0; x < w; x++ {
+			ax := (float64(x)+0.5-w/2)*t.s + w/2 + t.dx - 0.5
+			if ax < 0 || ax > w-1 {
+				continue
+			}
+			x0 := int(ax)
+			x1, fx := min(x0+1, w-1), ax-float64(x0)
+			for c := 0; c < ch; c++ {
+				v := (a[(y0*w+x0)*ch+c]*(1-fx)+a[(y0*w+x1)*ch+c]*fx)*(1-fy) +
+					(a[(y1*w+x0)*ch+c]*(1-fx)+a[(y1*w+x1)*ch+c]*fx)*fy
+				sum += math.Abs(b[(y*w+x)*ch+c] - v)
+			}
+			n++
+		}
+	}
+	if n == 0 || float64(n) < minOverlap*w*h {
+		return math.Inf(1)
+	}
+	return sum / float64(n*ch)
 }
 
 // spread is how far frame i's most distant 32x18 rgb value lies from the
@@ -294,6 +647,24 @@ func (m *Measure) spread(i int) float64 {
 		d = max(d, math.Abs(float64(v)-mean[p%3]))
 	}
 	return d
+}
+
+// meanSpread is how far frame i's 32x18 rgb values lie from the frame's
+// mean in their channel, on average: 0 for a plain frame.
+func (m *Measure) meanSpread(i int) float64 {
+	px := m.rgb[m.clamp(i)*rgbBytes : (m.clamp(i)+1)*rgbBytes]
+	var mean [3]float64
+	for p, v := range px {
+		mean[p%3] += float64(v)
+	}
+	for c := range mean {
+		mean[c] /= rgbBytes / 3
+	}
+	d := 0.0
+	for p, v := range px {
+		d += math.Abs(float64(v) - mean[p%3])
+	}
+	return d / rgbBytes
 }
 
 // burstLevels is, per diff, the level the smoothed change must exceed to be
@@ -345,11 +716,11 @@ func merge(bs []boundary, gap int) []boundary {
 			continue
 		}
 		k := &out[len(out)-1]
-		first, last := min(k.first, b.first), max(k.last, b.last)
+		first, last, dip := min(k.first, b.first), max(k.last, b.last), k.dip || b.dip
 		if b.hard != k.hard && b.hard || !b.hard && !k.hard {
 			*k = b
 		}
-		k.first, k.last = first, last
+		k.first, k.last, k.dip = first, last, dip
 	}
 	return out
 }
@@ -384,16 +755,32 @@ func (m *Measure) fold(bs []boundary) []Scene {
 			break scan
 		}
 	}
+	// How each change comes in. A cut found inside a move moves its
+	// boundary to the cut, so classify in order before building scenes.
+	chs := make([]change, len(bs))
+	for i := range bs {
+		prev := 0
+		if i > 0 {
+			prev = bs[i-1].frame
+		}
+		chs[i] = m.transition(&bs[i], prev, minLen)
+	}
 	var out []Scene
 	start, opens := 0, OpensStart
+	ch := change{at: -1}
 	for i := 0; i <= len(bs); i++ {
 		end := n
 		if i < len(bs) {
 			end = bs[i].frame
 		}
-		out = append(out, Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens})
+		sc := Scene{Index: len(out) + 1, Start: float64(start) / fps, End: float64(end) / fps, OpensWith: opens,
+			Kind: ch.kind, From: float64(ch.from) / fps, To: float64(start) / fps, Confidence: ch.confidence, Evidence: ch.evidence, first: ch.from, at: ch.at, cam: ch.cam}
+		if ch.at >= 0 {
+			sc.Still = m.FrameSeconds(m.SourceFrameOf(ch.at))
+		}
+		out = append(out, sc)
 		if i < len(bs) {
-			start, opens = bs[i].frame, OpensTransition
+			start, opens, ch = bs[i].frame, OpensTransition, chs[i]
 			if bs[i].hard {
 				opens = OpensCut
 			}

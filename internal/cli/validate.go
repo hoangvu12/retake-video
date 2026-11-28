@@ -3,7 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,13 +23,28 @@ func init() {
 	})
 }
 
+// validateResult leads with the summary, then the errors, then the warnings,
+// so output cut short still shows the errors.
 type validateResult struct {
-	Valid   bool         `json:"valid"`
-	Draft   string       `json:"draft"`
-	Checked string       `json:"checked,omitempty"` // the checked breakdown, on a pass
+	Valid bool `json:"valid"`
+	// Summary is one line: valid or not, how many errors and warnings.
+	Summary string       `json:"summary"`
 	Errors  []bd.Problem `json:"errors"`
-	Error   string       `json:"error,omitempty"` // every problem as text, on a failure
-	Next    []string     `json:"next"`
+	// Warnings are likely problems that don't fail the draft.
+	Warnings []bd.Problem `json:"warnings"`
+	Draft    string       `json:"draft"`
+	Checked  string       `json:"checked,omitempty"` // the checked breakdown, on a pass
+	Error    string       `json:"error,omitempty"`   // every problem as text, on a failure
+	Next     []string     `json:"next"`
+}
+
+// validateSummary is validate's first line.
+func validateSummary(draftPath string, errs, warnings int) string {
+	verdict := "is valid"
+	if errs > 0 {
+		verdict = "is not valid"
+	}
+	return fmt.Sprintf("%s %s: %s, %s", filepath.Base(draftPath), verdict, plural(errs, "error"), plural(warnings, "warning"))
 }
 
 func runValidate(c *Ctx, args []string) (any, error) {
@@ -51,12 +68,39 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	checked := film.Path(bd.CheckedFile)
-	q := bd.NextSteps(filmArg(film), draftPath)
+	q := bd.NextSteps(filmArg(film), draftPath, 0, nil)
 
 	draft, problems := bd.Validate(raw, ms.rules)
+	warnings := bd.Warnings(draft, ms.rules)
+	if len(problems) == 0 || problems[0].Path != "draft" {
+		w, err := uncheckedClaims(film, ms)
+		if err != nil {
+			return nil, err
+		}
+		if w != nil {
+			warnings = append(warnings, *w)
+		}
+	}
+	summary := validateSummary(draftPath, len(problems), len(warnings))
+	// The summary first, then the errors, then the warnings.
+	c.Note("%s", summary)
+	for _, p := range problems {
+		c.Note("error: %s", p)
+	}
+	for _, w := range warnings {
+		c.Note("warning: %s", w)
+	}
 	if len(problems) > 0 {
-		// A checked breakdown from an earlier draft no longer stands.
-		if err := os.Remove(checked); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A checked breakdown from an earlier draft no longer stands: removed,
+		// and said so.
+		next := []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}
+		err := os.Remove(checked)
+		switch {
+		case err == nil:
+			removed := fmt.Sprintf("%s from the last pass was removed; fix the errors and validate again", bd.CheckedFile)
+			c.Note("%s", removed)
+			next = append([]string{removed + "."}, next...)
+		case !errors.Is(err, os.ErrNotExist):
 			return nil, err
 		}
 		lines := make([]string, len(problems))
@@ -64,8 +108,8 @@ func runValidate(c *Ctx, args []string) (any, error) {
 			lines[i] = "  " + p.String()
 		}
 		msg := fmt.Sprintf("%s has %s:\n%s", draftPath, plural(len(problems), "problem"), strings.Join(lines, "\n"))
-		return validateResult{Draft: draftPath, Errors: problems, Error: msg,
-			Next: []string{"Fix every problem in " + draftPath + ", then run: retake-video validate " + quoteArg(filmArg(film))}}, errors.New(msg)
+		return validateResult{Summary: summary, Draft: draftPath, Errors: problems, Warnings: warnings, Error: msg, Next: next},
+			fmt.Errorf("%s (listed above)", summary)
 	}
 
 	ms.parts.CreatedAt = time.Now()
@@ -75,11 +119,12 @@ func runValidate(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	ms.parts.Sound = sound
+	ms.parts.Palette = ms.m.Palette(ms.scenes)
 	if err := store.WriteJSON(checked, bd.Finalize(draft, ms.parts)); err != nil {
 		return nil, err
 	}
 	c.Note("%s passed; the checked breakdown is %s", draftPath, checked)
-	return validateResult{Valid: true, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Next: q[len(q)-1:]}, nil
+	return validateResult{Valid: true, Summary: summary, Draft: draftPath, Checked: checked, Errors: []bd.Problem{}, Warnings: warnings, Next: q[len(q)-1:]}, nil
 }
 
 func quoteArg(s string) string {
@@ -102,7 +147,7 @@ type filmMeasures struct {
 // The film must have been prepared with `breakdown` for this version of its
 // source.
 func measured(film store.Film) (filmMeasures, error) {
-	rec, ok, err := readSampled(film)
+	rec, ok, err := bd.ReadSampled(film)
 	if err != nil {
 		return filmMeasures{}, err
 	}
@@ -122,41 +167,65 @@ func measured(film store.Film) (filmMeasures, error) {
 	}
 	fm := filmMeasures{
 		m: m, scenes: scenes,
-		rules: bd.Rules{Duration: dur, Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
+		rules: bd.Rules{Duration: dur, Scenes: len(scenes), Opening: bd.Opening(m.Duration(), m.Info.Width, m.Info.Height, len(scenes))},
 		parts: bd.Measured{
 			Key: bd.Key{Kind: film.Kind, ID: film.ID}, Title: film.Title,
 			URL: optional(film.URL), SourceURL: optional(film.SourceURL),
-			Video:  bd.Video{URL: film.Video, Role: "analysis", DurationSeconds: dur},
-			Unseen: rec.Unseen,
+			Video:     bd.Video{URL: film.Video, Role: "analysis", DurationSeconds: dur},
+			Unseen:    rec.Unseen,
+			Sampled:   absFrames(film, rec.Frames),
+			Requested: absFrames(film, requested),
 		},
 	}
+	fm.rules.Changing = rec.Changing
+	fm.rules.Arrivals = filmArrivals(film, m, scenes)
+	fm.rules.Frame = 1 / m.SourceFPS()
+	fm.rules.Film = filmArg(film)
+	fm.rules.Sampled = []float64{}
 	for _, fr := range rec.Frames {
-		fm.parts.Sampled = append(fm.parts.Sampled, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
+		fm.rules.Sampled = append(fm.rules.Sampled, fr.Seconds)
+	}
+	for _, fr := range append(append([]store.SeenFrame{}, rec.Frames...), requested...) {
 		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
 	}
-	for _, fr := range requested {
-		fm.parts.Requested = append(fm.parts.Requested, bd.Frame{Seconds: fr.Seconds, Path: film.Path(filepath.FromSlash(fr.Path))})
-		fm.rules.Frames = append(fm.rules.Frames, fr.Seconds)
+	for _, c := range m.TitleCards(scenes) {
+		fm.rules.TitleCards = append(fm.rules.TitleCards, c.Start)
+	}
+	fm.rules.EndCard = endCandidate(m, scenes, rec.Frames)
+	looks, err := film.Looks()
+	if err != nil {
+		return filmMeasures{}, err
+	}
+	for _, im := range looks {
+		if strings.Contains(path.Base(im.Path), "_crop-") {
+			fm.rules.Crops = append(fm.rules.Crops, im.Seconds)
+		}
+	}
+	for _, s := range scenes[min(1, len(scenes)):] {
+		fm.rules.SceneChanges = append(fm.rules.SceneChanges, bd.Scene{Index: s.Index, Start: s.Start, End: s.End, OpensWith: s.OpensWith,
+			Transition: &bd.Transition{Kind: s.Kind, From: s.From, To: s.To, Confidence: round(s.Confidence, 2), Evidence: s.Evidence, Still: s.Still}})
 	}
 	return fm, nil
 }
 
-// readSampled reads sampled.json; ok is false when it is missing or was
-// sampled from another version of the source.
-func readSampled(film store.Film) (sampledRecord, bool, error) {
-	var rec sampledRecord
-	err := store.ReadJSON(film.Path(bd.SampledFile), &rec)
-	if errors.Is(err, os.ErrNotExist) {
-		return rec, false, nil
+// endCandidate is the film's end-card candidate (see analyze.EndCard), with
+// the sampled frame nearest its middle among frames inside it as its still;
+// nil when there is none.
+func endCandidate(m *analyze.Measure, scenes []analyze.Scene, frames []store.SeenFrame) *bd.EndCandidate {
+	k, ok := m.EndCard(scenes)
+	if !ok {
+		return nil
 	}
-	if err != nil {
-		return rec, false, err
+	from, to := k.From, k.To
+	out := &bd.EndCandidate{From: from, To: to, ScaleIn: k.ScaleIn}
+	mid := (from + to) / 2
+	for _, f := range frames {
+		if f.Seconds >= from && f.Seconds < to && (out.Still == 0 || math.Abs(f.Seconds-mid) < math.Abs(out.Still-mid)) {
+			out.Still = f.Seconds
+		}
+		out.StartSampled = out.StartSampled || math.Abs(f.Seconds-from) < bd.EdgeTolerance
 	}
-	fp, err := film.Fingerprint()
-	if err != nil {
-		return rec, false, err
-	}
-	return rec, rec.Version == sampledVersion && rec.Source == fp && len(rec.Frames) > 0, nil
+	return out
 }
 
 // checkedBreakdown returns the film's checked breakdown while it still
@@ -178,7 +247,7 @@ func checkedBreakdown(film store.Film) (c *bd.Checked, stale bool, err error) {
 			return nil, true, nil
 		}
 	}
-	if _, ok, err := readSampled(film); err != nil || !ok {
+	if _, ok, err := bd.ReadSampled(film); err != nil || !ok {
 		return nil, true, err
 	}
 	var out bd.Checked

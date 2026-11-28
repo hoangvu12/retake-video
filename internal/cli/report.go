@@ -19,6 +19,9 @@ func init() {
 
 type reportResult struct {
 	Report string `json:"report"`
+	// Note names the claims changed since the last list marked sent to the
+	// checker (claims --sent), as validate warns; empty when there are none.
+	Note string `json:"note,omitempty"`
 }
 
 func runReport(c *Ctx, args []string) (any, error) {
@@ -73,5 +76,17 @@ func runReport(c *Ctx, args []string) (any, error) {
 		return nil, err
 	}
 	c.Note("%s: report written to %s", film.Title, path)
-	return reportResult{Report: path}, nil
+	res := reportResult{Report: path}
+	// Claims no checker has seen: the same note as validate's warning.
+	if ms, err := measured(film); err == nil {
+		w, err := uncheckedClaims(film, ms)
+		if err != nil {
+			return nil, err
+		}
+		if w != nil {
+			res.Note = "unchecked claims: " + w.Message
+			c.Note("%s", res.Note)
+		}
+	}
+	return res, nil
 }

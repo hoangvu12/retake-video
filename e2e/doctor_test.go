@@ -1,6 +1,9 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,6 +79,79 @@ func TestDoctorNamesAMissingProgramWithAnInstallCommand(t *testing.T) {
 	if !strings.Contains(r.Stderr, "ffprobe") || !strings.Contains(r.Stderr, c.Install) {
 		t.Errorf("stderr should name ffprobe and its install command:\n%s", r.Stderr)
 	}
+}
+
+// cantStart is the exit code Windows gives a program that cannot start
+// because a DLL it needs is missing (STATUS_DLL_NOT_FOUND, 0xc0000135); it
+// prints nothing.
+const cantStart = "3221225781"
+
+// A program on PATH that cannot start (a build missing its DLLs) fails
+// doctor: doctor runs it, not only looks for it.
+func TestDoctorFailsAnFFmpegThatCannotStart(t *testing.T) {
+	e := testkit.New(t)
+	e.OnlyPrograms("ffprobe")
+	e.FakeProgram("ffmpeg", mustAtoi(t, cantStart), "")
+	r := e.Run("doctor")
+	if r.Code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", r.Code, r.Stdout)
+	}
+	var d doctorOut
+	r.Decode(t, &d)
+	c := d.check(t, "ffmpeg")
+	if d.OK || c.OK || !strings.Contains(c.Problem, "could not start") || !strings.Contains(strings.ToLower(c.Problem), "0xc0000135") {
+		t.Errorf("ffmpeg check: %+v (doctor ok %v)", c, d.OK)
+	}
+	if p := d.check(t, "ffprobe"); !p.OK {
+		t.Errorf("ffprobe should pass: %+v", p)
+	}
+	if !strings.Contains(r.Stderr, "ffmpeg") || !strings.Contains(r.Stderr, "could not start") {
+		t.Errorf("stderr should say ffmpeg could not start:\n%s", r.Stderr)
+	}
+}
+
+// A file named ffprobe.exe that is no program at all fails at start.
+func TestDoctorFailsAnFFprobeThatIsNoProgram(t *testing.T) {
+	e := testkit.New(t)
+	e.OnlyPrograms("ffmpeg")
+	if err := os.WriteFile(filepath.Join(*e.Path, "ffprobe.exe"), []byte("not a program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := e.Run("doctor")
+	var d doctorOut
+	r.Decode(t, &d)
+	if c := d.check(t, "ffprobe"); r.Code != 1 || c.OK || !strings.Contains(c.Problem, "could not start") {
+		t.Errorf("exit %d, ffprobe check: %+v", r.Code, c)
+	}
+}
+
+// When ffprobe or ffmpeg cannot start during a film command, the error says
+// so and points to doctor, not at an empty ffmpeg message.
+func TestFilmCommandsSayFFmpegCouldNotStart(t *testing.T) {
+	e := testkit.New(t)
+	film := testkit.FilmCuts.Path(t)
+	e.OnlyPrograms("ffmpeg")
+	e.FakeProgram("ffprobe", mustAtoi(t, cantStart), "")
+	r := e.Run("scenes", film)
+	if r.Code != 1 || !strings.Contains(r.Stdout, "ffprobe could not start") || !strings.Contains(r.Stdout, "retake-video doctor") {
+		t.Errorf("exit %d, stdout:\n%s", r.Code, r.Stdout)
+	}
+	e2 := testkit.New(t)
+	e2.OnlyPrograms("ffprobe")
+	e2.FakeProgram("ffmpeg", mustAtoi(t, cantStart), "")
+	r = e2.Run("scenes", film)
+	if r.Code != 1 || !strings.Contains(r.Stdout, "ffmpeg could not start") || !strings.Contains(r.Stdout, "retake-video doctor") {
+		t.Errorf("exit %d, stdout:\n%s", r.Code, r.Stdout)
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // Node and HyperFrames are only needed by the remake and rebuild skills, so

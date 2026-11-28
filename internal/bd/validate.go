@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Problem is one thing wrong with a draft, at a place an agent can find:
@@ -24,10 +27,155 @@ type Rules struct {
 	Duration float64   // the film's length, seconds (3 decimals)
 	Opening  string    // the summary's measured first sentence
 	Frames   []float64 // every citable frame time: sampled and requested
+	Scenes   int       // the measured scene count
+	// EndCard is the film's end-card candidate (nil: none), for the end
+	// card check (see endCandidate).
+	EndCard *EndCandidate
+	// SceneChanges are the measured scenes after the first, each with how
+	// it comes in, for the uncertain transition warning.
+	SceneChanges []Scene
+	// TitleCards are the starts of the measured title cards: with two or
+	// more, an act starts at each one (see titleCardActs).
+	TitleCards []float64
+	// Changing are the changing stretches, for the early quote warning.
+	Changing []Changing
+	// Frame is one frame's length, seconds: a state within a frame of its
+	// scene's start begins with the scene (see onsetChecks).
+	Frame float64
+	// Sampled are the sampled frames' times (nil: take Frames), for the
+	// still a beat may cite before its start (see beforeStart).
+	Sampled []float64
+	// Arrivals are the measured arrivals of text or marks, for the uncited
+	// arrival and coarse hook warnings.
+	Arrivals []Arrival
+	// Crops are the times of the film's look crops: text called illegible
+	// on one may stay unquoted (see parkedText).
+	Crops []float64
+	// Film is the film as commands take it, for the commands a message
+	// names ("" writes <film>).
+	Film string
+}
+
+// filmArg is the film in a command a message names.
+func (r Rules) filmArg() string {
+	if r.Film == "" {
+		return "<film>"
+	}
+	return quote(r.Film)
+}
+
+// BeatsPerScene is how many beats per measured scene a draft may have before
+// validate warns that its beats are finer than scene-level units of purpose.
+const BeatsPerScene = 2.5
+
+// Warnings are what is likely wrong with a draft without failing it.
+func Warnings(d Draft, r Rules) []Problem {
+	ws := []Problem{}
+	if n := len(d.Breakdown.Beats); r.Scenes > 0 && float64(n) > BeatsPerScene*float64(r.Scenes) {
+		ws = append(ws, Problem{Path: "breakdown.beats", Message: fmt.Sprintf(
+			"%d beats for %d scenes is more than %g per scene: a beat is a scene-level unit of purpose, usually 1 to 3 per scene. "+
+				"Merge neighbouring beats that serve the same purpose and describe their sub-moments in the merged beat's shot.",
+			n, r.Scenes, BeatsPerScene)})
+	}
+	ws = append(ws, fewTypeSizes(d)...)
+	ws = append(ws, uncertainKinds(d, r.SceneChanges)...)
+	ws = append(ws, looseBys(d, r)...)
+	ws = append(ws, earlyQuotes(d, r)...)
+	ws = append(ws, parkedText(d, r.Crops)...)
+	ws = append(ws, longQuotes(d, r)...)
+	ws = append(ws, unmeasuredSizes(d)...)
+	ws = append(ws, uncitedArrivals(d, r)...)
+	ws = append(ws, coarseHook(d, r)...)
+	ws = append(ws, borrowTimes(d)...)
+	return ws
+}
+
+// filmTime finds a time on the film's clock in a sentence: seconds written
+// to 3 decimals (as the CLI prints them), after at, by, from, until or till,
+// in a range (2.5–6.5 s) or between two (between 2 and 3 s). A duration
+// ("about 1 s", "0.2 s apart", "within 0.6 s") is none.
+var filmTime = regexp.MustCompile(`(?i)\b\d+\.\d{3}\s*s\b|\b(?:at|by|from|until|till)\s+\d+(?:\.\d+)?\s*s\b|\b\d+(?:\.\d+)?\s*s?\s*(?:–|-|to)\s*\d+(?:\.\d+)?\s*s\b|\bbetween\s+\d+(?:\.\d+)?\s*s?\s+and\s+\d+(?:\.\d+)?\s*s\b`)
+
+// borrowTimes warns when a borrow idea names a film time: an idea says what
+// to copy and roughly how long it takes; the film's times belong to the
+// beats, and a loose one there fails the onset rules.
+func borrowTimes(d Draft) []Problem {
+	ws := []Problem{}
+	for i, x := range d.Breakdown.Borrow {
+		if m := filmTime.FindString(x.Idea); m != "" {
+			ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.borrow[%d].idea", i), Message: fmt.Sprintf(
+				"names a film time (%q): a borrow idea says what to copy and roughly how long it takes (\"hold the finished line about 1 s\", \"land the cards 0.2 s apart\"), not when it happens in this film. "+
+					"Describe the duration instead and leave the film's times to the beats.", m)})
+		}
+	}
+	return ws
+}
+
+// transitionWords name kinds of transition; a sentence with one describes a
+// scene change as that kind.
+var transitionWords = []string{"cut", "cuts", "whip", "whips", "push", "pushes", "pull", "pulls", "slide", "slides",
+	"crossfade", "crossfades", "cross", "dissolve", "dissolves", "fade", "fades", "wipe", "wipes", "zoom", "zooms"}
+
+// uncertainKinds warns when a beat around a scene change whose kind is
+// uncertain (confidence under SureKind) names a kind of transition in a
+// sentence that doesn't say "uncertain", unless an uncertainty entry names a
+// time in the change.
+func uncertainKinds(d Draft, changes []Scene) []Problem {
+	ws := []Problem{}
+	for _, sc := range changes {
+		tr := sc.Transition
+		if tr == nil || tr.Confidence >= SureKind {
+			continue
+		}
+		lo, hi := tr.From-0.5, tr.To+0.5
+		if slices.ContainsFunc(d.Breakdown.Uncertainty, func(u string) bool { return namesTime(u, lo, hi) }) {
+			continue
+		}
+		for i, b := range d.Breakdown.Beats {
+			if b.EndSeconds <= lo || b.StartSeconds >= hi {
+				continue
+			}
+			for _, s := range Sentences(b.Shot) {
+				w := transitionWord(s)
+				if w == "" || strings.Contains(strings.ToLower(s), "uncertain") {
+					continue
+				}
+				ws = append(ws, Problem{Path: fmt.Sprintf("breakdown.beats[%d].shot", i), Message: fmt.Sprintf(
+					"calls a scene change a %q, but scene %d comes in by a measured %s with confidence %.2f, under %.1f: its kind is uncertain. "+
+						"Say it is uncertain in the shot, or add an uncertainty entry naming its time (%s–%s s), and describe what the mid-change still shows.",
+					w, sc.Index, tr.Kind, tr.Confidence, SureKind, secs(tr.From), secs(tr.To))})
+				break
+			}
+		}
+	}
+	return ws
+}
+
+func transitionWord(s string) string {
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if slices.Contains(transitionWords, w) {
+			return w
+		}
+	}
+	return ""
+}
+
+// decimal is a number with a fractional part, as times are written.
+var decimal = regexp.MustCompile(`\d+\.\d+`)
+
+// namesTime says whether text names a time (a number with decimals) within
+// lo..hi seconds.
+func namesTime(text string, lo, hi float64) bool {
+	for _, n := range decimal.FindAllString(text, -1) {
+		if v, err := strconv.ParseFloat(n, 64); err == nil && v >= lo && v <= hi {
+			return true
+		}
+	}
+	return false
 }
 
 // measuredKeys are the parts the CLI fills in; a draft must leave them out.
-var measuredKeys = []string{"key", "title", "url", "sourceUrl", "state", "video", "frameImages", "speechState", "unseen", "method", "sound"}
+var measuredKeys = []string{"key", "title", "url", "sourceUrl", "state", "video", "frameImages", "speechState", "unseen", "method", "sound", "palette"}
 
 // Validate checks a draft against the rules the task file states and returns
 // the draft and every problem found, all at once. The draft is complete and
@@ -44,6 +192,16 @@ func Validate(raw []byte, r Rules) (Draft, []Problem) {
 		c.add("draft", "has more than one JSON value; write one object")
 	}
 	d := c.draft(v)
+	for _, e := range c.early {
+		if !c.beforeStart(d, e) {
+			c.add(e.path, "%s lies outside this beat, which runs %s–%s s; cite a frame inside it, or the last still before its start (the still at a of a \"between a and b s\")",
+				secs(e.t), secs(e.start), secs(e.end))
+		}
+	}
+	// Checks on what the draft says, once it has parsed.
+	c.ps = append(c.ps, typeSizes(d)...)
+	c.ps = append(c.ps, lateOnsets(d, r)...)
+	c.ps = append(c.ps, halfTyped(d, r)...)
 	return d, c.ps
 }
 
@@ -51,6 +209,16 @@ type checker struct {
 	r      Rules
 	frames []float64
 	ps     []Problem
+	early  []early
+}
+
+// early is a beat's citation before its start, judged once the whole draft
+// is read (see beforeStart).
+type early struct {
+	path       string
+	t          float64
+	beat       int // the beat's index in the parsed beats
+	start, end float64
 }
 
 func (c *checker) add(path, format string, a ...any) {
@@ -166,6 +334,7 @@ func (c *checker) at(path string, v any) []float64 {
 		c.add(path, "is empty; cite at least one frame time")
 	}
 	out := []float64{}
+	first := map[string]int{} // a time, as written to 3 decimals → its first index
 	for i, x := range xs {
 		p := index(path, i)
 		t, ok := x.(float64)
@@ -173,6 +342,11 @@ func (c *checker) at(path string, v any) []float64 {
 			c.add(p, "must be a frame time in seconds, not %s", kind(x))
 			continue
 		}
+		if j, dup := first[secs(t)]; dup {
+			c.add(p, "%s is cited twice in this list (also at[%d]); cite each frame once", secs(t), j)
+			continue
+		}
+		first[secs(t)] = i
 		out = append(out, t)
 		c.shown(p, t)
 	}
@@ -250,6 +424,9 @@ func (c *checker) breakdown(path string, v any) Breakdown {
 			c.wrong(join(p, "present"), get(s, "present"), "true or false")
 		}
 		b.EndCard = EndCard{Present: present, Description: c.str(join(p, "description"), get(s, "description")), At: c.at(join(p, "at"), get(s, "at"))}
+		if isBool {
+			c.endCandidate(p, b.EndCard)
+		}
 	}
 	p = join(path, "borrow")
 	b.Borrow = []Borrow{}
@@ -333,8 +510,13 @@ func (c *checker) beats(path string, v any) []Beat {
 		ap := join(p, "at")
 		b.At = c.at(ap, get(m, "at"))
 		for k, t := range b.At {
-			if sp.ok && (t < sp.start-0.0005 || t > sp.end+0.0005) {
+			switch {
+			case !sp.ok:
+			case t > sp.end+0.0005:
 				c.add(index(ap, k), "%s lies outside this beat, which runs %s–%s s; cite a frame inside it", secs(t), secs(sp.start), secs(sp.end))
+			case t < sp.start-0.0005:
+				// Judged once every citation is known (see beforeStart).
+				c.early = append(c.early, early{path: index(ap, k), t: t, beat: len(out), start: sp.start, end: sp.end})
 			}
 		}
 		out = append(out, b)
@@ -368,7 +550,45 @@ func (c *checker) acts(path string, v any) []Act {
 		out = append(out, a)
 	}
 	c.covers(path, "act", spans)
+	c.titleCardActs(path, out)
 	return out
+}
+
+// titleCardActs checks that, with two or more title cards, an act starts
+// at each one, within EdgeTolerance. With more cards than acts can be, each
+// act starts at one instead.
+func (c *checker) titleCardActs(path string, acts []Act) {
+	cards := c.r.TitleCards
+	if len(cards) < 2 || len(acts) == 0 {
+		return
+	}
+	near := func(t float64, at []float64) bool {
+		return slices.ContainsFunc(at, func(x float64) bool { return math.Abs(x-t) <= EdgeTolerance+1e-9 })
+	}
+	list := make([]string, len(cards))
+	for i, t := range cards {
+		list[i] = secs(t)
+	}
+	all := strings.Join(list, ", ")
+	if len(cards) > MaxActs {
+		for i, a := range acts {
+			if !near(a.StartSeconds, cards) {
+				c.add(join(index(path, i), "startSeconds"), "%s is not at a title card; the film has %d title cards (at %s s), more than %d acts can start at, so each act starts at one",
+					secs(a.StartSeconds), len(cards), all, MaxActs)
+			}
+		}
+		return
+	}
+	starts := make([]float64, len(acts))
+	for i, a := range acts {
+		starts[i] = a.StartSeconds
+	}
+	for _, t := range cards {
+		if !near(t, starts) {
+			c.add(path, "no act starts at the title card at %s s; the film has %d title cards (at %s s), and an act starts at each one (within %g s)",
+				secs(t), len(cards), all, EdgeTolerance)
+		}
+	}
 }
 
 // covers checks that spans run in order, each after the last with no gap or

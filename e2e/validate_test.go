@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,9 +111,9 @@ func cutsDraft(t *testing.T, p prepareOut) map[string]any {
 				beat(1, "claim", "BLUE"),
 				beat(2, "brand", nil),
 			},
-			"typeTreatment":   map[string]any{"description": "no type", "at": []any{first}},
+			"typeTreatment":   map[string]any{"description": "white capitals, cap height 12 % of the frame's height", "at": []any{first}},
 			"colourAndGround": map[string]any{"description": "saturated test colours", "at": []any{first, last}},
-			"endCard":         map[string]any{"present": false, "description": "the film ends on bars", "at": []any{last}},
+			"endCard":         noEndCard(p, "the film ends on bars", last),
 			"borrow":          []any{map[string]any{"idea": "hold each picture for 2 s", "at": []any{first}}},
 			"uncertainty":     []any{},
 		},
@@ -303,9 +305,9 @@ func oneBeatDraft(p prepareOut) map[string]any {
 			"structure":       map[string]any{"type": "product-reveal", "note": "one beat", "at": []any{first}},
 			"hook":            map[string]any{"onScreen": "a test picture", "whyItHolds": "it moves", "at": []any{first}},
 			"beats":           []any{map[string]any{"startSeconds": 0, "endSeconds": dur, "purpose": "hook", "shot": "test pictures", "onScreenText": nil, "at": all}},
-			"typeTreatment":   map[string]any{"description": "no type", "at": []any{first}},
+			"typeTreatment":   map[string]any{"description": "white capitals, cap height 12 % of the frame's height", "at": []any{first}},
 			"colourAndGround": map[string]any{"description": "test colours", "at": []any{first}},
-			"endCard":         map[string]any{"present": false, "description": "none", "at": []any{last}},
+			"endCard":         noEndCard(p, "none", last),
 			"borrow":          []any{map[string]any{"idea": "cut every 2 s", "at": []any{first}}},
 			"uncertainty":     []any{"nothing about sound is told by the frames"},
 		},
@@ -475,12 +477,12 @@ func TestValidateBeforePreparingOrWritingSaysWhatToDo(t *testing.T) {
 
 func TestAFrameFetchedWithFramesBecomesCitable(t *testing.T) {
 	e, film, p, d := preparedCuts(t)
-	// 2.25 s is a quarter second into scene 2: not sampled, but `frames 2`
-	// gives it.
+	// 2.24 s (frame 56 at 25 fps, the frame nearest 2.25) is a quarter
+	// second into scene 2: not sampled, but `frames 2` gives it.
 	b := beatAt(d, 1)
-	b["at"] = append(b["at"].([]any), 2.25)
+	b["at"] = append(b["at"].([]any), 2.24)
 	writeDraft(t, p, d)
-	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[1]", "2.250")
+	wantProblem(t, invalid(t, e, film), "breakdown.beats[1].at[1]", "2.240")
 
 	fr := testkit.JSON[framesOut](e, "frames", film, "2")
 	v := testkit.JSON[validateOut](e, "validate", film)
@@ -490,12 +492,145 @@ func TestAFrameFetchedWithFramesBecomesCitable(t *testing.T) {
 	}
 	found := false
 	for _, fi := range c.FrameImages {
-		if fi.Seconds == 2.25 {
+		if fi.Seconds == 2.24 {
 			found = slices.ContainsFunc(fr.Frames, func(f frameOut) bool { return f.Path == fi.URL })
 		}
 	}
 	if !found {
-		t.Errorf("frame images %+v should hold the fetched still at 2.250", c.FrameImages)
+		t.Errorf("frame images %+v should hold the fetched still at 2.240", c.FrameImages)
+	}
+}
+
+func TestTheSameFrameCitedTwiceInOneAtListFails(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	b := beatAt(d, 1)
+	at := b["at"].([]any)
+	b["at"] = append(at, at[0])
+	writeDraft(t, p, d)
+	ps := invalid(t, e, film)
+	wantProblem(t, ps, fmt.Sprintf("breakdown.beats[1].at[%d]", len(at)), fmt.Sprintf("%.3f", at[0]), "twice", "at[0]")
+	if len(ps) != 1 {
+		t.Errorf("want only that problem, got %+v", ps)
+	}
+}
+
+// evenBeats replaces d's beats with n beats of equal length over FilmCuts,
+// each citing the quarter-second still at its start (fetched with frames).
+func evenBeats(d map[string]any, n int, dur float64) {
+	var bs []any
+	step := dur / float64(n)
+	for i := range n {
+		start := float64(i) * step
+		bs = append(bs, map[string]any{
+			"startSeconds": start, "endSeconds": float64(i+1) * step, "purpose": "proof",
+			"shot": "a test picture", "onScreenText": nil, "at": []any{start},
+		})
+	}
+	d["breakdown"].(map[string]any)["beats"] = bs
+}
+
+func TestManyMoreBeatsThanScenesPassWithAWarning(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	var fetched []float64
+	for _, sc := range []string{"1", "2", "3"} {
+		for _, fr := range testkit.JSON[framesOut](e, "frames", film, sc).Frames {
+			fetched = append(fetched, fr.Seconds)
+		}
+	}
+	// FilmCuts has 3 scenes: 7 beats is within 2.5 per scene, 8 is not.
+	for _, tc := range []struct {
+		beats int
+		warn  bool
+	}{{7, false}, {8, true}} {
+		t.Run(strconv.Itoa(tc.beats), func(t *testing.T) {
+			evenBeats(d, tc.beats, p.Video.DurationSeconds)
+			// 6/7 s and 0.75 s steps don't land on frames of a 25 fps film:
+			// cite the first fetched still inside each beat instead.
+			for _, b := range beats(d) {
+				s := b.(map[string]any)["startSeconds"].(float64)
+				i := slices.IndexFunc(fetched, func(x float64) bool { return x >= s-1e-9 })
+				b.(map[string]any)["at"] = []any{fetched[i]}
+			}
+			writeDraft(t, p, d)
+			var v warnedOut
+			e.MustRun("validate", film).Decode(t, &v)
+			if !v.Valid {
+				t.Fatalf("validate %+v: want a pass", v)
+			}
+			if v.Warnings == nil {
+				t.Fatalf("warnings should always be a list")
+			}
+			ws := warningsAt(t, e, film, p, d, "breakdown.beats")
+			if !tc.warn {
+				if len(ws) != 0 {
+					t.Errorf("warnings %+v, want none", ws)
+				}
+				return
+			}
+			if len(ws) != 1 {
+				t.Fatalf("warnings %+v, want one", ws)
+			}
+			w := ws[0]
+			for _, word := range []string{"8 beats", "3 scenes", "merge", "shot"} {
+				if w.Path != "breakdown.beats" || !strings.Contains(w.Message, word) {
+					t.Errorf("warning %+v should sit at breakdown.beats and mention %q", w, word)
+				}
+			}
+		})
+	}
+}
+
+// validate's output leads with a one-line summary (valid or not, how many
+// errors and warnings), then the errors, then the warnings, on stderr and in
+// the JSON's key order, so output cut short still shows the errors. A failing
+// draft that removes the breakdown.json of an earlier pass says so; a first
+// failure says nothing of one.
+func TestValidateSummarisesThenListsErrorsBeforeWarnings(t *testing.T) {
+	e, film, p, d := preparedCuts(t)
+	writeDraft(t, p, d)
+	pass := e.MustRun("validate", film)
+	if lines := strings.Split(pass.Stderr, "\n"); !strings.Contains(lines[0], "valid") || !strings.Contains(lines[0], "0 errors") {
+		t.Errorf("a pass: first stderr line %q, want the summary", lines[0])
+	}
+	checked := filepath.Join(p.Folder, "breakdown.json")
+	if _, err := os.Stat(checked); err != nil {
+		t.Fatalf("a pass must write breakdown.json: %v", err)
+	}
+	beatAt(d, 0)["purpose"] = "intro"                                                                                         // an error
+	beatAt(d, 1)["onScreenText"] = "BLUE; Resistance to change is the enemy of intimate, meaningful, and lasting design work" // a warning
+	writeDraft(t, p, d)
+	r := e.Run("validate", film)
+	if r.Code != 1 {
+		t.Fatalf("exit %d, want 1:\n%s", r.Code, r.Stderr)
+	}
+	var v warnedOut
+	r.Decode(t, &v)
+	want := fmt.Sprintf("1 error, %d warnings", len(v.Warnings))
+	lines := strings.Split(r.Stderr, "\n")
+	if len(v.Warnings) < 1 || !strings.Contains(lines[0], "not valid") || !strings.Contains(lines[0], want) {
+		t.Errorf("first stderr line %q, want the summary: not valid, %s", lines[0], want)
+	}
+	errAt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "breakdown.beats[0].purpose") })
+	warnAt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "breakdown.beats[1].onScreenText") })
+	if errAt < 0 || warnAt < 0 || errAt > warnAt {
+		t.Errorf("stderr should list the error (line %d) before the warning (line %d):\n%s", errAt, warnAt, r.Stderr)
+	}
+	keys := []string{`"valid"`, `"summary"`, `"errors"`, `"warnings"`}
+	for i := 1; i < len(keys); i++ {
+		if a, b := strings.Index(r.Stdout, keys[i-1]), strings.Index(r.Stdout, keys[i]); a < 0 || b < 0 || a > b {
+			t.Errorf("JSON keys out of order: %s at %d, %s at %d:\n%s", keys[i-1], a, keys[i], b, r.Stdout)
+		}
+	}
+	const removed = "breakdown.json from the last pass was removed"
+	if !strings.Contains(r.Stderr, removed) || !strings.Contains(r.Stdout, removed) {
+		t.Errorf("a failure after a pass should say %q:\nstdout: %s\nstderr: %s", removed, r.Stdout, r.Stderr)
+	}
+	if _, err := os.Stat(checked); err == nil {
+		t.Errorf("the earlier checked breakdown should be removed")
+	}
+	again := e.Run("validate", film)
+	if strings.Contains(again.Stderr, removed) || strings.Contains(again.Stdout, removed) {
+		t.Errorf("with no breakdown.json to remove, nothing should be said of one:\n%s", again.Stderr)
 	}
 }
 

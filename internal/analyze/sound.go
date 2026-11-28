@@ -163,8 +163,7 @@ func (s Sound) MarshalJSON() ([]byte, error) {
 // source's fingerprint. Scene alignment isn't cached; it is worked out from
 // the scenes on every call.
 type soundRecord struct {
-	Version  int       `json:"version"`
-	Source   string    `json:"source"`
+	store.Stamp
 	HasAudio bool      `json:"hasAudio"`
 	LUFS     *float64  `json:"integratedLoudnessLufs"`
 	Peak     *float64  `json:"truePeakDbtp"`
@@ -208,19 +207,19 @@ func (m *Measure) Sound(f store.Film, scenes []Scene) (*Sound, error) {
 }
 
 func loadSound(f store.Film, m *Measure) (soundRecord, error) {
-	fp, err := f.Fingerprint()
+	stamp, err := f.StampFor(soundVersion)
 	if err != nil {
 		return soundRecord{}, err
 	}
 	var rec soundRecord
-	if store.ReadJSON(f.Path(soundFile), &rec) == nil && rec.Version == soundVersion && rec.Source == fp {
+	if ok, _ := store.ReadStamped(f.Path(soundFile), stamp, &rec); ok {
 		return rec, nil
 	}
 	rec, err = measureSound(f.Video, m.Info.HasAudio)
 	if err != nil {
 		return soundRecord{}, err
 	}
-	rec.Source = fp
+	rec.Stamp = stamp
 	if err := store.WriteJSON(f.Path(soundFile), rec); err != nil {
 		return soundRecord{}, err
 	}
@@ -228,7 +227,7 @@ func loadSound(f store.Film, m *Measure) (soundRecord, error) {
 }
 
 func measureSound(src string, hasAudio bool) (soundRecord, error) {
-	rec := soundRecord{Version: soundVersion, HasAudio: hasAudio, Onsets: []Hit{}, Silences: []Silence{}}
+	rec := soundRecord{HasAudio: hasAudio, Onsets: []Hit{}, Silences: []Silence{}}
 	if !hasAudio {
 		return rec, nil
 	}

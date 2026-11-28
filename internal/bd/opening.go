@@ -11,9 +11,20 @@ import (
 const (
 	TaskFile    = "task.md"      // what the agent reads (prepare writes it)
 	DraftFile   = "draft.json"   // what the agent writes
+	ClaimsFile  = "claims.md"    // the agent's claims list for the blind re-check
 	SampledFile = "sampled.json" // the sampled frames and unseen stretches
 	SampledDir  = "sampled"      // the sampled frames, 960 px JPEGs
 	FrameWidth  = 960
+)
+
+// ClaimsListFile keeps the claims last sent to the checker, for claims
+// --changed; ChangedFile lists only the claims new or changed since;
+// WrittenFile keeps the claims as they stood when the last list was written,
+// which claims --sent makes the list sent.
+const (
+	ClaimsListFile = "claims.json"
+	ChangedFile    = "claims-changed.md"
+	WrittenFile    = "claims-written.json"
 )
 
 // Rules validate enforces. The task file states them with these values.

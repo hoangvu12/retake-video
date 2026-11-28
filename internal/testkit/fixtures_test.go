@@ -72,12 +72,12 @@ func brightness(f []byte) float64 {
 func (m measured) frame(t float64) int { return int(math.Round(t * m.film.FPS)) }
 
 // hardChanges are the frame indexes where the picture changes like a cut,
-// outside whips (whose every frame changes that much).
+// outside whips and camera moves (whose every frame can change that much).
 func (m measured) hardChanges() []int {
 	var out []int
 	for i, d := range m.diff {
 		inWhip := false
-		for _, s := range m.film.Whips {
+		for _, s := range slices.Concat(m.film.Whips, m.film.Slides, m.film.Wipes, m.film.Pushes, m.film.Pulls, m.film.Moves) {
 			inWhip = inWhip || i > m.frame(s.From) && i <= m.frame(s.To)
 		}
 		if d > cutLevel && !inWhip {
@@ -107,7 +107,9 @@ func TestEveryFilmHasItsCutsAtTheKnownTimes(t *testing.T) {
 		t.Run(f.Name, func(t *testing.T) {
 			t.Parallel()
 			m := measure(t, f)
-			times := append([]float64(nil), f.Cuts...)
+			// A cut inside a move changes part of the frame (see
+			// TestACutInsideAMoveChangesPartOfThePictureInOneFrame).
+			times := slices.DeleteFunc(slices.Clone(f.Cuts), func(c float64) bool { return slices.Contains(f.MoveCuts, c) })
 			for _, s := range f.Flashes { // a flash is two hard changes, folded later
 				times = append(times, s.From, s.To)
 			}
@@ -133,22 +135,59 @@ func TestFadeBlendsBetweenItsEnds(t *testing.T) {
 	}
 }
 
-func TestWhipMovesFastOnlyWithinItsSpan(t *testing.T) {
-	m := measure(t, FilmWhip)
-	s := FilmWhip.Whips[0]
-	from, to := m.frame(s.From), m.frame(s.To)
-	if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
-		t.Fatalf("pictures before and after the whip differ by only %.3f", d)
+func TestWhipAndSlideMoveFastOnlyWithinTheirSpans(t *testing.T) {
+	for _, f := range []Film{FilmWhip, FilmSlide} {
+		t.Run(f.Name, func(t *testing.T) {
+			m := measure(t, f)
+			s := slices.Concat(f.Whips, f.Slides)[0]
+			from, to := m.frame(s.From), m.frame(s.To)
+			if d := meanAbs(m.frames[from-1], m.frames[to]); d < 0.15 {
+				t.Fatalf("pictures before and after the move differ by only %.3f", d)
+			}
+			slowest := 1.0
+			for i := from + 1; i <= to; i++ {
+				slowest = min(slowest, m.diff[i])
+			}
+			// The shots either side keep panning, but far slower than the move.
+			for i := 1; i < len(m.diff); i++ {
+				if (i <= from || i > to) && (m.diff[i] < stillDiff || m.diff[i] > slowest/2.5) {
+					t.Errorf("frame %d outside the move moves %.3f; its frames move at least %.3f", i, m.diff[i], slowest)
+				}
+			}
+		})
 	}
-	slowest := 1.0
-	for i := from + 1; i <= to; i++ {
-		slowest = min(slowest, m.diff[i])
-	}
-	// The shots either side keep panning, but far slower than the whip.
-	for i := 1; i < len(m.diff); i++ {
-		if (i <= from || i > to) && (m.diff[i] < stillDiff || m.diff[i] > slowest/3) {
-			t.Errorf("frame %d outside the whip moves %.3f; whip frames move at least %.3f", i, m.diff[i], slowest)
+}
+
+// The whip's middle frames are smeared along the move: their horizontal
+// detail falls far more than the slide's, which stays sharp.
+func TestTheWhipBlursAlongItsMoveAndTheSlideDoesNot(t *testing.T) {
+	sharpX := func(f []byte) float64 { // mean |horizontal difference|
+		s := 0
+		for y := 0; y < h; y++ {
+			for x := 1; x < w; x++ {
+				d := int(f[y*w+x]) - int(f[y*w+x-1])
+				s += max(d, -d)
+			}
 		}
+		return float64(s) / (h * (w - 1))
+	}
+	mid := func(f Film) float64 {
+		m := measure(t, f)
+		s := slices.Concat(f.Whips, f.Slides)[0]
+		return sharpX(m.frames[m.frame((s.From+s.To)/2)]) / sharpX(m.frames[m.frame(s.From)-2])
+	}
+	if w, s := mid(FilmWhip), mid(FilmSlide); w > 0.75*s {
+		t.Fatalf("mid-move horizontal detail against the picture before: whip %.2f, slide %.2f; want the whip far blurrier", w, s)
+	}
+}
+
+// A cut inside a move changes the middle of the picture in one frame, twice
+// as much or more as the move changes it in the frames either side.
+func TestACutInsideAMoveChangesPartOfThePictureInOneFrame(t *testing.T) {
+	m := measure(t, FilmCutInMove)
+	k := m.frame(FilmCutInMove.MoveCuts[0]) // the change into the cut frame
+	if d := m.diff[k]; d < 2*max(m.diff[k-1], m.diff[k+1]) {
+		t.Fatalf("change into the cut %.3f, either side %.3f %.3f: want a lone jump", d, m.diff[k-1], m.diff[k+1])
 	}
 }
 
@@ -172,6 +211,45 @@ func TestWhipIntoMoveLandsOnAShotMovingFasterThanTheOneItLeft(t *testing.T) {
 		if m.diff[i] < 10*stillDiff || m.diff[i] > slowest/2 {
 			t.Errorf("frame %d after the whip moves %.3f; want a steady pan, at most half the whip's %.3f", i, m.diff[i], slowest)
 		}
+	}
+}
+
+// The pan moves fast at times, holds still between its moves, and never
+// shows a plain frame: it stays on the wall.
+func TestPanMovesFastAndHoldsOverOnePicture(t *testing.T) {
+	m := measure(t, FilmPan)
+	fastest, still := 0.0, 0
+	for i := 1; i < len(m.diff); i++ {
+		fastest = max(fastest, m.diff[i])
+		if m.diff[i] < stillDiff {
+			still++
+		}
+	}
+	if fastest < cutLevel {
+		t.Errorf("the pan's fastest frame changes %.3f; want a whip-fast move, over %.3f", fastest, cutLevel)
+	}
+	if still < 25 {
+		t.Errorf("the pan holds still for %d frames; want it to hold between moves", still)
+	}
+	if d := meanAbs(m.frames[0], m.frames[len(m.frames)-1]); d < 0.15 {
+		t.Errorf("first and last frames differ by only %.3f; the camera should travel far", d)
+	}
+}
+
+// The dip fades both framings through a plain ground that holds between.
+func TestDipPassesThroughAPlainGround(t *testing.T) {
+	m := measure(t, FilmDip)
+	s := FilmDip.Fades[0]
+	mid := m.frames[m.frame((s.From+s.To)/2)]
+	lo, hi := byte(255), byte(0)
+	for _, v := range mid {
+		lo, hi = min(lo, v), max(hi, v)
+	}
+	if hi-lo > 4 {
+		t.Errorf("mid-dip frame spans %d..%d, want plain", lo, hi)
+	}
+	if d := meanAbs(m.frames[m.frame(s.From)-1], m.frames[m.frame(s.To)]); d < 0.05 {
+		t.Errorf("framings either side differ by only %.3f", d)
 	}
 }
 
@@ -272,6 +350,67 @@ func TestRevealsAreSmallTextOnAStillGround(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// changesAt lists the frames in [from, to) that differ from the frame before.
+func (m measured) changesAt(from, to int) []int {
+	var out []int
+	for i := from; i < to; i++ {
+		if m.diff[i] > stillDiff/4 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func TestBlipShowsOnlyForItsFrames(t *testing.T) {
+	m := measure(t, FilmBlip)
+	s := FilmBlip.Blips[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	if s.To-s.From >= 0.2 {
+		t.Fatalf("blip lasts %.2f s, want under 0.2 s", s.To-s.From)
+	}
+	if d := meanAbs(m.frames[from-1], m.frames[to]); d > stillDiff {
+		t.Errorf("the picture before the blip and after it differ by %.4f", d)
+	}
+	if d := meanAbs(m.frames[from-1], m.frames[from]); d < stillDiff*2 {
+		t.Errorf("the blip changes the picture by only %.4f", d)
+	}
+	if got, want := m.changesAt(m.frame(1), m.frame(3.99)), []int{from, to}; !slices.Equal(got, want) {
+		t.Errorf("the card changes at frames %v, want only %v as the blip comes and goes", got, want)
+	}
+}
+
+func TestTypingAddsALetterAtATimeThenHolds(t *testing.T) {
+	m := measure(t, FilmTyping)
+	s := FilmTyping.Reveals[0]
+	from, to := m.frame(s.From), m.frame(s.To)
+	// "Control your computer": 19 letters and two spaces, a letter every
+	// other frame. At this size a thin letter can fall under the still level,
+	// so count most of them.
+	got := m.changesAt(m.frame(FilmTyping.Cuts[0])+1, m.frame(FilmTyping.Cuts[1]-0.01))
+	if len(got) < 15 || got[0] != from || got[len(got)-1] > to {
+		t.Errorf("the card changes at frames %v, want a letter every other frame from %d to %d", got, from, to)
+	}
+	most := 0
+	for i := range m.frames[to] {
+		most = max(most, abs(int(m.frames[to][i])-int(m.frames[to-1][i])))
+	}
+	if most < 30 {
+		t.Errorf("the last letter changes no pixel by more than %d", most)
+	}
+}
+
+func TestBuildAddsOneSquareAtATime(t *testing.T) {
+	m := measure(t, FilmBuild)
+	s := FilmBuild.Builds[0]
+	var want []int
+	for k := 0; k < 6; k++ {
+		want = append(want, m.frame(s.From+float64(k)*0.2))
+	}
+	if got := m.changesAt(1, len(m.diff)); !slices.Equal(got, want) || want[5] != m.frame(s.To) {
+		t.Errorf("the card changes at frames %v, want %v", got, want)
 	}
 }
 

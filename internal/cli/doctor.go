@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoangvu12/retake-video/internal/creds"
+	"github.com/hoangvu12/retake-video/internal/ff"
 	"github.com/hoangvu12/retake-video/internal/pd"
 	"github.com/hoangvu12/retake-video/internal/store"
 )
@@ -85,7 +85,7 @@ func runDoctor(c *Ctx, args []string) (any, error) {
 		ch := program(p, ffmpegInstall)
 		if !ch.OK {
 			res.OK = false
-			c.Note("%s is missing; install it with: %s", p, ch.Install)
+			c.Note("%s; install it with: %s", ch.Problem, ch.Install)
 		}
 		res.Checks = append(res.Checks, ch)
 	}
@@ -100,36 +100,48 @@ func runDoctor(c *Ctx, args []string) (any, error) {
 			c.Note("%s", msg)
 		}
 	}
-	cfg, err := store.LoadConfig()
+	s, err := openSite()
 	if err != nil {
 		return nil, err
 	}
-	work, src, err := store.WorkFolder(cfg)
+	work, src, err := store.WorkFolder(s.cfg)
 	if err != nil {
 		return nil, err
 	}
 	_, statErr := os.Stat(work)
 	res.Work = doctorWork{Path: work, Source: src, Exists: statErr == nil}
-	res.Login = checkLogin(c, cfg)
+	res.Login = checkLogin(c, s)
 	if !res.OK {
-		return res, errors.New("some required programs are missing")
+		return res, errors.New("some required programs are missing or cannot run")
 	}
 	return res, nil
 }
 
-// program checks that name is on PATH and reads its version line.
+// program checks that name is on PATH and runs `name -version`: a program
+// that cannot start or fails there fails the check, with its error.
 func program(name, install string) doctorCheck {
 	path, err := exec.LookPath(name)
 	if err != nil {
-		return doctorCheck{Name: name, Install: install}
+		return doctorCheck{Name: name, Install: install, Problem: name + " is not on PATH"}
 	}
-	ch := doctorCheck{Name: name, OK: true, Path: path}
-	if out, err := exec.Command(path, "-version").Output(); err == nil {
-		// "ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright ..."
-		if f := strings.Fields(string(out)); len(f) >= 3 && f[1] == "version" {
-			ch.Version = f[2]
-		}
+	ch := doctorCheck{Name: name, Path: path, Install: install}
+	cmd := exec.Command(path, "-version")
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	switch {
+	case err != nil && ff.NotStarted(err, errb.String()):
+		ch.Problem = ff.CouldNotStart(name, err).Error()
+		return ch
+	case err != nil:
+		ch.Problem = fmt.Sprintf("%s -version failed: %v: %s", name, err, strings.TrimSpace(errb.String()))
+		return ch
 	}
+	// "ffmpeg version 8.1.2-full_build-www.gyan.dev Copyright ..."
+	if f := strings.Fields(string(out)); len(f) >= 3 && f[1] == "version" {
+		ch.Version = f[2]
+	}
+	ch.OK, ch.Install = true, ""
 	return ch
 }
 
@@ -196,12 +208,8 @@ func checkHyperFrames(node doctorCheck) doctorCheck {
 
 // checkLogin reports the stored login. A missing or expired login is only a
 // note: the lists work signed out.
-func checkLogin(c *Ctx, cfg store.Config) doctorLogin {
-	dir, err := store.ConfigDir()
-	if err != nil {
-		return doctorLogin{Error: err.Error()}
-	}
-	cookie, where, ok, err := creds.Open(dir).Load()
+func checkLogin(c *Ctx, s site) doctorLogin {
+	cookie, where, ok, err := s.login.Load()
 	if err != nil {
 		return doctorLogin{Error: err.Error()}
 	}
@@ -210,11 +218,7 @@ func checkLogin(c *Ctx, cfg store.Config) doctorLogin {
 		return doctorLogin{}
 	}
 	l := doctorLogin{Stored: true, Store: where}
-	client, err := store.Posts(cfg)
-	if err != nil {
-		l.Error = err.Error()
-		return l
-	}
+	client := s.client
 	client.SetCookie(cookie)
 	valid := false
 	switch err := client.CheckLogin(); {
